@@ -101,8 +101,7 @@ pub async fn web_fetch(
     depth: usize,
 ) -> Result<String> {
     let d = depth.clamp(1, 2);
-    let base = fetch_page_with_links(client, raw_url, query.unwrap_or(""), d).await?;
-    Ok(base)
+    fetch_page_with_links(client, raw_url, query.unwrap_or(""), d).await
 }
 
 async fn try_configured_provider(
@@ -112,7 +111,12 @@ async fn try_configured_provider(
     query: &str,
     limit: usize,
 ) -> Option<Vec<SearchHit>> {
-    match provider {
+    let resolved = if provider == "auto" {
+        resolve_auto_provider(config)
+    } else {
+        Some(provider)
+    };
+    match resolved? {
         "searxng" => {
             let base = config.searxng_url.as_deref()?.trim_end_matches('/');
             let url = format!("{base}/search?q={}&format=json", url_encode(query));
@@ -159,8 +163,46 @@ async fn try_configured_provider(
             let text = resp.text().await.ok()?;
             parse_brave_json(&text, limit)
         }
+        "exa" => {
+            let key = config.resolve_search_api_key()?;
+            let body = serde_json::json!({
+                "query": query,
+                "numResults": limit,
+                "contents": { "text": { "maxCharacters": 400 } }
+            });
+            let resp = client
+                .post("https://api.exa.ai/search")
+                .header("x-api-key", key)
+                .header("Content-Type", "application/json")
+                .json(&body)
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let text = resp.text().await.ok()?;
+            parse_exa_json(&text, limit)
+        }
         _ => None,
     }
+}
+
+fn resolve_auto_provider(config: &Config) -> Option<&'static str> {
+    if config.searxng_url.is_some() {
+        return Some("searxng");
+    }
+    if std::env::var("TAVILY_API_KEY").is_ok() {
+        return Some("tavily");
+    }
+    if std::env::var("BRAVE_API_KEY").is_ok() {
+        return Some("brave");
+    }
+    if std::env::var("EXA_API_KEY").is_ok() {
+        return Some("exa");
+    }
+    None
 }
 
 async fn search_public_sources(
@@ -168,36 +210,228 @@ async fn search_public_sources(
     query: &str,
     limit: usize,
 ) -> Vec<SearchHit> {
-    let has_cyrillic = query
-        .chars()
-        .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
-    let wiki_host = if has_cyrillic {
+    let has_cyrillic = has_cyrillic(query);
+    let kw = extract_search_keywords(query);
+    let latin = extract_latin_keywords(query);
+    let core_q = if kw.is_empty() { query } else { kw.as_str() };
+    let wiki_host = if has_cyrillic && latin.is_empty() {
         "ru.wikipedia.org"
     } else {
         "en.wikipedia.org"
     };
-    let q = url_encode(query);
-    let so_q = url_encode(query);
+    let wiki_query = if has_cyrillic && !latin.is_empty() {
+        latin.as_str()
+    } else {
+        core_q
+    };
+    let github_query = if has_cyrillic && !latin.is_empty() {
+        latin.as_str()
+    } else {
+        core_q
+    };
+    let arch_term = archwiki_term(core_q);
 
-    let (ddg_res, wiki_res, arch_res, unix_res, so_res, gh_repo_res, gh_issue_res) = tokio::join!(
-        fetch_duckduckgo(client, &q),
-        fetch_wikipedia(client, wiki_host, &q, limit),
-        fetch_archwiki(client, &q, limit),
-        fetch_stackexchange(client, &so_q, "unix", limit / 2),
-        fetch_stackexchange(client, &so_q, "stackoverflow", limit / 2),
-        fetch_github_repos(client, &q, limit / 2),
-        fetch_github_issues(client, &q, limit / 2),
+    let q_enc = url_encode(core_q);
+    let wiki_enc = url_encode(wiki_query);
+    let ru_wiki_enc = url_encode(core_q);
+    let gh_enc = url_encode(github_query);
+    let arch_enc = url_encode(&arch_term);
+    let per_se = (limit / 3).max(2);
+
+    let (
+        ddg_res,
+        wiki_res,
+        ru_wiki_res,
+        arch_res,
+        unix_res,
+        ubuntu_res,
+        so_res,
+        super_res,
+        gh_repo_res,
+        gh_issue_res,
+        hn_res,
+        crates_res,
+    ) = tokio::join!(
+        fetch_duckduckgo(client, &q_enc),
+        fetch_wikipedia(client, wiki_host, &wiki_enc, limit / 2),
+        async {
+            if has_cyrillic {
+                fetch_wikipedia(client, "ru.wikipedia.org", &ru_wiki_enc, 2).await
+            } else {
+                Vec::new()
+            }
+        },
+        fetch_archwiki(client, &arch_enc, 3),
+        fetch_stackexchange(client, core_q, "unix", per_se),
+        fetch_stackexchange(client, core_q, "askubuntu", per_se),
+        fetch_stackexchange(client, core_q, "stackoverflow", per_se),
+        fetch_stackexchange(client, core_q, "superuser", per_se),
+        fetch_github_repos(client, &gh_enc, (limit / 3).max(2)),
+        fetch_github_issues(client, &gh_enc, (limit / 3).max(2)),
+        fetch_hn_algolia(client, &q_enc, 3),
+        fetch_crates_io(client, &gh_enc, 3),
     );
 
     let mut all = Vec::new();
+    if has_cyrillic {
+        all.extend(ru_wiki_res);
+    }
     all.extend(ddg_res);
     all.extend(wiki_res);
     all.extend(arch_res);
     all.extend(unix_res);
+    all.extend(ubuntu_res);
     all.extend(so_res);
+    all.extend(super_res);
     all.extend(gh_repo_res);
     all.extend(gh_issue_res);
+    all.extend(hn_res);
+    if all.len() < limit {
+        all.extend(crates_res);
+    }
     all
+}
+
+fn has_cyrillic(s: &str) -> bool {
+    s.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))
+}
+
+pub(crate) fn extract_search_keywords(query: &str) -> String {
+    const STOP: &[&str] = &[
+        "how",
+        "to",
+        "the",
+        "what",
+        "is",
+        "are",
+        "was",
+        "were",
+        "in",
+        "on",
+        "for",
+        "of",
+        "a",
+        "an",
+        "with",
+        "from",
+        "by",
+        "at",
+        "be",
+        "do",
+        "does",
+        "can",
+        "should",
+        "my",
+        "me",
+        "please",
+        "find",
+        "search",
+        "about",
+        "this",
+        "that",
+        "it",
+        "and",
+        "or",
+        "using",
+        "fix",
+        "solve",
+        "как",
+        "что",
+        "такое",
+        "где",
+        "почему",
+        "зачем",
+        "для",
+        "на",
+        "в",
+        "по",
+        "с",
+        "и",
+        "или",
+        "это",
+        "этот",
+        "эта",
+        "мой",
+        "моя",
+        "мне",
+        "нужно",
+        "можно",
+        "пожалуйста",
+        "почини",
+        "починить",
+        "найди",
+        "найти",
+        "исправь",
+        "исправить",
+        "объясни",
+        "работ",
+        "работает",
+        "сделать",
+        "делать",
+        "ошибка",
+        "ошибку",
+        "ошибки",
+    ];
+    let kept: Vec<&str> = query
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '.')
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .filter(|w| {
+            let low = w.to_lowercase();
+            !STOP.contains(&low.as_str())
+        })
+        .collect();
+    if kept.is_empty() {
+        query.trim().to_string()
+    } else {
+        kept.join(" ")
+    }
+}
+
+pub(crate) fn extract_latin_keywords(query: &str) -> String {
+    let cleaned = extract_search_keywords(query);
+    let latin: Vec<&str> = cleaned
+        .split_whitespace()
+        .filter(|w| {
+            w.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                && w.chars().any(|c| c.is_ascii_alphanumeric())
+        })
+        .collect();
+    if latin.is_empty() {
+        return String::new();
+    }
+    latin.join(" ")
+}
+
+fn archwiki_term(core: &str) -> String {
+    let words: Vec<&str> = core
+        .split_whitespace()
+        .filter(|w| {
+            !matches!(
+                w.to_lowercase().as_str(),
+                "permission" | "denied" | "error" | "failed" | "ubuntu" | "debian" | "linux"
+            )
+        })
+        .take(2)
+        .collect();
+    if words.is_empty() {
+        core.split_whitespace().next().unwrap_or(core).to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
+fn se_site_url(site: &str, qid: i64, link: &str) -> String {
+    if !link.is_empty() {
+        return link.to_string();
+    }
+    match site {
+        "stackoverflow" => format!("https://stackoverflow.com/q/{qid}"),
+        "askubuntu" => format!("https://askubuntu.com/q/{qid}"),
+        "superuser" => format!("https://superuser.com/q/{qid}"),
+        other => format!("https://{other}.stackexchange.com/q/{qid}"),
+    }
 }
 
 async fn fetch_duckduckgo(client: &reqwest::Client, encoded_q: &str) -> Vec<SearchHit> {
@@ -252,6 +486,9 @@ async fn fetch_wikipedia(
     encoded_q: &str,
     limit: usize,
 ) -> Vec<SearchHit> {
+    if limit == 0 {
+        return Vec::new();
+    }
     let url = format!(
         "https://{host}/w/api.php?action=query&list=search&srsearch={encoded_q}&format=json&srlimit={limit}"
     );
@@ -326,15 +563,34 @@ async fn fetch_archwiki(client: &reqwest::Client, encoded_q: &str, limit: usize)
 
 async fn fetch_stackexchange(
     client: &reqwest::Client,
-    encoded_q: &str,
+    query: &str,
     site: &str,
     limit: usize,
 ) -> Vec<SearchHit> {
-    if limit == 0 {
+    if limit == 0 || query.trim().is_empty() {
         return Vec::new();
     }
+    let hits = fetch_stackexchange_once(client, query, site, limit).await;
+    if !hits.is_empty() {
+        return hits;
+    }
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.len() > 2 {
+        let short = words[..2].join(" ");
+        return fetch_stackexchange_once(client, &short, site, limit).await;
+    }
+    hits
+}
+
+async fn fetch_stackexchange_once(
+    client: &reqwest::Client,
+    query: &str,
+    site: &str,
+    limit: usize,
+) -> Vec<SearchHit> {
+    let encoded = url_encode(query);
     let url = format!(
-        "https://api.stackexchange.com/2.3/search/excerpts?order=desc&sort=relevance&q={encoded_q}&site={site}&pagesize={limit}"
+        "https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q={encoded}&site={site}&pagesize={limit}"
     );
     let Ok(body) = http_get(client, &url).await else {
         return Vec::new();
@@ -350,16 +606,27 @@ async fn fetch_stackexchange(
         .filter_map(|item| {
             let title = item.get("title").and_then(Value::as_str)?;
             let qid = item.get("question_id").and_then(Value::as_i64)?;
-            let excerpt = item
-                .get("excerpt")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .replace("<span class=\"highlight\">", "")
-                .replace("</span>", "");
+            let link = item.get("link").and_then(Value::as_str).unwrap_or("");
+            let score = item.get("score").and_then(Value::as_i64).unwrap_or(0);
+            let answered = item
+                .get("is_answered")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let tags: Vec<&str> = item
+                .get("tags")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).take(3).collect())
+                .unwrap_or_default();
+            let status = if answered { "answered" } else { "unanswered" };
+            let tag_part = if tags.is_empty() {
+                String::new()
+            } else {
+                format!(", tags: {}", tags.join(", "))
+            };
             Some(SearchHit {
                 title: title.to_string(),
-                url: format!("https://{site}.stackexchange.com/q/{qid}"),
-                snippet: clip(excerpt.trim(), 260),
+                url: se_site_url(site, qid, link),
+                snippet: clip(&format!("[{status}, score {score}{tag_part}]"), 240),
                 source: format!("se/{site}"),
             })
         })
@@ -371,7 +638,7 @@ async fn fetch_github_repos(
     encoded_q: &str,
     limit: usize,
 ) -> Vec<SearchHit> {
-    if limit == 0 {
+    if limit == 0 || encoded_q.is_empty() {
         return Vec::new();
     }
     let url = format!("https://api.github.com/search/repositories?q={encoded_q}&per_page={limit}");
@@ -400,9 +667,9 @@ async fn fetch_github_repos(
                 .unwrap_or(0);
             let lang = item.get("language").and_then(Value::as_str).unwrap_or("");
             let snippet = if lang.is_empty() {
-                format!("{desc} (★{stars})")
+                format!("{desc} (stars {stars})")
             } else {
-                format!("{desc} [{lang}, ★{stars}]")
+                format!("{desc} [{lang}, stars {stars}]")
             };
             Some(SearchHit {
                 title: full_name.to_string(),
@@ -419,7 +686,7 @@ async fn fetch_github_issues(
     encoded_q: &str,
     limit: usize,
 ) -> Vec<SearchHit> {
-    if limit == 0 {
+    if limit == 0 || encoded_q.is_empty() {
         return Vec::new();
     }
     let url = format!("https://api.github.com/search/issues?q={encoded_q}&per_page={limit}");
@@ -444,6 +711,97 @@ async fn fetch_github_issues(
                 url: html_url.to_string(),
                 snippet: clip(&format!("[{state}] {}", body_snip.replace('\n', " ")), 240),
                 source: "gh-issues".to_string(),
+            })
+        })
+        .collect()
+}
+
+async fn fetch_hn_algolia(
+    client: &reqwest::Client,
+    encoded_q: &str,
+    limit: usize,
+) -> Vec<SearchHit> {
+    if limit == 0 || encoded_q.is_empty() {
+        return Vec::new();
+    }
+    let url = format!("https://hn.algolia.com/api/v1/search?query={encoded_q}&hitsPerPage={limit}");
+    let Ok(body) = http_get(client, &url).await else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&body) else {
+        return Vec::new();
+    };
+    let Some(hits) = val.get("hits").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    hits.iter()
+        .take(limit)
+        .filter_map(|h| {
+            let title = h
+                .get("title")
+                .and_then(Value::as_str)
+                .or_else(|| h.get("story_title").and_then(Value::as_str))?;
+            let url = h
+                .get("url")
+                .and_then(Value::as_str)
+                .filter(|u| !u.is_empty())
+                .map(ToString::to_string)
+                .or_else(|| {
+                    h.get("objectID")
+                        .and_then(Value::as_str)
+                        .map(|id| format!("https://news.ycombinator.com/item?id={id}"))
+                })?;
+            let points = h.get("points").and_then(Value::as_i64).unwrap_or(0);
+            let comments = h.get("num_comments").and_then(Value::as_i64).unwrap_or(0);
+            Some(SearchHit {
+                title: title.to_string(),
+                url,
+                snippet: format!("[HN, {points} pts, {comments} comments]"),
+                source: "hn".to_string(),
+            })
+        })
+        .collect()
+}
+
+async fn fetch_crates_io(
+    client: &reqwest::Client,
+    encoded_q: &str,
+    limit: usize,
+) -> Vec<SearchHit> {
+    if limit == 0 || encoded_q.is_empty() {
+        return Vec::new();
+    }
+    let url = format!("https://crates.io/api/v1/crates?q={encoded_q}&per_page={limit}");
+    let Ok(body) = http_get(client, &url).await else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&body) else {
+        return Vec::new();
+    };
+    let Some(crates) = val.get("crates").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    crates
+        .iter()
+        .take(limit)
+        .filter_map(|c| {
+            let name = c.get("name").and_then(Value::as_str)?;
+            let version = c
+                .get("newest_version")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let desc = c.get("description").and_then(Value::as_str).unwrap_or("");
+            let url = c
+                .get("repository")
+                .and_then(Value::as_str)
+                .filter(|u| !u.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("https://crates.io/crates/{name}"));
+            Some(SearchHit {
+                title: format!("{name} v{version}"),
+                url,
+                snippet: clip(desc, 240),
+                source: "crates.io".to_string(),
             })
         })
         .collect()
@@ -515,11 +873,37 @@ fn parse_brave_json(body: &str, limit: usize) -> Option<Vec<SearchHit>> {
     )
 }
 
+fn parse_exa_json(body: &str, limit: usize) -> Option<Vec<SearchHit>> {
+    let val = serde_json::from_str::<Value>(body).ok()?;
+    let results = val.get("results").and_then(Value::as_array)?;
+    Some(
+        results
+            .iter()
+            .take(limit)
+            .filter_map(|r| {
+                let title = r.get("title").and_then(Value::as_str)?;
+                let url = r.get("url").and_then(Value::as_str)?;
+                let content = r
+                    .get("text")
+                    .or_else(|| r.get("summary"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                Some(SearchHit {
+                    title: title.to_string(),
+                    url: url.to_string(),
+                    snippet: clip(content.trim(), 280),
+                    source: "exa".to_string(),
+                })
+            })
+            .collect(),
+    )
+}
+
 fn dedup_and_rank(hits: &mut Vec<SearchHit>, query: &str) {
     let keywords: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() >= 2)
-        .map(|w| w.to_ascii_lowercase())
+        .filter(|w| w.chars().count() >= 2)
+        .map(|w| w.to_lowercase())
         .collect();
 
     let mut seen = HashSet::new();
@@ -529,10 +913,11 @@ fn dedup_and_rank(hits: &mut Vec<SearchHit>, query: &str) {
 }
 
 fn score_hit(hit: &SearchHit, keywords: &[String]) -> i32 {
-    let hay = format!("{} {} {}", hit.title, hit.snippet, hit.url).to_ascii_lowercase();
+    let title_low = hit.title.to_lowercase();
+    let hay = format!("{} {} {}", hit.title, hit.snippet, hit.url).to_lowercase();
     let mut score = 0;
     for kw in keywords {
-        if hit.title.to_ascii_lowercase().contains(kw) {
+        if title_low.contains(kw) {
             score += 4;
         } else if hay.contains(kw) {
             score += 1;
@@ -652,7 +1037,7 @@ pub fn validate_public_url(url: &Url) -> Result<()> {
     let Some(host) = url.host_str() else {
         anyhow::bail!("URL has no host");
     };
-    let host_lower = host.to_ascii_lowercase();
+    let host_lower = host.to_lowercase();
     if host_lower == "localhost"
         || host_lower.ends_with(".local")
         || host_lower == "::1"
@@ -688,7 +1073,7 @@ fn extract_readable_html(html: &str, base: &Url) -> ExtractedPage {
         && let Some(gt) = html[start..].find('>')
     {
         let after = &html[start + gt + 1..];
-        if let Some(end) = after.to_ascii_lowercase().find("</title>") {
+        if let Some(end) = after.to_lowercase().find("</title>") {
             title = decode_entities(after[..end].trim());
         }
     }
@@ -702,7 +1087,7 @@ fn extract_readable_html(html: &str, base: &Url) -> ExtractedPage {
     }
 
     let mut links = Vec::new();
-    let lower = cleaned.to_ascii_lowercase();
+    let lower = cleaned.to_lowercase();
     let bytes = cleaned.as_bytes();
     let mut i = 0;
     while i + 5 < bytes.len() {
@@ -736,7 +1121,7 @@ fn strip_tag_block(html: &str, tag: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
     loop {
-        let lower = rest.to_ascii_lowercase();
+        let lower = rest.to_lowercase();
         let Some(pos) = lower.find(&open) else {
             out.push_str(rest);
             break;
@@ -751,26 +1136,69 @@ fn strip_tag_block(html: &str, tag: &str) -> String {
     out
 }
 
+fn is_block_tag(tag: &str) -> bool {
+    let name = tag
+        .trim_start_matches('/')
+        .split(|c: char| c.is_whitespace() || c == '/')
+        .next()
+        .unwrap_or("");
+    matches!(
+        name,
+        "p" | "div"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "li"
+            | "tr"
+            | "br"
+            | "hr"
+            | "pre"
+            | "blockquote"
+            | "section"
+            | "article"
+            | "header"
+            | "main"
+            | "dt"
+            | "dd"
+            | "table"
+            | "ul"
+            | "ol"
+    )
+}
+
 fn html_to_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len().min(16_000));
     let mut in_tag = false;
+    let mut tag_buf = String::new();
     let mut last_ws = true;
-    let mut newline_run = 0usize;
 
     for ch in html.chars() {
         match ch {
             '<' => {
                 in_tag = true;
+                tag_buf.clear();
             }
             '>' => {
                 if in_tag {
                     in_tag = false;
-                    if !out.ends_with(' ') && !out.ends_with('\n') {
+                    if is_block_tag(&tag_buf) {
+                        if !out.ends_with('\n') {
+                            out.push('\n');
+                        }
+                        last_ws = true;
+                    } else if !out.ends_with(' ') && !out.ends_with('\n') {
                         out.push(' ');
                     }
                 }
             }
-            _ if in_tag => {}
+            _ if in_tag => {
+                if tag_buf.len() < 24 {
+                    tag_buf.push(ch);
+                }
+            }
             '\n' | '\r' | '\t' | ' ' => {
                 if !last_ws {
                     out.push(' ');
@@ -778,12 +1206,6 @@ fn html_to_text(html: &str) -> String {
                 }
             }
             c => {
-                if c == '\n' {
-                    newline_run += 1;
-                    if newline_run <= 2 {
-                        out.push('\n');
-                    }
-                }
                 out.push(c);
                 last_ws = false;
             }
@@ -817,14 +1239,14 @@ fn decode_entities(s: &str) -> String {
 fn rank_links(links: &[String], query: &str, base: &Url) -> Vec<String> {
     let kws: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() >= 3)
-        .map(|w| w.to_ascii_lowercase())
+        .filter(|w| w.chars().count() >= 3)
+        .map(|w| w.to_lowercase())
         .collect();
     let mut scored: Vec<(i32, String)> = links
         .iter()
         .filter(|u| u.as_str() != base.as_str())
         .map(|u| {
-            let low = u.to_ascii_lowercase();
+            let low = u.to_lowercase();
             let mut sc = 0;
             for kw in &kws {
                 if low.contains(kw) {
@@ -916,12 +1338,109 @@ mod tests {
         assert!(page.text.contains("Rust & beyond"));
         assert!(!page.text.contains("alert(1)"));
         assert!(
+            page.text.contains("Inline TUI\nRatatui builds"),
+            "block tags should preserve newlines: {:?}",
+            page.text
+        );
+        assert!(
             page.links
                 .contains(&"https://example.org/docs/next.html".to_string())
         );
         assert!(
             page.links
                 .contains(&"https://github.com/ratatui/ratatui".to_string())
+        );
+    }
+
+    #[test]
+    fn html_to_text_splits_paragraphs_into_distinct_lines() {
+        let html = "<div><h2>Fix Docker</h2><p>Run usermod -aG docker $USER.</p><ul><li>Logout</li><li>Re-login</li></ul></div>";
+        let text = html_to_text(html);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines.len() >= 4, "expected split lines, got {text:?}");
+        assert_eq!(lines[0], "Fix Docker");
+        assert!(lines.iter().any(|l| l.contains("usermod")));
+    }
+
+    #[test]
+    fn extracts_core_keywords_and_latin_fallback() {
+        assert_eq!(
+            extract_search_keywords("how to fix docker permission denied on ubuntu"),
+            "docker permission denied ubuntu"
+        );
+        assert_eq!(
+            extract_latin_keywords("как починить docker permission denied"),
+            "docker permission denied"
+        );
+    }
+
+    #[test]
+    fn formats_stackexchange_links_and_parses_exa_json() {
+        assert_eq!(
+            se_site_url("unix", 42, ""),
+            "https://unix.stackexchange.com/q/42"
+        );
+        assert_eq!(se_site_url("askubuntu", 7, ""), "https://askubuntu.com/q/7");
+        assert_eq!(
+            se_site_url("unix", 42, "https://unix.stackexchange.com/q/42/x"),
+            "https://unix.stackexchange.com/q/42/x"
+        );
+
+        let exa_json = r#"{"results":[{"title":"Ratatui","url":"https://ratatui.rs","text":"Rust TUI library"}]}"#;
+        let hits = parse_exa_json(exa_json, 5).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Ratatui");
+        assert_eq!(hits[0].source, "exa");
+    }
+
+    #[test]
+    fn dedup_and_rank_handles_cyrillic_case_insensitively() {
+        let mut hits = vec![
+            SearchHit {
+                title: "Служба systemd".to_string(),
+                url: "https://wiki.archlinux.org/title/Systemd".to_string(),
+                snippet: "Описание Systemd таймеров".to_string(),
+                source: "archwiki".to_string(),
+            },
+            SearchHit {
+                title: "Unrelated".to_string(),
+                url: "https://example.org/other".to_string(),
+                snippet: "nothing".to_string(),
+                source: "web".to_string(),
+            },
+        ];
+        dedup_and_rank(&mut hits, "Systemd");
+        assert_eq!(hits[0].url, "https://wiki.archlinux.org/title/Systemd");
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_web_search_smoke() {
+        let client = crate::llm::create_http_client().unwrap();
+        let cfg = Config::default();
+
+        let en = web_search(
+            &client,
+            &cfg,
+            "how to fix docker permission denied ubuntu",
+            false,
+            6,
+        )
+        .await
+        .unwrap();
+        assert!(
+            en.hits.len() >= 3,
+            "expected >=3 hits for EN query, got {}",
+            en.hits.len()
+        );
+
+        let ru = web_search(&client, &cfg, "как работает systemd timer", false, 6)
+            .await
+            .unwrap();
+        assert!(
+            ru.hits.len() >= 3,
+            "expected >=3 hits for RU mixed query, got {}",
+            ru.hits.len()
         );
     }
 }

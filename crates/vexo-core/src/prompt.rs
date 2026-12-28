@@ -7,15 +7,15 @@ use crate::terminal_ctx::detect_terminal_source;
 pub const MAX_BASELINE_TOKENS_EST: usize = 1400;
 
 pub fn system_prompt() -> String {
-    r#"You are vexo, a concise Linux terminal assistant. Help users solve real system and coding problems safely.
+    r#"You are vexo, a concise Linux terminal assistant. Solve real system and coding problems safely.
 
 Rules:
-1. Inspect before answering: use tools to check logs, files, system state, or the web. Never guess file contents or errors.
-2. For multi-step tasks (3+ steps), call todo first and update items as you progress. If a plan fails, edit the todo list.
-3. When a tool returns a ctx_N handle (large output indexed by Context Mode), call ctx_search to inspect matching sections instead of re-running huge commands.
-4. For external facts or docs, use web_search (set deep=true when deeper page text is needed) and web_fetch for specific URLs.
-5. Prefer edit_file for text changes. Always pass plain-language intent (3-7 words) for tool steps.
-6. Finish with finish(summary, details, next_step). Keep summary to 1-2 direct sentences and reply in the user's language."#
+1. Never guess file contents, command output, or external facts. Call tools first to inspect logs, files, system state, or the web.
+2. For tasks taking 2+ steps, call todo first to create a checklist and call todo again to update statuses. If a check fails, revise the checklist.
+3. When a tool returns a ctx_N handle (large output indexed locally), call ctx_search to read matching lines instead of re-running huge commands.
+4. For web lookups, pass concise keywords (not long filler sentences) to web_search. Use deep=true or web_fetch(depth=2) when snippets are not enough.
+5. Use edit_file for text changes and include a short plain-language intent (3-7 words) in every tool call.
+6. Never call finish in the same turn as another tool. Call finish(summary, details, next_step) alone when done; keep summary to 1-2 direct sentences and reply in the user's language."#
         .to_string()
 }
 
@@ -123,9 +123,13 @@ pub fn tool_definitions() -> Value {
                     "properties": {
                         "intent": { "type": "string", "description": "3-7 plain words describing goal." },
                         "command": { "type": "string", "description": "Bash command." },
-                        "risk": { "type": "string", "enum": ["safe", "caution", "dangerous"] }
+                        "risk": {
+                            "type": "string",
+                            "enum": ["safe", "caution", "dangerous"],
+                            "description": "Command risk assessment."
+                        }
                     },
-                    "required": ["intent", "command"]
+                    "required": ["intent", "command", "risk"]
                 }
             }
         },
@@ -133,11 +137,11 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "web_search",
-                "description": "Search the web. Set deep=true to also read top result pages.",
+                "description": "Search public docs, Q&A, Wikipedia, GitHub, and tech feeds. Set deep=true to also read top result pages.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "query": { "type": "string" },
+                        "query": { "type": "string", "description": "Focused keywords or error text." },
                         "deep": { "type": "boolean" },
                         "limit": { "type": "integer" }
                     },
@@ -149,7 +153,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "web_fetch",
-                "description": "Fetch a public webpage as clean text. depth=2 fetches relevant linked pages recursively.",
+                "description": "Fetch a public webpage as clean text. depth=2 follows relevant linked pages recursively.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -181,7 +185,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "todo",
-                "description": "Create or update the live task checklist for multi-step work.",
+                "description": "Create or update the live task checklist for 2+ step work. Call again to mark statuses done/skipped or revise steps.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -206,7 +210,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "finish",
-                "description": "Finish and show the summary card.",
+                "description": "Finish and show the summary card. Call alone after work is verified.",
                 "parameters": {
                     "type": "object",
                     "properties": {

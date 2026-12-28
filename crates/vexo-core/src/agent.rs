@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use vexo_protocol::{
     AgentEvent, AgentTransport, CancelFlag, ConfirmDecision, ModelRisk, RiskLevel, RunHandle,
@@ -106,13 +106,17 @@ async fn run_agent_loop(
     let mut final_summary: Option<FinishPayload> = None;
     let mut no_tool_nudges: usize = 0;
     let mut todo_nudges: usize = 0;
+    let mut todo_plan_nudges: usize = 0;
     let prompt_looks_actionable = looks_actionable(&request.prompt);
+    let prompt_looks_multi_step = looks_multi_step(&request.prompt);
 
     for turn in 0..config.max_steps.max(1) {
         if cancel.is_cancelled() {
             let _ = event_tx.send(AgentEvent::Error("Cancelled by user.".to_string()));
             return Ok(());
         }
+
+        compact_old_tool_messages(&mut messages);
 
         let outcome = match llm::stream_chat_completion(
             &client,
@@ -196,7 +200,8 @@ async fn run_agent_loop(
             Some(outcome.tool_calls.clone()),
         ));
 
-        let mut asked_finish: Option<FinishPayload> = None;
+        let mut asked_finish: Option<(String, FinishPayload)> = None;
+        let mut had_non_finish_tool = false;
         for call in outcome.tool_calls {
             if cancel.is_cancelled() {
                 let _ = event_tx.send(AgentEvent::Error("Cancelled by user.".to_string()));
@@ -204,24 +209,47 @@ async fn run_agent_loop(
             }
             step_seq += 1;
             let tool_name = call.function.name.as_str();
-            let args: Value = serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
+            let args = match parse_tool_args(&call.function.arguments) {
+                Ok(v) => v,
+                Err(err) => {
+                    let msg = format!(
+                        "argument parse error for {tool_name}: {err}. Retry with valid JSON."
+                    );
+                    let _ = event_tx.send(AgentEvent::StepFinished {
+                        id: step_seq,
+                        tool: ToolBadge::Bash,
+                        intent: format!("Invalid arguments for {tool_name}"),
+                        ok: false,
+                        preview: msg.clone(),
+                    });
+                    messages.push(ChatMessage::tool(call.id.clone(), msg));
+                    continue;
+                }
+            };
+
+            if tool_name != "finish" {
+                had_non_finish_tool = true;
+            }
 
             let tool_result: Option<String> = match tool_name {
                 "finish" => {
-                    asked_finish = Some(FinishPayload {
-                        summary: args
-                            .get("summary")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim()
-                            .to_string(),
-                        details: extract_string_list(args.get("details")),
-                        next_step: args
-                            .get("next_step")
-                            .and_then(Value::as_str)
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty()),
-                    });
+                    asked_finish = Some((
+                        call.id.clone(),
+                        FinishPayload {
+                            summary: args
+                                .get("summary")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim()
+                                .to_string(),
+                            details: extract_string_list(args.get("details")),
+                            next_step: args
+                                .get("next_step")
+                                .and_then(Value::as_str)
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty()),
+                        },
+                    ));
                     None
                 }
                 "todo" => {
@@ -233,30 +261,44 @@ async fn run_agent_loop(
                         command: None,
                     });
                     let items = extract_todo_items(args.get("items"));
-                    todos = items.clone();
-                    let done_n = todos
-                        .iter()
-                        .filter(|t| t.status == TodoStatus::Done)
-                        .count();
-                    let _ = event_tx.send(AgentEvent::TodoUpdated(todos.clone()));
-                    *tool_counts.entry("todo".to_string()).or_default() += 1;
-                    let summary_txt = format!("todo {done_n}/{} done", todos.len());
-                    steps.push(TraceStep {
-                        tool: "todo".to_string(),
-                        intent: intent.clone(),
-                        command: None,
-                        exit_code: Some(0),
-                        output: summary_txt.clone(),
-                        ok: true,
-                    });
-                    let _ = event_tx.send(AgentEvent::StepFinished {
-                        id: step_seq,
-                        tool: ToolBadge::Todo,
-                        intent,
-                        ok: true,
-                        preview: summary_txt.clone(),
-                    });
-                    Some(summary_txt)
+                    if items.is_empty() {
+                        let msg =
+                            "todo error: pass a non-empty items array with id, title, and status"
+                                .to_string();
+                        let _ = event_tx.send(AgentEvent::StepFinished {
+                            id: step_seq,
+                            tool: ToolBadge::Todo,
+                            intent,
+                            ok: false,
+                            preview: msg.clone(),
+                        });
+                        Some(msg)
+                    } else {
+                        todos = items.clone();
+                        let done_n = todos
+                            .iter()
+                            .filter(|t| t.status == TodoStatus::Done)
+                            .count();
+                        let _ = event_tx.send(AgentEvent::TodoUpdated(todos.clone()));
+                        *tool_counts.entry("todo".to_string()).or_default() += 1;
+                        let summary_txt = format!("todo {done_n}/{} done", todos.len());
+                        steps.push(TraceStep {
+                            tool: "todo".to_string(),
+                            intent: intent.clone(),
+                            command: None,
+                            exit_code: Some(0),
+                            output: summary_txt.clone(),
+                            ok: true,
+                        });
+                        let _ = event_tx.send(AgentEvent::StepFinished {
+                            id: step_seq,
+                            tool: ToolBadge::Todo,
+                            intent,
+                            ok: true,
+                            preview: summary_txt.clone(),
+                        });
+                        Some(summary_txt)
+                    }
                 }
                 "read_terminal" => {
                     let lines = args
@@ -802,16 +844,38 @@ async fn run_agent_loop(
             }
         }
 
-        if let Some(payload) = asked_finish {
+        if let Some((finish_id, payload)) = asked_finish {
+            if had_non_finish_tool {
+                messages.push(ChatMessage::tool(
+                    finish_id,
+                    "finish deferred: inspect the tool results from this turn before calling finish.",
+                ));
+                continue;
+            }
             if has_unfinished_todos(&todos) && todo_nudges < 2 {
                 todo_nudges += 1;
-                messages.push(ChatMessage::user(
-                    "Unfinished todo items remain. Complete them with tools or update todo to done/skipped before calling finish.",
+                messages.push(ChatMessage::tool(
+                    finish_id,
+                    "Cannot finish yet: unfinished todo items remain. Complete them or mark them done/skipped with todo() first.",
                 ));
                 continue;
             }
             final_summary = Some(payload);
             break;
+        }
+
+        if turn == 0
+            && todos.is_empty()
+            && prompt_looks_multi_step
+            && todo_plan_nudges < 1
+            && let Some(last_tool) = messages.iter_mut().rev().find(|m| m.role == "tool")
+        {
+            todo_plan_nudges += 1;
+            if let Some(content) = last_tool.content.as_mut() {
+                content.push_str(
+                    "\n[Note: Multi-step task detected. Call todo() next to track steps.]",
+                );
+            }
         }
     }
 
@@ -986,8 +1050,70 @@ fn has_unfinished_todos(todos: &[TodoItem]) -> bool {
             .any(|t| matches!(t.status, TodoStatus::Pending | TodoStatus::InProgress))
 }
 
+fn parse_tool_args(raw: &str) -> Result<Value, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(json!({}));
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        return Ok(val);
+    }
+    let unwrapped = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```JSON"))
+        .or_else(|| trimmed.strip_prefix("```"))
+        .and_then(|s| s.strip_suffix("```"))
+        .map(str::trim)
+        .unwrap_or(trimmed);
+    serde_json::from_str::<Value>(unwrapped).map_err(|e| format!("invalid JSON ({e})"))
+}
+
+fn compact_old_tool_messages(messages: &mut [ChatMessage]) {
+    let len = messages.len();
+    if len <= 8 {
+        return;
+    }
+    let cutoff = len.saturating_sub(6);
+    for msg in &mut messages[..cutoff] {
+        if msg.role != "tool" {
+            continue;
+        }
+        let Some(content) = msg.content.as_ref() else {
+            continue;
+        };
+        if content.len() <= 320 {
+            continue;
+        }
+        let first_line = content
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("tool output");
+        let handle = content
+            .split_whitespace()
+            .find(|tok| tok.starts_with("ctx_"))
+            .map(|t| t.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_'))
+            .unwrap_or("");
+        let mut condensed = String::new();
+        if let Some(exit_part) = content
+            .lines()
+            .find(|l| l.trim_start().starts_with("exit_code="))
+        {
+            condensed.push_str(exit_part.trim());
+            condensed.push('\n');
+        }
+        condensed.push_str(first_line);
+        if !handle.is_empty() && !condensed.contains(handle) {
+            condensed.push_str(&format!(" [{handle}]"));
+        }
+        condensed
+            .push_str("\n[compacted earlier tool output; use ctx_search or re-read if needed]");
+        msg.content = Some(condensed);
+    }
+}
+
 fn looks_actionable(prompt: &str) -> bool {
-    let lower = prompt.to_ascii_lowercase();
+    let lower = prompt.to_lowercase();
     let cues = [
         "fix",
         "check",
@@ -1009,6 +1135,16 @@ fn looks_actionable(prompt: &str) -> bool {
         "how",
         "run",
         "test",
+        "latest",
+        "version",
+        "release",
+        "install",
+        "update",
+        "compare",
+        "what is",
+        "explain",
+        "docs",
+        "debug",
         "почини",
         "проверь",
         "найди",
@@ -1024,8 +1160,53 @@ fn looks_actionable(prompt: &str) -> bool {
         "веб",
         "почему",
         "как",
+        "версия",
+        "установи",
+        "обнови",
+        "что такое",
+        "объясни",
+        "документац",
+        "туду",
+        "todo",
+        "план",
+        "погугли",
+        "загугли",
     ];
     cues.iter().any(|c| lower.contains(c))
+}
+
+fn looks_multi_step(prompt: &str) -> bool {
+    let lower = prompt.to_lowercase();
+    let cues = [
+        "todo",
+        "plan",
+        "step",
+        "then ",
+        "after ",
+        "and fix",
+        "and update",
+        "and verify",
+        "and check",
+        "refactor",
+        "debug",
+        "investigate",
+        "migrate",
+        "compare",
+        "research",
+        "почини",
+        "исправь",
+        "обнови",
+        "сделай",
+        "настрой",
+        "исследуй",
+        "разберись",
+        "туду",
+        "план",
+        "шаг",
+        "подряд",
+        "сравни",
+    ];
+    cues.iter().any(|c| lower.contains(c)) || prompt.matches(';').count() >= 1
 }
 
 fn short_path(path: &str) -> String {
@@ -1175,5 +1356,58 @@ mod tests {
         let items = extract_todo_items(Some(&val));
         assert_eq!(items.len(), 2);
         assert!(has_unfinished_todos(&items));
+    }
+
+    #[test]
+    fn parses_tool_args_direct_empty_fenced_and_invalid() {
+        assert_eq!(parse_tool_args("").unwrap(), json!({}));
+        assert_eq!(parse_tool_args("  ").unwrap(), json!({}));
+        assert_eq!(parse_tool_args(r#"{"a":1}"#).unwrap(), json!({"a": 1}));
+        assert_eq!(
+            parse_tool_args("```json\n{\"path\":\"a.txt\"}\n```").unwrap(),
+            json!({"path": "a.txt"})
+        );
+        assert!(parse_tool_args("{broken json").is_err());
+    }
+
+    #[test]
+    fn compacts_old_large_tool_messages_while_keeping_recent_and_handles() {
+        let mut msgs = vec![
+            ChatMessage::system("sys"),
+            ChatMessage::user("u1"),
+            ChatMessage::assistant(None, None, None),
+            ChatMessage::tool(
+                "c1",
+                format!(
+                    "[Context Mode indexed big.log as ctx_7: 500 lines, 40.0 KB]\nexit_code=Some(1)\n{}",
+                    "x".repeat(600)
+                ),
+            ),
+            ChatMessage::user("u2"),
+            ChatMessage::assistant(None, None, None),
+            ChatMessage::tool("c2", "recent small"),
+            ChatMessage::assistant(None, None, None),
+            ChatMessage::tool("c3", "y".repeat(500)),
+            ChatMessage::assistant(None, None, None),
+        ];
+        compact_old_tool_messages(&mut msgs);
+        let old = msgs[3].content.as_deref().unwrap();
+        assert!(old.len() < 250);
+        assert!(old.contains("ctx_7"));
+        assert!(old.contains("exit_code=Some(1)"));
+        assert!(old.contains("compacted earlier tool output"));
+        // Recent message (index 8 >= len-6) remains untouched.
+        assert_eq!(msgs[8].content.as_deref().unwrap().len(), 500);
+    }
+
+    #[test]
+    fn matches_capitalized_russian_and_multi_step_prompts() {
+        assert!(looks_actionable("Почини nginx и проверь конфиг"));
+        assert!(looks_actionable("Найди последнюю версию ratatui"));
+        assert!(looks_multi_step("Почини сервис и обнови конфиг"));
+        assert!(looks_multi_step(
+            "Inspect directory, fix bugs, and verify tests"
+        ));
+        assert!(!looks_actionable("Привет"));
     }
 }

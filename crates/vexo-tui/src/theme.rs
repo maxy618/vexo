@@ -1,4 +1,5 @@
 use ratatui::style::{Color, Modifier, Style};
+use vexo_protocol::ToolBadge;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
@@ -6,10 +7,16 @@ pub struct Theme {
     pub text: Color,
     pub muted: Color,
     pub dim: Color,
+    pub rail_dim: Color,
     pub accent: Color,
     pub success: Color,
     pub warning: Color,
     pub error: Color,
+    pub web_badge: Color,
+    pub file_badge: Color,
+    pub find_badge: Color,
+    pub mascot_body: Color,
+    pub mascot_dim: Color,
 }
 
 impl Theme {
@@ -19,10 +26,16 @@ impl Theme {
             text: Color::Rgb(230, 237, 243),
             muted: Color::Rgb(139, 148, 158),
             dim: Color::Rgb(96, 106, 119),
+            rail_dim: Color::Rgb(54, 72, 86),
             accent: Color::Rgb(86, 212, 221),
             success: Color::Rgb(86, 211, 146),
             warning: Color::Rgb(238, 186, 88),
             error: Color::Rgb(242, 114, 114),
+            web_badge: Color::Rgb(110, 188, 255),
+            file_badge: Color::Rgb(186, 152, 255),
+            find_badge: Color::Rgb(92, 224, 198),
+            mascot_body: Color::Rgb(168, 206, 224),
+            mascot_dim: Color::Rgb(96, 112, 128),
         }
     }
 
@@ -61,5 +74,38 @@ impl Theme {
 
     pub fn error_style(self) -> Style {
         Style::default().fg(self.error).bg(self.bg)
+    }
+
+    pub fn rail_style(self, active: bool) -> Style {
+        if active {
+            self.accent_style()
+        } else {
+            Style::default().fg(self.rail_dim).bg(self.bg)
+        }
+    }
+
+    pub fn badge_style(self, tool: ToolBadge) -> Style {
+        let fg = match tool {
+            ToolBadge::Web => self.web_badge,
+            ToolBadge::File => self.file_badge,
+            ToolBadge::Find | ToolBadge::Ctx | ToolBadge::Logs => self.find_badge,
+            ToolBadge::Todo => self.success,
+            ToolBadge::Bash | ToolBadge::Finish => self.accent,
+        };
+        Style::default()
+            .fg(fg)
+            .bg(self.bg)
+            .add_modifier(Modifier::BOLD)
+    }
+
+    pub fn mascot_body_style(self) -> Style {
+        Style::default()
+            .fg(self.mascot_body)
+            .bg(self.bg)
+            .add_modifier(Modifier::BOLD)
+    }
+
+    pub fn mascot_dim_style(self) -> Style {
+        Style::default().fg(self.mascot_dim).bg(self.bg)
     }
 }

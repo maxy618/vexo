@@ -8,6 +8,14 @@ Minimal inline Linux terminal assistant in Rust for small, local, and free LLMs.
 
 ![vexo inline TUI demo](assets/vexo-hero.gif)
 
+## Inline companion
+
+`vexo` runs inside your current shell without clearing scrollback. Open it when an error appears and `vexo` reads the surrounding terminal output, plans multi-step fixes in a live checklist, and collapses back to a compact summary card when finished.
+
+A live minimalist sprite runs in the right-hand panel across every phase. It blinks, glances, tracks your cursor while typing, dozes after idle seconds, perks up on keypress, pulses radar waves during web lookup, scans files and logs, sparks during shell and file edits, and celebrates when a check passes. On medium terminals it compacts into a minimal sprite; narrow terminals hide it.
+
+![vexo animated terminal companion](assets/vexo-mascot.gif)
+
 ## Install
 
 ```sh
@@ -53,11 +61,11 @@ When a command, file read, or web page exceeds a small threshold, `vexo` indexes
 
 ## Deep research and multi-step work
 
-Web search queries multiple public sources without requiring paid search keys, then fetches clean page text and follows relevant links recursively. For complex tasks, `vexo` opens a compact live checklist in the terminal, updates items as steps finish, and lets the model revise the plan when a check fails.
+Web search queries multiple public APIs concurrently with focused keyword extraction, fetches readable multi-line page text, and follows relevant links recursively. Optional Tavily, Brave, Exa, or SearXNG keys upgrade search when configured. For complex tasks, `vexo` opens a compact live checklist with a progress bar, updates items as steps finish, and lets the model revise the plan when a check fails.
 
 ![vexo live todo and web research](assets/vexo-todo-web.gif)
 
-File edits apply exact replacements with automatic backups, line-level diff previews, and clean error hints when a snippet is missing or ambiguous. System and project search covers filenames, globs, ripgrep-style content matches, binaries, systemd units, open sockets, `/etc`, and installed packages.
+File edits apply exact replacements with automatic backups, line-level diff previews, and clean error hints when a snippet is missing or ambiguous. System and project search covers filenames, globs, regex content matches, binaries, systemd units, open sockets, `/etc`, and installed packages.
 
 ## Safety modes
 

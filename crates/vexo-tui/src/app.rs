@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -11,12 +11,16 @@ use vexo_protocol::{
 };
 
 use crate::inline::{InlineTerminal, restore_terminal};
+use crate::mascot::{MascotMood, MascotState, MascotTier, tier_for_width};
+use crate::text::short_model_name;
 use crate::theme::Theme;
 use crate::ui::{
     ApiKeyView, ConfirmView, InputView, StepStatus, StepView, UpdatePromptView, UpdateView,
-    WorkingView, error_summary_lines, render_api_key, render_confirm, render_input, render_update,
-    render_working, summary_lines, wrap_with_cursor,
+    WorkingView, compute_input_layout, error_summary_lines, render_api_key, render_confirm,
+    render_input, render_update, render_working, summary_lines,
 };
+
+const TICK_MS: u64 = 65;
 
 pub struct TuiOptions {
     pub initial_prompt: Option<String>,
@@ -27,6 +31,7 @@ pub struct TuiOptions {
 
 pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<()> {
     let theme = Theme::dark();
+    let model_label = short_model_name(options.model_override.as_deref().unwrap_or(&config.model));
 
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -35,6 +40,7 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
     }));
 
     let mut term = InlineTerminal::enter()?;
+    let mut mascot = MascotState::new();
     let mut input = InputView {
         text: options.initial_prompt.clone().unwrap_or_default(),
         cursor: options
@@ -42,6 +48,9 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
             .as_ref()
             .map(|s| s.chars().count())
             .unwrap_or(0),
+        model_label,
+        mascot_mood: MascotMood::Idle,
+        tick: 0,
     };
     let mut api_key_view: Option<ApiKeyView> = None;
     let update_view = options.update_info.map(|info| UpdateView {
@@ -52,7 +61,7 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
     });
 
     if let Some(mut uv) = update_view {
-        run_update_prompt(&mut term, &mut uv, theme).await?;
+        run_update_prompt(&mut term, &mut uv, &mut mascot, theme).await?;
     }
 
     let mut pending_prompt: Option<String> = if input.text.trim().is_empty() {
@@ -67,65 +76,94 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
             input: String::new(),
             cursor: 0,
             error: None,
+            tick: mascot.tick,
+            mascot_mood: mascot.compute_input_mood(0.0),
         });
-        let term_w = InlineTerminal::terminal_size().0 as usize;
-        let cursor_pos = (2 + view.cursor.min(term_w.saturating_sub(2)) as u16, 1);
+        let ratio = if view.input.is_empty() {
+            0.0
+        } else {
+            view.cursor as f32 / view.input.chars().count() as f32
+        };
+        view.tick = mascot.tick;
+        view.mascot_mood = mascot.compute_input_mood(ratio);
+
+        let term_w = InlineTerminal::terminal_size().0;
+        let prompt_w = compute_input_layout(term_w, "", 0).left_w;
+        let cursor_x = 2 + view.cursor.min(prompt_w.saturating_sub(2) as usize) as u16;
+        let cursor_pos = (cursor_x, 1);
         let snapshot = view.clone();
         term.draw(3, Some(cursor_pos), |buf| {
             render_api_key(buf.area, buf, &snapshot, theme);
         })?;
 
-        let key = read_key()?;
-        let v = api_key_view.as_mut().unwrap();
-        match key.code {
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                term.commit_and_collapse(&[])?;
-                return Ok(());
-            }
-            KeyCode::Esc => {
+        if let Some(key) = poll_key(Duration::from_millis(TICK_MS))? {
+            mascot.on_tick();
+            let mut saved = false;
+            let next_ratio = {
+                let v = api_key_view.as_mut().unwrap();
+                match key.code {
+                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        term.commit_and_collapse(&[])?;
+                        return Ok(());
+                    }
+                    KeyCode::Esc => {
+                        if v.input.is_empty() {
+                            term.commit_and_collapse(&[])?;
+                            return Ok(());
+                        }
+                        v.input.clear();
+                        v.cursor = 0;
+                        v.error = None;
+                    }
+                    KeyCode::Enter => {
+                        let entered = v.input.trim().to_string();
+                        if entered.is_empty() {
+                            v.error = Some("API key cannot be empty".to_string());
+                        } else {
+                            config.api_key = Some(entered);
+                            config.save()?;
+                            saved = true;
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        if v.cursor > 0 {
+                            v.cursor -= 1;
+                            remove_char_at(&mut v.input, v.cursor);
+                            v.error = None;
+                        }
+                    }
+                    KeyCode::Delete => {
+                        if v.cursor < v.input.chars().count() {
+                            remove_char_at(&mut v.input, v.cursor);
+                            v.error = None;
+                        }
+                    }
+                    KeyCode::Left => v.cursor = v.cursor.saturating_sub(1),
+                    KeyCode::Right => {
+                        if v.cursor < v.input.chars().count() {
+                            v.cursor += 1;
+                        }
+                    }
+                    KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        insert_char_at(&mut v.input, v.cursor, ch);
+                        v.cursor += 1;
+                        v.error = None;
+                    }
+                    _ => {}
+                }
                 if v.input.is_empty() {
-                    term.commit_and_collapse(&[])?;
-                    return Ok(());
-                }
-                v.input.clear();
-                v.cursor = 0;
-                v.error = None;
-            }
-            KeyCode::Enter => {
-                let entered = v.input.trim().to_string();
-                if entered.is_empty() {
-                    v.error = Some("API key cannot be empty".to_string());
+                    0.0
                 } else {
-                    config.api_key = Some(entered);
-                    config.save()?;
-                    api_key_view = None;
+                    v.cursor as f32 / v.input.chars().count() as f32
                 }
+            };
+            if saved {
+                api_key_view = None;
+            } else {
+                mascot.on_keystroke(next_ratio);
             }
-            KeyCode::Backspace => {
-                if v.cursor > 0 {
-                    v.cursor -= 1;
-                    remove_char_at(&mut v.input, v.cursor);
-                    v.error = None;
-                }
-            }
-            KeyCode::Delete => {
-                if v.cursor < v.input.chars().count() {
-                    remove_char_at(&mut v.input, v.cursor);
-                    v.error = None;
-                }
-            }
-            KeyCode::Left => v.cursor = v.cursor.saturating_sub(1),
-            KeyCode::Right => {
-                if v.cursor < v.input.chars().count() {
-                    v.cursor += 1;
-                }
-            }
-            KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                insert_char_at(&mut v.input, v.cursor, ch);
-                v.cursor += 1;
-                v.error = None;
-            }
-            _ => {}
+        } else {
+            mascot.on_tick();
         }
     }
 
@@ -134,75 +172,100 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
     } else {
         loop {
             let term_w = InlineTerminal::terminal_size().0;
-            let inner_w = (term_w as usize).saturating_sub(4).max(8);
-            let wrapped = wrap_with_cursor(&input.text, input.cursor, inner_w);
-            let desired_h = (wrapped.lines.len() as u16 + 1).clamp(2, 5);
-            let cursor_pos = (4 + wrapped.cursor_col as u16, wrapped.cursor_row as u16);
+            let layout = compute_input_layout(term_w, &input.text, input.cursor);
+            let ratio = if input.text.is_empty() {
+                0.0
+            } else {
+                input.cursor as f32 / input.text.chars().count() as f32
+            };
+            input.tick = mascot.tick;
+            input.mascot_mood = mascot.compute_input_mood(ratio);
+            let cursor_pos = (layout.cursor_x, layout.cursor_y);
             let snap = input.clone();
-            term.draw(desired_h, Some(cursor_pos), |buf| {
+            term.draw(layout.height, Some(cursor_pos), |buf| {
                 render_input(buf.area, buf, &snap, theme);
             })?;
 
-            match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        if !input.text.is_empty() {
-                            input.text.clear();
-                            input.cursor = 0;
-                        } else {
-                            term.commit_and_collapse(&[])?;
-                            return Ok(());
+            match poll_event(Duration::from_millis(TICK_MS))? {
+                Some(Event::Key(key)) if key.kind == KeyEventKind::Press => {
+                    match key.code {
+                        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            if !input.text.is_empty() {
+                                input.text.clear();
+                                input.cursor = 0;
+                            } else {
+                                term.commit_and_collapse(&[])?;
+                                return Ok(());
+                            }
                         }
-                    }
-                    KeyCode::Esc => {
-                        if !input.text.is_empty() {
-                            input.text.clear();
-                            input.cursor = 0;
-                        } else {
-                            term.commit_and_collapse(&[])?;
-                            return Ok(());
+                        KeyCode::Esc => {
+                            if !input.text.is_empty() {
+                                input.text.clear();
+                                input.cursor = 0;
+                            } else {
+                                term.commit_and_collapse(&[])?;
+                                return Ok(());
+                            }
                         }
-                    }
-                    KeyCode::Enter => {
-                        let trimmed = input.text.trim().to_string();
-                        if !trimmed.is_empty() {
-                            break trimmed;
+                        KeyCode::Enter => {
+                            let trimmed = input.text.trim().to_string();
+                            if !trimmed.is_empty() {
+                                break trimmed;
+                            }
                         }
-                    }
-                    KeyCode::Backspace => {
-                        if input.cursor > 0 {
-                            input.cursor -= 1;
-                            remove_char_at(&mut input.text, input.cursor);
+                        KeyCode::Backspace => {
+                            if input.cursor > 0 {
+                                input.cursor -= 1;
+                                remove_char_at(&mut input.text, input.cursor);
+                            }
                         }
-                    }
-                    KeyCode::Delete => {
-                        if input.cursor < input.text.chars().count() {
-                            remove_char_at(&mut input.text, input.cursor);
+                        KeyCode::Delete => {
+                            if input.cursor < input.text.chars().count() {
+                                remove_char_at(&mut input.text, input.cursor);
+                            }
                         }
-                    }
-                    KeyCode::Left => input.cursor = input.cursor.saturating_sub(1),
-                    KeyCode::Right => {
-                        if input.cursor < input.text.chars().count() {
+                        KeyCode::Left => input.cursor = input.cursor.saturating_sub(1),
+                        KeyCode::Right => {
+                            if input.cursor < input.text.chars().count() {
+                                input.cursor += 1;
+                            }
+                        }
+                        KeyCode::Home => input.cursor = 0,
+                        KeyCode::End => input.cursor = input.text.chars().count(),
+                        KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            insert_char_at(&mut input.text, input.cursor, ch);
                             input.cursor += 1;
                         }
+                        _ => {}
                     }
-                    KeyCode::Home => input.cursor = 0,
-                    KeyCode::End => input.cursor = input.text.chars().count(),
-                    KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        insert_char_at(&mut input.text, input.cursor, ch);
-                        input.cursor += 1;
-                    }
-                    _ => {}
-                },
-                Event::Paste(text) => {
+                    let ratio = if input.text.is_empty() {
+                        0.0
+                    } else {
+                        input.cursor as f32 / input.text.chars().count() as f32
+                    };
+                    mascot.on_keystroke(ratio);
+                }
+                Some(Event::Paste(text)) => {
                     for ch in text.chars() {
                         if ch != '\r' {
                             insert_char_at(&mut input.text, input.cursor, ch);
                             input.cursor += 1;
                         }
                     }
+                    let ratio = if input.text.is_empty() {
+                        0.0
+                    } else {
+                        input.cursor as f32 / input.text.chars().count() as f32
+                    };
+                    mascot.on_keystroke(ratio);
                 }
-                _ => {}
+                Some(Event::Resize(_, _)) => {
+                    mascot.on_tick();
+                }
+                Some(_) => {}
+                None => {
+                    mascot.on_tick();
+                }
             }
         }
     };
@@ -214,7 +277,7 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
         confirm_mode_override: options.confirm_mode_override,
     });
 
-    let outcome = drive_working_phase(&mut term, handle, prompt_text, theme).await;
+    let outcome = drive_working_phase(&mut term, handle, prompt_text, &mut mascot, theme).await;
     let width = InlineTerminal::terminal_size().0;
 
     match outcome {
@@ -238,6 +301,7 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
 async fn run_update_prompt(
     term: &mut InlineTerminal,
     uv: &mut UpdateView,
+    mascot: &mut MascotState,
     theme: Theme,
 ) -> Result<()> {
     loop {
@@ -246,6 +310,7 @@ async fn run_update_prompt(
         } else {
             2
         };
+        uv.tick = mascot.tick;
         let snapshot = uv.clone();
         term.draw(h, None, |buf| {
             render_update(buf.area, buf, &UpdatePromptView { update: snapshot }, theme);
@@ -255,35 +320,32 @@ async fn run_update_prompt(
             if poll_key(Duration::from_millis(80))?.is_some() {
                 return Ok(());
             }
+            mascot.on_tick();
             continue;
         }
 
         if uv.installing {
-            uv.tick = uv.tick.wrapping_add(1);
+            mascot.on_tick();
             continue;
         }
 
-        if event::poll(Duration::from_millis(50))?
-            && let Event::Key(key) = event::read()?
-        {
-            if key.kind != KeyEventKind::Press {
-                continue;
-            }
+        if let Some(key) = poll_key(Duration::from_millis(60))? {
             match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
                     uv.installing = true;
-                    let info = uv.info.clone();
+                    uv.tick = mascot.tick;
                     let snap = uv.clone();
                     term.draw(3, None, |buf| {
                         render_update(buf.area, buf, &UpdatePromptView { update: snap }, theme);
                     })?;
 
-                    let mut fut = Box::pin(updater::install_update(&info));
+                    let mut fut = Box::pin(updater::install_update(&uv.info));
                     let result = loop {
                         tokio::select! {
                             res = &mut fut => break res.map_err(|e| e.to_string()),
-                            _ = tokio::time::sleep(Duration::from_millis(90)) => {
-                                uv.tick = uv.tick.wrapping_add(1);
+                            _ = tokio::time::sleep(Duration::from_millis(TICK_MS)) => {
+                                mascot.on_tick();
+                                uv.tick = mascot.tick;
                                 let snap = uv.clone();
                                 term.draw(3, None, |buf| {
                                     render_update(
@@ -296,6 +358,7 @@ async fn run_update_prompt(
                             }
                         }
                     };
+                    mascot.on_tick();
                     uv.installing = false;
                     uv.result = Some(result);
                 }
@@ -303,8 +366,12 @@ async fn run_update_prompt(
                     let _ = updater::skip_this_session();
                     return Ok(());
                 }
-                _ => {}
+                _ => {
+                    mascot.on_tick();
+                }
             }
+        } else {
+            mascot.on_tick();
         }
     }
 }
@@ -319,17 +386,21 @@ async fn drive_working_phase(
     term: &mut InlineTerminal,
     mut handle: RunHandle,
     prompt: String,
+    mascot: &mut MascotState,
     theme: Theme,
 ) -> WorkingOutcome {
+    let started = Instant::now();
     let mut view = WorkingView::new(prompt);
     let mut pending_confirm: Option<(usize, ConfirmView)> = None;
 
+    mascot.on_tick();
+    view.tick = mascot.tick;
+    view.mascot_mood = mascot.compute_working_mood(None);
     draw_working(term, &view, theme);
 
     loop {
-        let mut progressed = false;
+        view.elapsed_ms = started.elapsed().as_millis() as u64;
         while let Ok(ev) = handle.events.try_recv() {
-            progressed = true;
             match ev {
                 AgentEvent::ThinkingDelta(chunk) => {
                     view.thinking_active = true;
@@ -340,6 +411,7 @@ async fn drive_working_phase(
                 }
                 AgentEvent::TodoUpdated(items) => {
                     view.todos = items;
+                    mascot.notify_todo();
                 }
                 AgentEvent::TextDelta(chunk) => {
                     view.thinking_active = false;
@@ -404,24 +476,38 @@ async fn drive_working_phase(
                             diff_preview,
                             show_command: false,
                             risk,
+                            tick: mascot.tick,
+                            mascot_mood: MascotMood::Confirm,
                         },
                     ));
                 }
-                AgentEvent::Completed(card) => return WorkingOutcome::Completed(card),
-                AgentEvent::Error(msg) => return WorkingOutcome::Error(msg),
+                AgentEvent::Completed(card) => {
+                    animate_ending(term, &mut view, mascot, theme, MascotMood::Celebrate, 5).await;
+                    return WorkingOutcome::Completed(card);
+                }
+                AgentEvent::Error(msg) => {
+                    animate_ending(term, &mut view, mascot, theme, MascotMood::Error, 3).await;
+                    return WorkingOutcome::Error(msg);
+                }
             }
         }
 
-        if progressed {
-            draw_working(term, &view, theme);
-        } else {
-            view.tick = view.tick.wrapping_add(1);
-            draw_working(term, &view, theme);
-        }
+        mascot.on_tick();
+        view.tick = mascot.tick;
+        let running_tool = view
+            .steps
+            .iter()
+            .rev()
+            .find(|s| matches!(s.status, StepStatus::Running))
+            .map(|s| s.tool);
+        view.mascot_mood = mascot.compute_working_mood(running_tool);
+        draw_working(term, &view, theme);
 
         if let Some((step_id, confirm)) = pending_confirm.as_mut() {
+            confirm.tick = mascot.tick;
+            confirm.mascot_mood = MascotMood::Confirm;
             draw_confirm(term, confirm, theme);
-            match poll_key(Duration::from_millis(250)) {
+            match poll_key(Duration::from_millis(TICK_MS)) {
                 Ok(Some(k)) => match k.code {
                     KeyCode::Char('y') | KeyCode::Char('Y') => {
                         let id = *step_id;
@@ -430,6 +516,7 @@ async fn drive_working_phase(
                     }
                     KeyCode::Char('s') | KeyCode::Char('S') => {
                         confirm.show_command = !confirm.show_command;
+                        mascot.on_tick();
                     }
                     KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                         let id = *step_id;
@@ -440,15 +527,19 @@ async fn drive_working_phase(
                         handle.cancel.cancel();
                         return WorkingOutcome::Cancelled;
                     }
-                    _ => {}
+                    _ => {
+                        mascot.on_tick();
+                    }
                 },
-                Ok(None) => {}
+                Ok(None) => {
+                    mascot.on_tick();
+                }
                 Err(_) => return WorkingOutcome::Error("terminal input error".to_string()),
             }
             continue;
         }
 
-        match poll_key(Duration::from_millis(90)) {
+        match poll_key(Duration::from_millis(TICK_MS)) {
             Ok(Some(k)) => match k.code {
                 KeyCode::Esc => {
                     handle.cancel.cancel();
@@ -471,9 +562,35 @@ async fn drive_working_phase(
     }
 }
 
+async fn animate_ending(
+    term: &mut InlineTerminal,
+    view: &mut WorkingView,
+    mascot: &mut MascotState,
+    theme: Theme,
+    mood: MascotMood,
+    frames: usize,
+) {
+    let started = Instant::now();
+    let base_ms = view.elapsed_ms;
+    for _ in 0..frames {
+        mascot.on_tick();
+        view.tick = mascot.tick;
+        view.elapsed_ms = base_ms.saturating_add(started.elapsed().as_millis() as u64);
+        view.mascot_mood = mood;
+        draw_working(term, view, theme);
+        tokio::time::sleep(Duration::from_millis(TICK_MS)).await;
+    }
+}
+
 fn draw_working(term: &mut InlineTerminal, view: &WorkingView, theme: Theme) {
-    let (_, term_rows) = InlineTerminal::terminal_size();
-    let max_h = term_rows.saturating_sub(2).clamp(4, 8);
+    let (term_w, term_rows) = InlineTerminal::terminal_size();
+    let tier = tier_for_width(term_w);
+    let max_hard = term_rows.saturating_sub(2).clamp(4, 10);
+    let min_h = match tier {
+        MascotTier::Full => 6.min(max_hard),
+        MascotTier::Compact => 4.min(max_hard),
+        MascotTier::Hidden => 3.min(max_hard),
+    };
     let steps_rows = view.steps.len().min(3) as u16;
     let thought_rows = if view.thinking.trim().is_empty() {
         0
@@ -483,11 +600,13 @@ fn draw_working(term: &mut InlineTerminal, view: &WorkingView, theme: Theme) {
     let todo_rows = if view.todos.is_empty() {
         0
     } else if view.show_details {
-        1 + view.todos.len().min(4) as u16
+        1 + view.todos.len().min(5) as u16
+    } else if tier == MascotTier::Full && max_hard >= 7 {
+        3
     } else {
         1
     };
-    let desired = (2 + thought_rows + todo_rows + steps_rows).clamp(3, max_h);
+    let desired = (2 + thought_rows + todo_rows + steps_rows).clamp(min_h, max_hard);
     let v = view.clone();
     let _ = term.draw(desired, None, |buf| {
         render_working(buf.area, buf, &v, theme);
@@ -495,11 +614,31 @@ fn draw_working(term: &mut InlineTerminal, view: &WorkingView, theme: Theme) {
 }
 
 fn draw_confirm(term: &mut InlineTerminal, confirm: &ConfirmView, theme: Theme) {
-    let h = if confirm.show_command { 7 } else { 5 };
+    let (term_w, term_rows) = InlineTerminal::terminal_size();
+    let tier = tier_for_width(term_w);
+    let min_h = match tier {
+        MascotTier::Full => 6,
+        MascotTier::Compact => 4,
+        MascotTier::Hidden => 3,
+    };
+    let base_h = if confirm.show_command {
+        if confirm.diff_preview.is_some() { 6 } else { 5 }
+    } else {
+        4
+    };
+    let h = base_h.max(min_h).min(term_rows.saturating_sub(2).max(3));
     let c = confirm.clone();
     let _ = term.draw(h, None, |buf| {
         render_confirm(buf.area, buf, &c, theme);
     });
+}
+
+fn poll_event(timeout: Duration) -> std::io::Result<Option<Event>> {
+    if event::poll(timeout)? {
+        Ok(Some(event::read()?))
+    } else {
+        Ok(None)
+    }
 }
 
 fn poll_key(timeout: Duration) -> std::io::Result<Option<KeyEvent>> {
@@ -510,16 +649,6 @@ fn poll_key(timeout: Duration) -> std::io::Result<Option<KeyEvent>> {
         return Ok(Some(k));
     }
     Ok(None)
-}
-
-fn read_key() -> Result<KeyEvent> {
-    loop {
-        if let Event::Key(k) = event::read()?
-            && k.kind == KeyEventKind::Press
-        {
-            return Ok(k);
-        }
-    }
 }
 
 fn insert_char_at(text: &mut String, char_idx: usize, ch: char) {

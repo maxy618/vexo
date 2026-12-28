@@ -107,6 +107,7 @@ pub async fn stream_chat_completion(
         "messages": messages,
         "tools": tools,
         "tool_choice": "auto",
+        "temperature": 0.2,
         "stream": true,
         "stream_options": { "include_usage": true },
     });

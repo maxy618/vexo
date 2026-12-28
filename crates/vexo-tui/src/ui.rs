@@ -3,7 +3,8 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use vexo_protocol::{RiskLevel, SummaryCard, TodoItem, TodoStatus, ToolBadge, UpdateInfo};
 
-use crate::text::{ellipsis_frame, spinner_frame, truncate_width, wrap_text};
+use crate::mascot::{MascotMood, MascotTier, render_mascot, stage_layout};
+use crate::text::{ellipsis_frame, progress_bar, spinner_frame, truncate_width, wrap_text};
 use crate::theme::Theme;
 
 pub const PLACEHOLDER_INPUT: &str = "Describe a Linux problem or ask anything...";
@@ -45,6 +46,8 @@ pub struct WorkingView {
     pub steps: Vec<StepView>,
     pub show_details: bool,
     pub tick: u64,
+    pub elapsed_ms: u64,
+    pub mascot_mood: MascotMood,
 }
 
 impl WorkingView {
@@ -57,6 +60,8 @@ impl WorkingView {
             steps: Vec::new(),
             show_details: false,
             tick: 0,
+            elapsed_ms: 0,
+            mascot_mood: MascotMood::Thinking,
         }
     }
 }
@@ -68,6 +73,8 @@ pub struct ConfirmView {
     pub diff_preview: Option<String>,
     pub show_command: bool,
     pub risk: RiskLevel,
+    pub tick: u64,
+    pub mascot_mood: MascotMood,
 }
 
 #[derive(Debug, Clone)]
@@ -83,60 +90,17 @@ pub struct ApiKeyView {
     pub input: String,
     pub cursor: usize,
     pub error: Option<String>,
+    pub tick: u64,
+    pub mascot_mood: MascotMood,
 }
 
 #[derive(Debug, Clone)]
 pub struct InputView {
     pub text: String,
     pub cursor: usize,
-}
-
-pub fn render_input(area: Rect, buf: &mut Buffer, view: &InputView, theme: Theme) -> u16 {
-    let inner_w = area.width.saturating_sub(4) as usize;
-    let wrapped = wrap_with_cursor(&view.text, view.cursor, inner_w.max(8));
-    let lines = wrapped.lines;
-
-    let h = (lines.len() as u16 + 1).clamp(2, 5).min(area.height.max(2));
-    let style = theme.text_style();
-    buf.set_style(Rect::new(area.x, area.y, area.width, h), style);
-
-    let bar_style = theme.accent_style();
-    for (i, chunk) in lines.iter().enumerate().take((h - 1) as usize) {
-        let y = area.y + i as u16;
-        if i == 0 {
-            buf.set_stringn(area.x, y, "┃ ", 2, bar_style);
-            buf.set_stringn(area.x + 2, y, "› ", 2, theme.accent_style());
-        } else {
-            buf.set_stringn(area.x, y, "┃ ", 2, bar_style);
-        }
-        if view.text.is_empty() && i == 0 {
-            buf.set_stringn(
-                area.x + 4,
-                y,
-                truncate_width(PLACEHOLDER_INPUT, inner_w),
-                inner_w,
-                theme.dim_style(),
-            );
-        } else {
-            buf.set_stringn(area.x + 4, y, chunk, inner_w, style);
-        }
-    }
-
-    let hint_y = area.y + h - 1;
-    let hint = if area.width >= 52 {
-        INPUT_HINT
-    } else {
-        INPUT_HINT_NARROW
-    };
-    buf.set_stringn(
-        area.x + 2,
-        hint_y,
-        truncate_width(hint, area.width.saturating_sub(2) as usize),
-        area.width.saturating_sub(2) as usize,
-        theme.muted_style(),
-    );
-
-    h
+    pub model_label: String,
+    pub mascot_mood: MascotMood,
+    pub tick: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -144,7 +108,129 @@ pub struct UpdatePromptView {
     pub update: UpdateView,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputLayout {
+    pub height: u16,
+    pub cursor_x: u16,
+    pub cursor_y: u16,
+    pub left_w: u16,
+    pub input_start_row: u16,
+    pub tier: MascotTier,
+    pub has_header: bool,
+}
+
+pub fn compute_input_layout(term_w: u16, text: &str, cursor: usize) -> InputLayout {
+    let w = term_w.max(20);
+    let probe = Rect::new(0, 0, w, 7);
+    let (left, right, tier) = stage_layout(probe);
+    let left_w = left.width;
+    let inner_w = (left_w as usize).saturating_sub(4).max(8);
+    let wrapped = wrap_with_cursor(text, cursor, inner_w);
+    let has_header = tier == MascotTier::Full && right.is_some();
+    let input_start_row = if has_header { 1 } else { 0 };
+    let height = if has_header {
+        (wrapped.lines.len() as u16 + 2).clamp(6, 7)
+    } else {
+        (wrapped.lines.len() as u16 + 1).clamp(2, 5)
+    };
+    let cursor_x = 4 + wrapped.cursor_col as u16;
+    let cursor_y = input_start_row + wrapped.cursor_row as u16;
+    InputLayout {
+        height,
+        cursor_x,
+        cursor_y,
+        left_w,
+        input_start_row,
+        tier,
+        has_header,
+    }
+}
+
+pub fn render_input(area: Rect, buf: &mut Buffer, view: &InputView, theme: Theme) -> u16 {
+    let (left, right, tier) = stage_layout(area);
+    let lw = left.width as usize;
+    let inner_w = lw.saturating_sub(4).max(8);
+    let wrapped = wrap_with_cursor(&view.text, view.cursor, inner_w);
+    let lines = &wrapped.lines;
+
+    let has_header = tier == MascotTier::Full && right.is_some();
+    let input_start = if has_header { 1u16 } else { 0u16 };
+    let h = if has_header {
+        (lines.len() as u16 + 2).clamp(6, 7).min(area.height.max(2))
+    } else {
+        (lines.len() as u16 + 1).clamp(2, 5).min(area.height.max(2))
+    };
+
+    let style = theme.text_style();
+    buf.set_style(Rect::new(area.x, area.y, area.width, h), style);
+
+    if has_header {
+        let model_clean = truncate_width(&view.model_label, lw.saturating_sub(10));
+        buf.set_stringn(area.x, area.y, "◆ ", 2, theme.accent_style());
+        buf.set_stringn(area.x + 2, area.y, "vexo", 4, theme.accent_style());
+        if !model_clean.is_empty() {
+            buf.set_stringn(area.x + 7, area.y, "· ", 2, theme.muted_style());
+            buf.set_stringn(
+                area.x + 9,
+                area.y,
+                &model_clean,
+                lw.saturating_sub(9),
+                theme.muted_style(),
+            );
+        }
+    }
+
+    let bar_style = theme.accent_style();
+    let max_input_lines = h.saturating_sub(input_start + 1) as usize;
+    for (i, chunk) in lines.iter().enumerate().take(max_input_lines) {
+        let y = area.y + input_start + i as u16;
+        if i == 0 {
+            buf.set_stringn(left.x, y, "┃ ", 2, bar_style);
+            buf.set_stringn(left.x + 2, y, "› ", 2, theme.accent_style());
+        } else {
+            buf.set_stringn(left.x, y, "┃ ", 2, bar_style);
+        }
+        if view.text.is_empty() && i == 0 {
+            buf.set_stringn(
+                left.x + 4,
+                y,
+                truncate_width(PLACEHOLDER_INPUT, inner_w),
+                inner_w,
+                theme.dim_style(),
+            );
+        } else {
+            buf.set_stringn(left.x + 4, y, chunk, inner_w, style);
+        }
+    }
+
+    let hint_y = area.y + h - 1;
+    let hint = if lw >= 52 {
+        INPUT_HINT
+    } else if lw >= 24 {
+        INPUT_HINT_NARROW
+    } else {
+        ""
+    };
+    if !hint.is_empty() {
+        buf.set_stringn(
+            left.x + 2,
+            hint_y,
+            truncate_width(hint, lw.saturating_sub(2)),
+            lw.saturating_sub(2),
+            theme.muted_style(),
+        );
+    }
+
+    if let Some(right_rect) = right {
+        render_mascot(right_rect, buf, view.mascot_mood, view.tick, tier, theme);
+    }
+
+    h
+}
+
 pub fn render_update(area: Rect, buf: &mut Buffer, view: &UpdatePromptView, theme: Theme) -> u16 {
+    let (left, right, tier) = stage_layout(area);
+    let lw = left.width as usize;
     let u = &view.update;
     let h: u16 = if u.installing || u.result.is_some() {
         3
@@ -154,13 +240,13 @@ pub fn render_update(area: Rect, buf: &mut Buffer, view: &UpdatePromptView, them
     let h = h.min(area.height.max(2));
     buf.set_style(Rect::new(area.x, area.y, area.width, h), theme.text_style());
 
-    buf.set_stringn(area.x, area.y, "◆ ", 2, theme.accent_style());
+    buf.set_stringn(left.x, left.y, "◆ ", 2, theme.accent_style());
     let title = format!("v{} available (current v{})", u.info.latest, u.info.current);
     buf.set_stringn(
-        area.x + 2,
-        area.y,
-        truncate_width(&title, area.width.saturating_sub(2) as usize),
-        area.width.saturating_sub(2) as usize,
+        left.x + 2,
+        left.y,
+        truncate_width(&title, lw.saturating_sub(2)),
+        lw.saturating_sub(2),
         theme.accent_style(),
     );
 
@@ -169,20 +255,20 @@ pub fn render_update(area: Rect, buf: &mut Buffer, view: &UpdatePromptView, them
             Ok(v) => ("✓ ", format!("Updated to v{v}."), theme.success_style()),
             Err(e) => ("✗ ", format!("{UPDATE_FAILED}: {e}"), theme.error_style()),
         };
-        buf.set_stringn(area.x, area.y + 1, icon, 2, st);
+        buf.set_stringn(left.x, left.y + 1, icon, 2, st);
         buf.set_stringn(
-            area.x + 2,
-            area.y + 1,
-            truncate_width(&msg, area.width.saturating_sub(2) as usize),
-            area.width.saturating_sub(2) as usize,
+            left.x + 2,
+            left.y + 1,
+            truncate_width(&msg, lw.saturating_sub(2)),
+            lw.saturating_sub(2),
             st,
         );
         if h >= 3 {
             buf.set_stringn(
-                area.x + 2,
-                area.y + 2,
-                truncate_width("enter continue", area.width.saturating_sub(2) as usize),
-                area.width.saturating_sub(2) as usize,
+                left.x + 2,
+                left.y + 2,
+                truncate_width("enter continue", lw.saturating_sub(2)),
+                lw.saturating_sub(2),
                 theme.muted_style(),
             );
         }
@@ -190,89 +276,110 @@ pub fn render_update(area: Rect, buf: &mut Buffer, view: &UpdatePromptView, them
         let sp = spinner_frame(u.tick);
         let msg = format!("{sp} {UPDATE_INSTALLING}");
         buf.set_stringn(
-            area.x + 2,
-            area.y + 1,
-            truncate_width(&msg, area.width.saturating_sub(2) as usize),
-            area.width.saturating_sub(2) as usize,
+            left.x + 2,
+            left.y + 1,
+            truncate_width(&msg, lw.saturating_sub(2)),
+            lw.saturating_sub(2),
             theme.warning_style(),
         );
     } else {
         buf.set_stringn(
-            area.x + 2,
-            area.y + 1,
-            truncate_width(UPDATE_HINT, area.width.saturating_sub(2) as usize),
-            area.width.saturating_sub(2) as usize,
+            left.x + 2,
+            left.y + 1,
+            truncate_width(UPDATE_HINT, lw.saturating_sub(2)),
+            lw.saturating_sub(2),
             theme.muted_style(),
         );
+    }
+
+    if let Some(right_rect) = right {
+        let mood = match &u.result {
+            Some(Ok(_)) => MascotMood::Celebrate,
+            Some(Err(_)) => MascotMood::Error,
+            None if u.installing => MascotMood::Updating,
+            None => MascotMood::Idle,
+        };
+        render_mascot(right_rect, buf, mood, u.tick, tier, theme);
     }
 
     h
 }
 
 pub fn render_api_key(area: Rect, buf: &mut Buffer, view: &ApiKeyView, theme: Theme) -> u16 {
+    let (left, right, tier) = stage_layout(area);
+    let lw = left.width as usize;
     let h = 3u16;
     buf.set_style(Rect::new(area.x, area.y, area.width, h), theme.text_style());
 
-    buf.set_stringn(area.x, area.y, "◇ ", 2, theme.warning_style());
+    buf.set_stringn(left.x, left.y, "◇ ", 2, theme.warning_style());
     buf.set_stringn(
-        area.x + 2,
-        area.y,
-        truncate_width(API_KEY_TITLE, area.width.saturating_sub(2) as usize),
-        area.width.saturating_sub(2) as usize,
+        left.x + 2,
+        left.y,
+        truncate_width(API_KEY_TITLE, lw.saturating_sub(2)),
+        lw.saturating_sub(2),
         theme.warning_style(),
     );
 
     let masked: String = "•".repeat(view.input.chars().count());
-    buf.set_stringn(area.x, area.y + 1, "┃ ", 2, theme.accent_style());
+    buf.set_stringn(left.x, left.y + 1, "┃ ", 2, theme.accent_style());
     if view.input.is_empty() {
         buf.set_stringn(
-            area.x + 2,
-            area.y + 1,
-            truncate_width(API_KEY_HINT, area.width.saturating_sub(2) as usize),
-            area.width.saturating_sub(2) as usize,
+            left.x + 2,
+            left.y + 1,
+            truncate_width(API_KEY_HINT, lw.saturating_sub(2)),
+            lw.saturating_sub(2),
             theme.dim_style(),
         );
     } else {
         buf.set_stringn(
-            area.x + 2,
-            area.y + 1,
+            left.x + 2,
+            left.y + 1,
             &masked,
-            area.width.saturating_sub(2) as usize,
+            lw.saturating_sub(2),
             theme.text_style(),
         );
     }
 
     if let Some(err) = &view.error {
         buf.set_stringn(
-            area.x + 2,
-            area.y + 2,
-            truncate_width(err, area.width.saturating_sub(2) as usize),
-            area.width.saturating_sub(2) as usize,
+            left.x + 2,
+            left.y + 2,
+            truncate_width(err, lw.saturating_sub(2)),
+            lw.saturating_sub(2),
             theme.error_style(),
         );
     } else {
-        let hint = truncate_width(API_KEY_HINT, area.width.saturating_sub(2) as usize);
+        let hint = truncate_width(API_KEY_HINT, lw.saturating_sub(2));
         buf.set_stringn(
-            area.x + 2,
-            area.y + 2,
+            left.x + 2,
+            left.y + 2,
             &hint,
-            area.width.saturating_sub(2) as usize,
+            lw.saturating_sub(2),
             theme.muted_style(),
         );
+    }
+
+    if let Some(right_rect) = right {
+        render_mascot(right_rect, buf, view.mascot_mood, view.tick, tier, theme);
     }
 
     h
 }
 
 pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: Theme) -> u16 {
-    let max_h = area.height.saturating_sub(2).clamp(4, 8);
-    let w = area.width as usize;
+    let max_h = area.height.max(1);
+    let (left, right, tier) = stage_layout(area);
+    let lw = left.width as usize;
+
     buf.set_style(
         Rect::new(area.x, area.y, area.width, max_h),
         theme.text_style(),
     );
 
     let mut row: u16 = 0;
+    let reserved_hint_row: u16 = 1;
+    let body_limit = max_h.saturating_sub(reserved_hint_row);
+    let active_rail = ((view.tick / 2) as u16) % body_limit.max(1);
 
     let ellip = ellipsis_frame(view.tick);
     let lead = if view.thinking_active {
@@ -280,25 +387,30 @@ pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: T
     } else {
         "●"
     };
+    let secs = format!("{:.1}s", view.elapsed_ms as f64 / 1000.0);
     let header = if view.thinking_active {
-        format!("{lead} thinking{ellip}")
+        format!("{lead} thinking{ellip} · {secs}")
     } else {
-        format!("{lead} vexo")
+        format!("{lead} vexo · {secs}")
     };
-    buf.set_stringn(area.x, area.y + row, "┃ ", 2, theme.accent_style());
     buf.set_stringn(
-        area.x + 2,
-        area.y + row,
-        truncate_width(&header, w.saturating_sub(2)),
-        w.saturating_sub(2),
+        left.x,
+        left.y + row,
+        "┃ ",
+        2,
+        theme.rail_style(row == active_rail),
+    );
+    buf.set_stringn(
+        left.x + 2,
+        left.y + row,
+        truncate_width(&header, lw.saturating_sub(2)),
+        lw.saturating_sub(2),
         theme.accent_style(),
     );
     row += 1;
 
-    let reserved_hint_row: u16 = 1;
-
-    // Minimal live todo strip when a multi-step checklist is active
-    if !view.todos.is_empty() && row < max_h.saturating_sub(reserved_hint_row) {
+    // Minimal live todo strip with progress bar
+    if !view.todos.is_empty() && row < body_limit {
         let done_n = view
             .todos
             .iter()
@@ -309,27 +421,77 @@ pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: T
             .iter()
             .find(|t| t.status == TodoStatus::InProgress)
             .or_else(|| view.todos.iter().find(|t| t.status == TodoStatus::Pending));
+        let bar = progress_bar(done_n, view.todos.len(), 6);
+        let prefix = format!("todo {bar} {done_n}/{} · ", view.todos.len());
         let label = match active {
-            Some(item) => format!(
-                "todo {done_n}/{} · {}",
-                view.todos.len(),
-                truncate_width(&item.title, w.saturating_sub(22))
-            ),
-            None => format!("todo {done_n}/{} · all done", view.todos.len()),
+            Some(item) => {
+                let avail = lw.saturating_sub(2 + prefix.chars().count());
+                format!("{prefix}{}", truncate_width(&item.title, avail))
+            }
+            None => format!("{prefix}complete"),
         };
-        buf.set_stringn(area.x, area.y + row, "┃ ", 2, theme.accent_style());
         buf.set_stringn(
-            area.x + 2,
-            area.y + row,
-            truncate_width(&label, w.saturating_sub(2)),
-            w.saturating_sub(2),
+            left.x,
+            left.y + row,
+            "┃ ",
+            2,
+            theme.rail_style(row == active_rail),
+        );
+        buf.set_stringn(
+            left.x + 2,
+            left.y + row,
+            truncate_width(&label, lw.saturating_sub(2)),
+            lw.saturating_sub(2),
             theme.muted_style(),
         );
         row += 1;
 
-        if view.show_details {
-            for item in view.todos.iter().take(4) {
-                if row >= max_h.saturating_sub(reserved_hint_row) {
+        // Show expanded list on ctrl+o, or up to 2 key items in Full stage when space allows
+        let mut items_left = if view.show_details {
+            5usize
+        } else if tier == MascotTier::Full && body_limit >= 7 {
+            2usize
+        } else {
+            0usize
+        };
+        if items_left > 0 {
+            let preview_items: Vec<&TodoItem> = if view.show_details {
+                view.todos.iter().take(items_left).collect()
+            } else {
+                let mut picked: Vec<&TodoItem> = Vec::new();
+                if let Some(active) = view
+                    .todos
+                    .iter()
+                    .find(|t| t.status == TodoStatus::InProgress)
+                {
+                    picked.push(active);
+                } else if let Some(pending) =
+                    view.todos.iter().find(|t| t.status == TodoStatus::Pending)
+                {
+                    picked.push(pending);
+                }
+                if let Some(next_pending) = view
+                    .todos
+                    .iter()
+                    .filter(|t| t.status == TodoStatus::Pending)
+                    .find(|t| picked.first().is_none_or(|p| p.id != t.id))
+                {
+                    picked.push(next_pending);
+                }
+                if picked.len() < 2 {
+                    for item in view.todos.iter().rev() {
+                        if picked.len() >= 2 {
+                            break;
+                        }
+                        if picked.iter().all(|p| p.id != item.id) {
+                            picked.push(item);
+                        }
+                    }
+                }
+                picked
+            };
+            for item in preview_items {
+                if items_left == 0 || row >= body_limit {
                     break;
                 }
                 let (sym, st) = match item.status {
@@ -338,16 +500,23 @@ pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: T
                     TodoStatus::Pending => ("○", theme.muted_style()),
                     TodoStatus::Skipped => ("·", theme.dim_style()),
                 };
-                buf.set_stringn(area.x, area.y + row, "┃ ", 2, theme.accent_style());
-                buf.set_stringn(area.x + 4, area.y + row, sym, 2, st);
                 buf.set_stringn(
-                    area.x + 6,
-                    area.y + row,
-                    truncate_width(&item.title, w.saturating_sub(8)),
-                    w.saturating_sub(8),
+                    left.x,
+                    left.y + row,
+                    "┃ ",
+                    2,
+                    theme.rail_style(row == active_rail),
+                );
+                buf.set_stringn(left.x + 4, left.y + row, sym, 2, st);
+                buf.set_stringn(
+                    left.x + 6,
+                    left.y + row,
+                    truncate_width(&item.title, lw.saturating_sub(8)),
+                    lw.saturating_sub(8),
                     st,
                 );
                 row += 1;
+                items_left -= 1;
             }
         }
     }
@@ -358,14 +527,20 @@ pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: T
         .rev()
         .find(|l| !l.trim().is_empty())
         .unwrap_or("");
-    let thought = truncate_width(thought_raw.trim(), w.saturating_sub(4));
-    if !thought.is_empty() && row < max_h.saturating_sub(reserved_hint_row) {
-        buf.set_stringn(area.x, area.y + row, "┃ ", 2, theme.accent_style());
+    let thought = truncate_width(thought_raw.trim(), lw.saturating_sub(4));
+    if !thought.is_empty() && row < body_limit {
         buf.set_stringn(
-            area.x + 4,
-            area.y + row,
+            left.x,
+            left.y + row,
+            "┃ ",
+            2,
+            theme.rail_style(row == active_rail),
+        );
+        buf.set_stringn(
+            left.x + 4,
+            left.y + row,
             &thought,
-            w.saturating_sub(4),
+            lw.saturating_sub(4),
             theme.dim_style(),
         );
         row += 1;
@@ -381,33 +556,35 @@ pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: T
         .rev()
         .collect();
 
-    let remaining = max_h.saturating_sub(row + reserved_hint_row);
+    let remaining = body_limit.saturating_sub(row);
 
     for step in &visible_steps {
-        if row >= max_h.saturating_sub(reserved_hint_row) {
+        if row >= body_limit {
             break;
         }
+        let rail_st = theme.rail_style(row == active_rail);
         let (mark, mark_style) = match &step.status {
             StepStatus::Running => (spinner_frame(view.tick), theme.warning_style()),
             StepStatus::Done { ok: true, .. } => ("✓", theme.success_style()),
             StepStatus::Done { ok: false, .. } => ("✗", theme.error_style()),
         };
-        buf.set_stringn(area.x, area.y + row, "┃ ", 2, theme.accent_style());
-        buf.set_stringn(area.x + 2, area.y + row, mark, 2, mark_style);
+        buf.set_stringn(left.x, left.y + row, "┃ ", 2, rail_st);
+        buf.set_stringn(left.x + 2, left.y + row, mark, 2, mark_style);
         let badge = step.tool.label();
+        let badge_col = format!("{badge:<4}");
         buf.set_stringn(
-            area.x + 4,
-            area.y + row,
-            badge,
-            badge.len(),
-            theme.accent_style(),
+            left.x + 4,
+            left.y + row,
+            &badge_col,
+            4,
+            theme.badge_style(step.tool),
         );
-        let intent_x = 4 + badge.len() + 2;
-        let avail = w.saturating_sub(intent_x);
+        let intent_x = 9usize;
+        let avail = lw.saturating_sub(intent_x);
         let intent = truncate_width(&step.intent, avail);
         buf.set_stringn(
-            area.x + intent_x as u16,
-            area.y + row,
+            left.x + intent_x as u16,
+            left.y + row,
             &intent,
             avail,
             theme.text_style(),
@@ -417,41 +594,50 @@ pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: T
         if view.show_details
             && remaining > visible_steps.len() as u16 + 1
             && let Some(cmd) = &step.command
-            && row < max_h.saturating_sub(reserved_hint_row)
+            && row < body_limit
         {
-            let cmd_text = truncate_width(cmd, w.saturating_sub(6));
-            buf.set_stringn(area.x + 4, area.y + row, "$ ", 2, theme.muted_style());
+            let cmd_text = truncate_width(cmd, lw.saturating_sub(6));
+            buf.set_stringn(left.x + 4, left.y + row, "$ ", 2, theme.muted_style());
             buf.set_stringn(
-                area.x + 6,
-                area.y + row,
+                left.x + 6,
+                left.y + row,
                 &cmd_text,
-                w.saturating_sub(6),
+                lw.saturating_sub(6),
                 theme.muted_style(),
             );
             row += 1;
         }
     }
 
-    let hint_y = area.y + row.min(max_h.saturating_sub(1));
-    let hint = if area.width >= 54 {
+    let hint_y = left.y + row.min(max_h.saturating_sub(1));
+    let hint = if lw >= 44 {
         WORKING_HINT
-    } else {
+    } else if lw >= 18 {
         WORKING_HINT_NARROW
+    } else {
+        ""
     };
-    buf.set_stringn(
-        area.x + 2,
-        hint_y,
-        truncate_width(hint, w.saturating_sub(2)),
-        w.saturating_sub(2),
-        theme.muted_style(),
-    );
+    if !hint.is_empty() {
+        buf.set_stringn(
+            left.x + 2,
+            hint_y,
+            truncate_width(hint, lw.saturating_sub(2)),
+            lw.saturating_sub(2),
+            theme.muted_style(),
+        );
+    }
 
-    (row + 1).clamp(3, max_h)
+    if let Some(right_rect) = right {
+        render_mascot(right_rect, buf, view.mascot_mood, view.tick, tier, theme);
+    }
+
+    (row + 1).clamp(1, max_h)
 }
 
 pub fn render_confirm(area: Rect, buf: &mut Buffer, view: &ConfirmView, theme: Theme) -> u16 {
-    let max_h = area.height.saturating_sub(2).clamp(4, 8);
-    let w = area.width as usize;
+    let max_h = area.height.max(1);
+    let (left, right, tier) = stage_layout(area);
+    let lw = left.width as usize;
     buf.set_style(
         Rect::new(area.x, area.y, area.width, max_h),
         theme.text_style(),
@@ -464,7 +650,7 @@ pub fn render_confirm(area: Rect, buf: &mut Buffer, view: &ConfirmView, theme: T
         Span::styled(CONFIRM_TITLE.to_string(), theme.warning_style()),
     ]));
 
-    let intent_wrapped = wrap_text(&view.intent, w.saturating_sub(4));
+    let intent_wrapped = wrap_text(&view.intent, lw.saturating_sub(4));
     for l in intent_wrapped.into_iter().take(2) {
         lines.push(Line::from(vec![
             Span::styled("│ ", theme.accent_style()),
@@ -484,11 +670,11 @@ pub fn render_confirm(area: Rect, buf: &mut Buffer, view: &ConfirmView, theme: T
                 };
                 lines.push(Line::from(vec![
                     Span::styled("│ ", theme.accent_style()),
-                    Span::styled(truncate_width(l, w.saturating_sub(4)), st),
+                    Span::styled(truncate_width(l, lw.saturating_sub(4)), st),
                 ]));
             }
         } else {
-            let cmd_wrapped = wrap_text(&view.command, w.saturating_sub(6));
+            let cmd_wrapped = wrap_text(&view.command, lw.saturating_sub(6));
             for l in cmd_wrapped.into_iter().take(2) {
                 lines.push(Line::from(vec![
                     Span::styled("│ ", theme.accent_style()),
@@ -499,17 +685,22 @@ pub fn render_confirm(area: Rect, buf: &mut Buffer, view: &ConfirmView, theme: T
         }
     }
 
-    let hint = truncate_width(CONFIRM_HINT, w.saturating_sub(2));
+    let hint = truncate_width(CONFIRM_HINT, lw.saturating_sub(2));
     lines.push(Line::from(vec![
         Span::raw("  "),
         Span::styled(hint, theme.accent_style()),
     ]));
 
-    let total = lines.len().min(max_h as usize) as u16;
-    for (i, line) in lines.into_iter().take(total as usize).enumerate() {
-        buf.set_line(area.x, area.y + i as u16, &line, area.width);
+    let total = lines.len().min(max_h as usize);
+    for (i, line) in lines.into_iter().take(total).enumerate() {
+        buf.set_line(left.x, left.y + i as u16, &line, left.width);
     }
-    total.max(1)
+
+    if let Some(right_rect) = right {
+        render_mascot(right_rect, buf, view.mascot_mood, view.tick, tier, theme);
+    }
+
+    (total as u16).max(1)
 }
 
 fn steps_label(n: usize) -> &'static str {
@@ -677,6 +868,7 @@ pub fn wrap_with_cursor(text: &str, cursor_char: usize, max_width: usize) -> Wra
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mascot::tier_for_width;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -702,18 +894,36 @@ mod tests {
         out
     }
 
+    fn right_slice_text(buf: &Buffer, tier: MascotTier) -> String {
+        let area = buf.area;
+        let (_, right, _) = stage_layout(area);
+        let Some(r) = right else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for y in 0..area.height.min(r.y + r.height) {
+            for x in r.x..(r.x + r.width).min(area.width) {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        let _ = tier;
+        out
+    }
+
     #[test]
     fn renders_all_phases_cleanly_across_terminal_sizes() {
         let theme = Theme::dark();
         for &(w, h) in SIZES {
+            let tier = tier_for_width(w);
             // Update prompt (2 choices only)
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             let update = UpdatePromptView {
                 update: UpdateView {
                     info: UpdateInfo {
-                        current: "0.0.2".to_string(),
-                        latest: "0.0.3".to_string(),
-                        release_url: "https://github.com/maxy618/vexo/releases/tag/v0.0.3"
+                        current: "0.0.3".to_string(),
+                        latest: "0.0.4".to_string(),
+                        release_url: "https://github.com/maxy618/vexo/releases/tag/v0.0.4"
                             .to_string(),
                         asset_url: None,
                         checksums_url: None,
@@ -730,7 +940,7 @@ mod tests {
             })
             .unwrap();
             let text = buffer_text(term.backend().buffer());
-            assert!(text.contains("0.0.3"), "size {w}x{h}: missing version");
+            assert!(text.contains("0.0.4"), "size {w}x{h}: missing version");
             assert!(
                 text.contains("[y] update"),
                 "size {w}x{h}: missing [y] update"
@@ -741,16 +951,21 @@ mod tests {
                 "size {w}x{h}: hide-today option must not exist"
             );
 
-            // Empty input shows dimmed placeholder
+            // Empty input shows dimmed placeholder and header/mascot per tier
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             let empty_input = InputView {
                 text: String::new(),
                 cursor: 0,
+                model_label: "nemotron-3.5-super-vl".to_string(),
+                mascot_mood: MascotMood::Idle,
+                tick: 0,
             };
+            let layout = compute_input_layout(w, "", 0);
+            assert_eq!(layout.tier, tier, "size {w}x{h}: layout tier mismatch");
             term.draw(|f| {
                 let area = f.area();
                 let ih = render_input(area, f.buffer_mut(), &empty_input, theme);
-                assert!((2..=5).contains(&ih));
+                assert_eq!(ih, layout.height);
             })
             .unwrap();
             let text = buffer_text(term.backend().buffer());
@@ -758,26 +973,53 @@ mod tests {
                 text.contains("Describe a Linux"),
                 "size {w}x{h}: placeholder missing"
             );
+            let right_text = right_slice_text(term.backend().buffer(), tier);
+            if tier == MascotTier::Full {
+                assert!(
+                    text.contains("nemotron-3.5-super-vl"),
+                    "size {w}x{h}: model subtitle missing in full composer"
+                );
+                assert!(
+                    right_text.contains("ready"),
+                    "size {w}x{h}: full mascot caption missing"
+                );
+            } else if tier == MascotTier::Compact {
+                assert!(
+                    right_text.contains('█'),
+                    "size {w}x{h}: compact mascot missing"
+                );
+                assert!(
+                    !right_text.contains("ready"),
+                    "size {w}x{h}: compact mascot should not print caption"
+                );
+            }
 
             // Input phase with text
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             let input = InputView {
                 text: "Check nginx logs and fix".to_string(),
                 cursor: 10,
+                model_label: "nemotron-3.5-super-vl".to_string(),
+                mascot_mood: MascotMood::Typing {
+                    cursor_ratio_bucket: 1,
+                    pulse: true,
+                },
+                tick: 3,
             };
             term.draw(|f| {
                 let area = f.area();
                 let ih = render_input(area, f.buffer_mut(), &input, theme);
-                assert!((2..=5).contains(&ih));
+                assert!((2..=7).contains(&ih));
             })
             .unwrap();
             let text = buffer_text(term.backend().buffer());
             assert!(text.contains("Check nginx"));
 
-            // Working phase with live todo + steps
+            // Working phase with live todo progress bar + steps + mascot
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             let mut working = WorkingView::new("fix nginx".to_string());
             working.thinking = "checking recent terminal logs and nginx config".to_string();
+            working.elapsed_ms = 1800;
             working.todos = vec![
                 TodoItem {
                     id: "1".to_string(),
@@ -807,19 +1049,34 @@ mod tests {
                 command: Some("nginx -t".to_string()),
                 status: StepStatus::Running,
             });
+            let draw_h = h.min(8);
             term.draw(|f| {
-                let area = f.area();
+                let area = Rect::new(0, 0, w, draw_h);
                 let wh = render_working(area, f.buffer_mut(), &working, theme);
-                assert!(wh <= 8 && wh <= h);
+                assert!(wh >= 3 && wh <= draw_h);
             })
             .unwrap();
             let text = buffer_text(term.backend().buffer());
             assert!(
-                text.contains("todo 1/2"),
-                "size {w}x{h}: todo strip missing"
+                text.contains("todo ━"),
+                "size {w}x{h}: todo progress bar missing"
             );
-            assert!(text.contains("logs"));
-            assert!(text.contains("bash"));
+            assert!(text.contains("1/2"), "size {w}x{h}: todo ratio missing");
+            assert!(text.contains("logs"), "size {w}x{h}: logs step missing");
+            assert!(text.contains("bash"), "size {w}x{h}: bash step missing");
+
+            let right_text = right_slice_text(term.backend().buffer(), tier);
+            if tier == MascotTier::Full {
+                assert!(
+                    right_text.contains("thinking"),
+                    "size {w}x{h}: working mascot caption missing"
+                );
+            } else if tier == MascotTier::Compact {
+                assert!(
+                    right_text.contains('█'),
+                    "size {w}x{h}: compact working mascot missing"
+                );
+            }
 
             // Confirm phase with diff preview
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -829,6 +1086,8 @@ mod tests {
                 diff_preview: Some("- L14: server_name foo;;\n+ L14: server_name foo;".to_string()),
                 show_command: true,
                 risk: RiskLevel::Mutating,
+                tick: 2,
+                mascot_mood: MascotMood::Confirm,
             };
             term.draw(|f| {
                 let area = f.area();
@@ -845,6 +1104,13 @@ mod tests {
                 text.contains("[n] cancel"),
                 "size {w}x{h}: confirm [n] missing"
             );
+            let right_text = right_slice_text(term.backend().buffer(), tier);
+            if tier == MascotTier::Full {
+                assert!(
+                    right_text.contains("confirm"),
+                    "size {w}x{h}: confirm mascot caption missing"
+                );
+            }
 
             // Summary card with Context Mode chip
             let card = SummaryCard {

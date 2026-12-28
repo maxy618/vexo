@@ -218,7 +218,7 @@ pub fn sanitize_fts_tokens(query: &str) -> Vec<String> {
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .map(str::trim)
         .filter(|t| t.len() >= 2)
-        .map(|t| format!("\"{}\"", t.to_ascii_lowercase()))
+        .map(|t| format!("\"{}\"", t.to_lowercase()))
         .collect();
     let mut seen = Vec::new();
     for tok in raw {

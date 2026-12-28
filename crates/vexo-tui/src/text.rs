@@ -101,6 +101,43 @@ pub fn spinner_frame(tick: u64) -> &'static str {
     FRAMES[(tick % 4) as usize]
 }
 
+pub fn progress_bar(done: usize, total: usize, width: usize) -> String {
+    let w = width.max(4);
+    if total == 0 {
+        return "─".repeat(w);
+    }
+    let done = done.min(total);
+    let exact = (done * w) / total;
+    let rem = (done * w) % total;
+    let mut out = String::with_capacity(w * 3);
+    if done == total {
+        out.push_str(&"━".repeat(w));
+        return out;
+    }
+    let filled = exact;
+    let partial = rem > 0 && filled < w;
+    for _ in 0..filled {
+        out.push('━');
+    }
+    if partial {
+        out.push('╸');
+    }
+    let used = filled + usize::from(partial);
+    for _ in used..w {
+        out.push('─');
+    }
+    out
+}
+
+pub fn short_model_name(model: &str) -> String {
+    let base = model.rsplit('/').next().unwrap_or(model);
+    let stripped = base
+        .strip_suffix(":free")
+        .or_else(|| base.strip_suffix(":paid"))
+        .unwrap_or(base);
+    stripped.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,5 +157,22 @@ mod tests {
         assert_eq!(ellipsis_frame(2), "..");
         assert_eq!(ellipsis_frame(3), "...");
         assert_eq!(ellipsis_frame(4), "");
+    }
+
+    #[test]
+    fn formats_todo_progress_bar_cleanly() {
+        assert_eq!(progress_bar(0, 4, 6), "──────");
+        assert_eq!(progress_bar(1, 4, 6), "━╸────");
+        assert_eq!(progress_bar(2, 4, 6), "━━━───");
+        assert_eq!(progress_bar(4, 4, 6), "━━━━━━");
+    }
+
+    #[test]
+    fn strips_model_provider_and_free_suffix() {
+        assert_eq!(
+            short_model_name("nvidia/nemotron-3.5-super-vl:free"),
+            "nemotron-3.5-super-vl"
+        );
+        assert_eq!(short_model_name("qwen2.5:7b"), "qwen2.5:7b");
     }
 }

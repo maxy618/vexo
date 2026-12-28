@@ -21,6 +21,7 @@ pub fn restore_terminal() {
 pub struct InlineTerminal {
     raw_mode: Option<()>,
     active_height: u16,
+    cursor_row: u16,
     cursor_visible: bool,
     stdout: io::Stdout,
 }
@@ -31,6 +32,7 @@ impl InlineTerminal {
         Ok(Self {
             raw_mode,
             active_height: 0,
+            cursor_row: 0,
             cursor_visible: true,
             stdout: io::stdout(),
         })
@@ -68,8 +70,9 @@ impl InlineTerminal {
                 }
             }
             prev => {
-                if prev > 1 {
-                    queue!(self.stdout, MoveUp(prev - 1))?;
+                let up = rows_to_top(prev, self.cursor_row);
+                if up > 0 {
+                    queue!(self.stdout, MoveUp(up))?;
                 }
                 queue!(self.stdout, MoveToColumn(0))?;
                 if height > prev {
@@ -103,9 +106,13 @@ impl InlineTerminal {
                 queue!(self.stdout, Show)?;
                 self.cursor_visible = true;
             }
-        } else if self.cursor_visible {
-            queue!(self.stdout, Hide)?;
-            self.cursor_visible = false;
+            self.cursor_row = cy;
+        } else {
+            if self.cursor_visible {
+                queue!(self.stdout, Hide)?;
+                self.cursor_visible = false;
+            }
+            self.cursor_row = height.saturating_sub(1);
         }
 
         queue!(self.stdout, EndSynchronizedUpdate)?;
@@ -115,8 +122,9 @@ impl InlineTerminal {
     pub fn commit_and_collapse(&mut self, lines: &[Line<'_>]) -> io::Result<()> {
         queue!(self.stdout, BeginSynchronizedUpdate)?;
         if self.active_height > 0 {
-            if self.active_height > 1 {
-                queue!(self.stdout, MoveUp(self.active_height - 1))?;
+            let up = rows_to_top(self.active_height, self.cursor_row);
+            if up > 0 {
+                queue!(self.stdout, MoveUp(up))?;
             }
             queue!(
                 self.stdout,
@@ -169,6 +177,7 @@ impl InlineTerminal {
         self.stdout.flush()?;
         self.cursor_visible = true;
         self.active_height = 0;
+        self.cursor_row = 0;
 
         if self.raw_mode.take().is_some() {
             let _ = terminal::disable_raw_mode();
@@ -179,8 +188,9 @@ impl InlineTerminal {
     pub fn clear_active(&mut self) -> io::Result<()> {
         if self.active_height > 0 {
             queue!(self.stdout, BeginSynchronizedUpdate)?;
-            if self.active_height > 1 {
-                queue!(self.stdout, MoveUp(self.active_height - 1))?;
+            let up = rows_to_top(self.active_height, self.cursor_row);
+            if up > 0 {
+                queue!(self.stdout, MoveUp(up))?;
             }
             queue!(
                 self.stdout,
@@ -189,9 +199,18 @@ impl InlineTerminal {
                 EndSynchronizedUpdate
             )?;
             self.active_height = 0;
+            self.cursor_row = 0;
             self.stdout.flush()?;
         }
         Ok(())
+    }
+}
+
+pub(crate) fn rows_to_top(active_height: u16, cursor_row: u16) -> u16 {
+    if active_height == 0 {
+        0
+    } else {
+        cursor_row.min(active_height.saturating_sub(1))
     }
 }
 
@@ -300,5 +319,58 @@ fn to_ct_color(c: Color) -> CtColor {
                 b: 180,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_to_top_tracks_cursor_row_instead_of_height() {
+        assert_eq!(rows_to_top(0, 0), 0);
+        assert_eq!(rows_to_top(6, 1), 1);
+        assert_eq!(rows_to_top(6, 5), 5);
+        assert_eq!(rows_to_top(2, 0), 0);
+        assert_eq!(rows_to_top(6, 99), 5);
+    }
+
+    #[test]
+    fn simulated_multi_frame_draw_and_collapse_stays_aligned() {
+        let mut active_height = 0u16;
+        let mut cursor_row = 0u16;
+
+        // Frame 1: composer opens with height 6, editing cursor on row 1.
+        let h1 = 6u16;
+        assert_eq!(rows_to_top(active_height, cursor_row), 0);
+        active_height = h1;
+        cursor_row = 1;
+        assert_eq!(rows_to_top(active_height, cursor_row), 1);
+
+        // Frame 2: same height 6, cursor on row 1.
+        let up = rows_to_top(active_height, cursor_row);
+        assert_eq!(up, 1, "must move up 1 row to top, not height-1=5");
+        cursor_row = 1;
+
+        // Frame 3: height shrinks from 6 to 3, cursor row 2.
+        let h3 = 3u16;
+        assert_eq!(rows_to_top(active_height, cursor_row), 1);
+        active_height = h3;
+        cursor_row = 2;
+        assert_eq!(rows_to_top(active_height, cursor_row), 2);
+
+        // Collapse from middle cursor row moves up by cursor_row, resetting state.
+        let up_collapse = rows_to_top(active_height, cursor_row);
+        assert_eq!(up_collapse, 2);
+        active_height = 0;
+        cursor_row = 0;
+        assert_eq!(rows_to_top(active_height, cursor_row), 0);
+    }
+
+    #[test]
+    fn cursor_hidden_state_rests_on_bottom_row() {
+        let height = 6u16;
+        let cursor_row = height.saturating_sub(1);
+        assert_eq!(rows_to_top(height, cursor_row), 5);
     }
 }
