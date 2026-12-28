@@ -4,6 +4,45 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConfirmMode {
+    #[default]
+    Auto,
+    All,
+    None,
+}
+
+impl ConfirmMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "all" => Some(Self::All),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelRisk {
+    Safe,
+    Caution,
+    Dangerous,
+}
+
+impl ModelRisk {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "safe" => Some(Self::Safe),
+            "caution" => Some(Self::Caution),
+            "dangerous" => Some(Self::Dangerous),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RiskLevel {
@@ -22,6 +61,11 @@ pub enum ConfirmDecision {
 pub enum ToolBadge {
     Bash,
     Logs,
+    File,
+    Find,
+    Web,
+    Ctx,
+    Todo,
     Finish,
 }
 
@@ -30,9 +74,30 @@ impl ToolBadge {
         match self {
             Self::Bash => "bash",
             Self::Logs => "logs",
+            Self::File => "file",
+            Self::Find => "find",
+            Self::Web => "web",
+            Self::Ctx => "ctx",
+            Self::Todo => "todo",
             Self::Finish => "done",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Done,
+    Skipped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoItem {
+    pub id: String,
+    pub title: String,
+    pub status: TodoStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,12 +109,15 @@ pub struct SummaryCard {
     pub tool_counts: Vec<(String, usize)>,
     pub elapsed_ms: u64,
     pub trace_id: i64,
+    #[serde(default)]
+    pub ctx_saved_bytes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentEvent {
     ThinkingDelta(String),
     ThinkingDone,
+    TodoUpdated(Vec<TodoItem>),
     StepStarted {
         id: usize,
         tool: ToolBadge,
@@ -68,6 +136,7 @@ pub enum AgentEvent {
         intent: String,
         command: String,
         risk: RiskLevel,
+        diff_preview: Option<String>,
     },
     TextDelta(String),
     Completed(SummaryCard),
@@ -110,6 +179,7 @@ pub struct UpdateInfo {
 pub struct RunRequest {
     pub prompt: String,
     pub model_override: Option<String>,
+    pub confirm_mode_override: Option<ConfirmMode>,
 }
 
 pub struct CancelFlag(Arc<AtomicBool>);

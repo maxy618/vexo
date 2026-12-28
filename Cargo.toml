@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/maxy618/vexo"
@@ -24,7 +24,8 @@ flate2 = "1"
 futures-util = "0.3"
 libc = "0.2"
 ratatui = "0.30"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "gzip"] }
 rusqlite = { version = "0.34", features = ["bundled"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
@@ -34,6 +35,8 @@ tar = "0.4"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "time", "sync", "io-util"] }
 toml = "0.8"
 unicode-width = "0.2"
+url = "2"
+walkdir = "2"
 
 [profile.release]
 lto = "thin"

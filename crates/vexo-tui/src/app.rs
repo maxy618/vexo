@@ -6,7 +6,8 @@ use vexo_core::agent::InProcessAgent;
 use vexo_core::config::Config;
 use vexo_core::updater;
 use vexo_protocol::{
-    AgentEvent, AgentTransport, ConfirmDecision, RunHandle, RunRequest, SummaryCard, UpdateInfo,
+    AgentEvent, AgentTransport, ConfirmDecision, ConfirmMode, RunHandle, RunRequest, SummaryCard,
+    UpdateInfo,
 };
 
 use crate::inline::{InlineTerminal, restore_terminal};
@@ -20,6 +21,7 @@ use crate::ui::{
 pub struct TuiOptions {
     pub initial_prompt: Option<String>,
     pub model_override: Option<String>,
+    pub confirm_mode_override: Option<ConfirmMode>,
     pub update_info: Option<UpdateInfo>,
 }
 
@@ -209,6 +211,7 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
     let handle = agent.start_run(RunRequest {
         prompt: prompt_text.clone(),
         model_override: options.model_override,
+        confirm_mode_override: options.confirm_mode_override,
     });
 
     let outcome = drive_working_phase(&mut term, handle, prompt_text, theme).await;
@@ -335,6 +338,9 @@ async fn drive_working_phase(
                 AgentEvent::ThinkingDone => {
                     view.thinking_active = false;
                 }
+                AgentEvent::TodoUpdated(items) => {
+                    view.todos = items;
+                }
                 AgentEvent::TextDelta(chunk) => {
                     view.thinking_active = false;
                     if !chunk.trim().is_empty() {
@@ -388,12 +394,14 @@ async fn drive_working_phase(
                     intent,
                     command,
                     risk,
+                    diff_preview,
                 } => {
                     pending_confirm = Some((
                         id,
                         ConfirmView {
                             intent,
                             command,
+                            diff_preview,
                             show_command: false,
                             risk,
                         },
@@ -472,7 +480,14 @@ fn draw_working(term: &mut InlineTerminal, view: &WorkingView, theme: Theme) {
     } else {
         1
     };
-    let desired = (2 + thought_rows + steps_rows).clamp(3, max_h);
+    let todo_rows = if view.todos.is_empty() {
+        0
+    } else if view.show_details {
+        1 + view.todos.len().min(4) as u16
+    } else {
+        1
+    };
+    let desired = (2 + thought_rows + todo_rows + steps_rows).clamp(3, max_h);
     let v = view.clone();
     let _ = term.draw(desired, None, |buf| {
         render_working(buf.area, buf, &v, theme);

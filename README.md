@@ -14,7 +14,7 @@ Minimal inline Linux terminal assistant in Rust for small, local, and free LLMs.
 curl -fsSL https://raw.githubusercontent.com/maxy618/vexo/main/install.sh | sh
 ```
 
-The installer detects your CPU architecture (`x86_64` or `aarch64`), downloads the latest release, verifies `SHA256SUMS.txt`, and places `vexo` in `~/.local/bin`.
+The installer detects your CPU architecture (`x86_64` or `aarch64`), downloads the latest release, verifies `SHA256SUMS.txt`, and installs `vexo` into `~/.local/bin`.
 
 From source:
 
@@ -43,13 +43,39 @@ vexo -i
 
 Local endpoints skip the API key prompt.
 
-## Small context, clean terminal
+## Context Mode for small windows
 
-Heavy coding agents burn 5,000 to 10,000 tokens on system instructions and tool schemas before your first prompt. `vexo` keeps its baseline near 480 tokens so 7B local models and free reasoning endpoints have room for the actual problem.
+Heavy coding agents burn 5,000 to 10,000 tokens on system instructions and tool schemas before your first prompt, then dump raw logs straight into the context. `vexo` keeps its baseline lean and hands large outputs to an in-memory SQLite FTS5 index instead.
 
-![vexo baseline context and architecture](assets/prompt-budget.svg)
+![vexo FTS5 Context Mode architecture](assets/context-mode.svg)
 
-`vexo` runs inline under your shell prompt, leaving scrollback above untouched. It reads recent terminal output only when needed, shows plain-language step labels while hiding raw bash commands behind `Ctrl+O`, and asks for confirmation before mutating system state. When the task ends, the live block collapses into a short summary card; full commands, outputs, and reasoning stay in SQLite for `vexo trace`.
+When a command, file read, or web page exceeds a small threshold, `vexo` indexes the full text locally, returns a compact digest with errors, head, tail, and a handle, and lets the model fetch exact matches on demand. Small models stay inside tight windows without wasting tokens on repetitive logs.
+
+## Deep research and multi-step work
+
+Web search queries multiple public sources without requiring paid search keys, then fetches clean page text and follows relevant links recursively. For complex tasks, `vexo` opens a compact live checklist in the terminal, updates items as steps finish, and lets the model revise the plan when a check fails.
+
+![vexo live todo and web research](assets/vexo-todo-web.gif)
+
+File edits apply exact replacements with automatic backups, line-level diff previews, and clean error hints when a snippet is missing or ambiguous. System and project search covers filenames, globs, ripgrep-style content matches, binaries, systemd units, open sockets, `/etc`, and installed packages.
+
+## Safety modes
+
+Every shell command combines deterministic risk checks with the model's own risk signal before execution. Destructive patterns stay blocked in every mode.
+
+Set how confirmations behave in `~/.config/vexo/config.toml` or per run:
+
+```sh
+vexo --confirm auto   # prompt only for mutating commands and edits (default)
+vexo --confirm all    # prompt before every command and edit
+vexo --confirm none   # run without prompts (destructive blocks stay active)
+```
+
+Persist a default:
+
+```sh
+vexo config --set confirm_mode=auto
+```
 
 ## Self-updating
 
@@ -66,11 +92,12 @@ Press `y` to download, verify `SHA256SUMS.txt`, and replace the binary, or `n` t
 | `vexo` / `vexo -i` | Open the inline composer |
 | `vexo "fix nginx"` | Run a prompt immediately |
 | `vexo -m <model>` | Override the model for one run |
-| `vexo trace [id]` | Inspect saved commands, outputs, and reasoning |
+| `vexo --confirm auto\|all\|none` | Override confirmation mode for one run |
+| `vexo trace [id]` | Inspect saved commands, outputs, context savings, and reasoning |
 | `vexo trace --list` | List the last 15 sessions |
 | `vexo update [--check]` | Check GitHub or install the latest release |
 | `vexo config --show` | Show redacted configuration |
-| `vexo config --set k=v` | Update `model`, `api_base`, `api_key`, `auto_update_check`, `max_steps` |
+| `vexo config --set k=v` | Update `model`, `api_base`, `api_key`, `confirm_mode`, `search_provider`, `search_api_key`, `searxng_url`, `auto_update_check`, `max_steps` |
 | `vexo init bash\|zsh\|fish` | Print shell hook for local command history capture |
 
 ## License

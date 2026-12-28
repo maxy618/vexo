@@ -1,4 +1,4 @@
-use vexo_protocol::RiskLevel;
+use vexo_protocol::{ConfirmMode, ModelRisk, RiskLevel};
 
 const READ_ONLY_COMMANDS: &[&str] = &[
     "ls",
@@ -33,6 +33,25 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "hostname",
     "journalctl",
 ];
+
+pub fn evaluate_command(cmd: &str, model_risk: Option<ModelRisk>) -> RiskLevel {
+    match classify_command(cmd) {
+        RiskLevel::Blocked => RiskLevel::Blocked,
+        RiskLevel::Mutating => RiskLevel::Mutating,
+        RiskLevel::ReadOnly => match model_risk {
+            Some(ModelRisk::Caution | ModelRisk::Dangerous) => RiskLevel::Mutating,
+            _ => RiskLevel::ReadOnly,
+        },
+    }
+}
+
+pub fn needs_confirmation(risk: RiskLevel, mode: ConfirmMode) -> bool {
+    match risk {
+        RiskLevel::Blocked => false,
+        RiskLevel::ReadOnly => mode == ConfirmMode::All,
+        RiskLevel::Mutating => mode != ConfirmMode::None,
+    }
+}
 
 pub fn classify_command(cmd: &str) -> RiskLevel {
     let trimmed = cmd.trim();
@@ -224,5 +243,28 @@ mod tests {
             RiskLevel::Mutating
         );
         assert_eq!(classify_command("rm /tmp/foo.log"), RiskLevel::Mutating);
+    }
+
+    #[test]
+    fn combines_model_risk_and_confirm_modes() {
+        assert_eq!(
+            evaluate_command("ls", Some(ModelRisk::Caution)),
+            RiskLevel::Mutating
+        );
+        assert_eq!(
+            evaluate_command("ls", Some(ModelRisk::Safe)),
+            RiskLevel::ReadOnly
+        );
+        // Mutating cannot be downgraded by model claiming safe.
+        assert_eq!(
+            evaluate_command("systemctl restart nginx", Some(ModelRisk::Safe)),
+            RiskLevel::Mutating
+        );
+        assert!(!needs_confirmation(RiskLevel::ReadOnly, ConfirmMode::Auto));
+        assert!(needs_confirmation(RiskLevel::Mutating, ConfirmMode::Auto));
+        assert!(needs_confirmation(RiskLevel::ReadOnly, ConfirmMode::All));
+        assert!(needs_confirmation(RiskLevel::Mutating, ConfirmMode::All));
+        assert!(!needs_confirmation(RiskLevel::Mutating, ConfirmMode::None));
+        assert!(!needs_confirmation(RiskLevel::Blocked, ConfirmMode::All));
     }
 }

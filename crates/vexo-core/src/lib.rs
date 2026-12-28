@@ -1,9 +1,13 @@
 pub mod agent;
 pub mod config;
+pub mod ctx_store;
+pub mod files;
 pub mod llm;
 pub mod prompt;
 pub mod safety;
 pub mod store;
+pub mod sys_search;
 pub mod terminal_ctx;
 pub mod tools;
 pub mod updater;
+pub mod web;

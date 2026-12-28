@@ -162,6 +162,7 @@ mod tests {
                 tool_counts: vec![("bash".to_string(), 1)],
                 elapsed_ms: 420,
                 trace_id: 0,
+                ctx_saved_bytes: 0,
             },
             prompt_tokens: Some(450),
             completion_tokens: Some(32),

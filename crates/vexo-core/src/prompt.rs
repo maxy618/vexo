@@ -4,17 +4,18 @@ use serde_json::{Value, json};
 
 use crate::terminal_ctx::detect_terminal_source;
 
-pub const MAX_BASELINE_TOKENS_EST: usize = 700;
+pub const MAX_BASELINE_TOKENS_EST: usize = 1400;
 
 pub fn system_prompt() -> String {
-    r#"You are vexo, a concise Linux terminal assistant. Help users without Linux expertise solve real problems safely.
+    r#"You are vexo, a concise Linux terminal assistant. Help users solve real system and coding problems safely.
 
 Rules:
-1. Use read_terminal only when the user mentions a recent error, command, or terminal output.
-2. Use run_shell to inspect or fix the system. Set intent to 3-7 plain words describing the goal (no bash syntax). Set command to one non-interactive shell command.
-3. Never run interactive editors or long-running servers. Always pass non-interactive flags.
-4. When the task is resolved or answered, call finish. Keep summary to 1-2 direct sentences. Add up to 3 short details and at most one next_step.
-5. Reply in the same language as the user's request."#
+1. Inspect before answering: use tools to check logs, files, system state, or the web. Never guess file contents or errors.
+2. For multi-step tasks (3+ steps), call todo first and update items as you progress. If a plan fails, edit the todo list.
+3. When a tool returns a ctx_N handle (large output indexed by Context Mode), call ctx_search to inspect matching sections instead of re-running huge commands.
+4. For external facts or docs, use web_search (set deep=true when deeper page text is needed) and web_fetch for specific URLs.
+5. Prefer edit_file for text changes. Always pass plain-language intent (3-7 words) for tool steps.
+6. Finish with finish(summary, details, next_step). Keep summary to 1-2 direct sentences and reply in the user's language."#
         .to_string()
 }
 
@@ -50,14 +51,11 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "read_terminal",
-                "description": "Read recent lines from the user's active terminal buffer or shell history.",
+                "description": "Read recent lines from the active terminal buffer or shell history.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "lines": {
-                            "type": "integer",
-                            "description": "Number of trailing lines to read (10-120)."
-                        }
+                        "lines": { "type": "integer", "description": "Trailing lines (10-120)." }
                     },
                     "required": []
                 }
@@ -66,19 +64,66 @@ pub fn tool_definitions() -> Value {
         {
             "type": "function",
             "function": {
-                "name": "run_shell",
-                "description": "Run a single non-interactive Linux shell command.",
+                "name": "search_system",
+                "description": "Find files, grep inside a directory, or inspect Linux system configs/units/packages.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "intent": {
-                            "type": "string",
-                            "description": "Short plain-language summary of what this command checks or fixes."
-                        },
-                        "command": {
-                            "type": "string",
-                            "description": "Exact bash command to execute."
-                        }
+                        "mode": { "type": "string", "enum": ["files", "grep", "system"] },
+                        "query": { "type": "string", "description": "Name, glob, regex, or subsystem name." },
+                        "path": { "type": "string", "description": "Optional root directory." },
+                        "max_results": { "type": "integer" }
+                    },
+                    "required": ["mode", "query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Read a text file with line numbers.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "start_line": { "type": "integer" },
+                        "end_line": { "type": "integer" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "edit_file",
+                "description": "Apply an exact safe text edit or create a file with backup.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "intent": { "type": "string", "description": "Short plain-language goal." },
+                        "path": { "type": "string" },
+                        "target": { "type": "string", "description": "Exact existing text to replace (omit when create=true)." },
+                        "replacement": { "type": "string", "description": "New text or new file contents." },
+                        "replace_all": { "type": "boolean" },
+                        "create": { "type": "boolean" }
+                    },
+                    "required": ["intent", "path", "replacement"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_shell",
+                "description": "Run one non-interactive Linux shell command.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "intent": { "type": "string", "description": "3-7 plain words describing goal." },
+                        "command": { "type": "string", "description": "Bash command." },
+                        "risk": { "type": "string", "enum": ["safe", "caution", "dangerous"] }
                     },
                     "required": ["intent", "command"]
                 }
@@ -87,24 +132,87 @@ pub fn tool_definitions() -> Value {
         {
             "type": "function",
             "function": {
-                "name": "finish",
-                "description": "Finish the task and show the final summary card.",
+                "name": "web_search",
+                "description": "Search the web. Set deep=true to also read top result pages.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "summary": {
-                            "type": "string",
-                            "description": "1-2 direct sentences explaining the result or answer."
-                        },
-                        "details": {
+                        "query": { "type": "string" },
+                        "deep": { "type": "boolean" },
+                        "limit": { "type": "integer" }
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "web_fetch",
+                "description": "Fetch a public webpage as clean text. depth=2 fetches relevant linked pages recursively.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": { "type": "string" },
+                        "query": { "type": "string", "description": "Optional focus keywords for link ranking." },
+                        "depth": { "type": "integer", "description": "1 or 2." }
+                    },
+                    "required": ["url"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "ctx_search",
+                "description": "Full-text search inside large tool outputs indexed by Context Mode (SQLite FTS5).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string" },
+                        "source": { "type": "string", "description": "Optional handle like ctx_1." },
+                        "limit": { "type": "integer" }
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "todo",
+                "description": "Create or update the live task checklist for multi-step work.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "items": {
                             "type": "array",
-                            "items": { "type": "string" },
-                            "description": "Optional up to 3 short facts."
-                        },
-                        "next_step": {
-                            "type": "string",
-                            "description": "Optional one-line suggestion."
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "id": { "type": "string" },
+                                    "title": { "type": "string" },
+                                    "status": { "type": "string", "enum": ["pending", "in_progress", "done", "skipped"] }
+                                },
+                                "required": ["id", "title", "status"]
+                            }
                         }
+                    },
+                    "required": ["items"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "finish",
+                "description": "Finish and show the summary card.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "summary": { "type": "string", "description": "1-2 direct sentences." },
+                        "details": { "type": "array", "items": { "type": "string" } },
+                        "next_step": { "type": "string" }
                     },
                     "required": ["summary"]
                 }

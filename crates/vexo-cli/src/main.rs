@@ -1,13 +1,30 @@
 use std::io::IsTerminal;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
-use vexo_core::agent::{InProcessAgent, run_collect_summary};
+use clap::{Parser, Subcommand, ValueEnum};
+use vexo_core::agent::{InProcessAgent, run_collect_trace};
 use vexo_core::config::Config;
 use vexo_core::terminal_ctx;
 use vexo_core::updater::{self, CURRENT_VERSION, GITHUB_REPO};
-use vexo_protocol::RunRequest;
+use vexo_protocol::{ConfirmMode, RunRequest};
 use vexo_tui::app::{TuiOptions, run_inline_tui};
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ConfirmArg {
+    Auto,
+    All,
+    None,
+}
+
+impl From<ConfirmArg> for ConfirmMode {
+    fn from(value: ConfirmArg) -> Self {
+        match value {
+            ConfirmArg::Auto => ConfirmMode::Auto,
+            ConfirmArg::All => ConfirmMode::All,
+            ConfirmArg::None => ConfirmMode::None,
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(
@@ -23,6 +40,10 @@ struct Cli {
     /// Override model for this run
     #[arg(short = 'm', long)]
     model: Option<String>,
+
+    /// Confirmation mode for mutating commands and edits (auto, all, none)
+    #[arg(long, value_enum)]
+    confirm: Option<ConfirmArg>,
 
     /// Skip checking GitHub releases on startup
     #[arg(long)]
@@ -62,7 +83,7 @@ enum Commands {
         #[arg(long)]
         init: bool,
 
-        /// Set key=value (model, api_base, api_key, auto_update_check)
+        /// Set key=value (model, api_base, api_key, confirm_mode, search_provider, search_api_key, searxng_url, auto_update_check)
         #[arg(long = "set")]
         set: Option<String>,
     },
@@ -97,6 +118,8 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    let confirm_override = cli.confirm.map(ConfirmMode::from);
+
     match cli.command {
         Some(Commands::Trace { id, list }) => handle_trace(id, list),
         Some(Commands::Update { check }) => handle_update(check).await,
@@ -109,6 +132,9 @@ async fn main() -> Result<()> {
             let mut config = Config::load()?;
             if let Some(model) = cli.model.clone() {
                 config.model = model;
+            }
+            if let Some(mode) = confirm_override {
+                config.confirm_mode = mode;
             }
             let prompt = if cli.prompt.is_empty() {
                 None
@@ -134,6 +160,7 @@ async fn main() -> Result<()> {
                 TuiOptions {
                     initial_prompt: prompt,
                     model_override: cli.model,
+                    confirm_mode_override: confirm_override,
                     update_info,
                 },
             )
@@ -153,14 +180,16 @@ async fn run_non_interactive(config: Config, prompt: Option<String>) -> Result<(
         );
     }
     let agent = InProcessAgent::new(config);
-    let card = run_collect_summary(
+    let run = run_collect_trace(
         &agent,
         RunRequest {
             prompt,
             model_override: None,
+            confirm_mode_override: None,
         },
     )
     .await;
+    let card = run.record.summary;
     println!("vexo: {}", card.summary);
     for d in &card.details {
         println!("  - {d}");
@@ -204,6 +233,9 @@ fn handle_trace(id: Option<i64>, list: bool) -> Result<()> {
     println!("Trace #{}  {}  model={}", rec.id, rec.created_at, rec.model);
     if let (Some(pt), Some(ct)) = (rec.prompt_tokens, rec.completion_tokens) {
         println!("Tokens: prompt={pt} completion={ct}");
+    }
+    if rec.summary.ctx_saved_bytes >= 1024 {
+        println!("Context saved: {} KB", rec.summary.ctx_saved_bytes / 1024);
     }
     println!("Prompt: {}", rec.prompt);
     if !rec.thinking.trim().is_empty() {
