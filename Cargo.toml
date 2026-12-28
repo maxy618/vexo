@@ -1,0 +1,42 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/vexo-protocol",
+    "crates/vexo-core",
+    "crates/vexo-tui",
+    "crates/vexo-cli",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/maxy618/vexo"
+authors = ["Maxim <maxy618>"]
+
+[workspace.dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.29"
+dirs = "6"
+flate2 = "1"
+futures-util = "0.3"
+libc = "0.2"
+ratatui = "0.30"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+rusqlite = { version = "0.34", features = ["bundled"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tar = "0.4"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "time", "sync", "io-util"] }
+toml = "0.8"
+unicode-width = "0.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = "s"

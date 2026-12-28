@@ -1,0 +1,19 @@
+[package]
+name = "vexo-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "vexo"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+vexo-core = { path = "../vexo-core" }
+vexo-protocol = { path = "../vexo-protocol" }
+vexo-tui = { path = "../vexo-tui" }

@@ -1,0 +1,147 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskLevel {
+    ReadOnly,
+    Mutating,
+    Blocked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmDecision {
+    Allow,
+    Deny,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolBadge {
+    Bash,
+    Logs,
+    Finish,
+}
+
+impl ToolBadge {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bash => "bash",
+            Self::Logs => "logs",
+            Self::Finish => "done",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummaryCard {
+    pub summary: String,
+    pub details: Vec<String>,
+    pub next_step: Option<String>,
+    pub steps_count: usize,
+    pub tool_counts: Vec<(String, usize)>,
+    pub elapsed_ms: u64,
+    pub trace_id: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentEvent {
+    ThinkingDelta(String),
+    ThinkingDone,
+    StepStarted {
+        id: usize,
+        tool: ToolBadge,
+        intent: String,
+        command: Option<String>,
+    },
+    StepFinished {
+        id: usize,
+        tool: ToolBadge,
+        intent: String,
+        ok: bool,
+        preview: String,
+    },
+    ConfirmRequired {
+        id: usize,
+        intent: String,
+        command: String,
+        risk: RiskLevel,
+    },
+    TextDelta(String),
+    Completed(SummaryCard),
+    Error(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceStep {
+    pub tool: String,
+    pub intent: String,
+    pub command: Option<String>,
+    pub exit_code: Option<i32>,
+    pub output: String,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceRecord {
+    pub id: i64,
+    pub created_at: String,
+    pub model: String,
+    pub prompt: String,
+    pub thinking: String,
+    pub steps: Vec<TraceStep>,
+    pub summary: SummaryCard,
+    pub prompt_tokens: Option<u64>,
+    pub completion_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateInfo {
+    pub current: String,
+    pub latest: String,
+    pub release_url: String,
+    pub asset_url: Option<String>,
+    pub checksums_url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RunRequest {
+    pub prompt: String,
+    pub model_override: Option<String>,
+}
+
+pub struct CancelFlag(Arc<AtomicBool>);
+
+impl Clone for CancelFlag {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl Default for CancelFlag {
+    fn default() -> Self {
+        Self(Arc::new(AtomicBool::new(false)))
+    }
+}
+
+impl CancelFlag {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+pub struct RunHandle {
+    pub events: mpsc::UnboundedReceiver<AgentEvent>,
+    pub confirm_tx: mpsc::UnboundedSender<(usize, ConfirmDecision)>,
+    pub cancel: CancelFlag,
+}
+
+pub trait AgentTransport: Send + Sync {
+    fn start_run(&self, request: RunRequest) -> RunHandle;
+}
