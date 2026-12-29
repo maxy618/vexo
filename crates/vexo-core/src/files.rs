@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use chrono::Local;
 
 const MAX_READ_BYTES: usize = 4 * 1024 * 1024;
-const MAX_EDIT_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_EDIT_BYTES: usize = 256 * 1024;
 
 const FORBIDDEN_PREFIXES: &[&str] = &["/boot/", "/dev/", "/proc/", "/sys/"];
 const FORBIDDEN_EXACT: &[&str] = &["/etc/shadow", "/etc/gshadow", "/etc/sudoers"];
@@ -26,6 +26,23 @@ pub fn read_file_lines(
     path: &str,
     start_line: Option<usize>,
     end_line: Option<usize>,
+) -> Result<String> {
+    read_file_impl(path, start_line, end_line, true)
+}
+
+pub fn read_file_raw(
+    path: &str,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+) -> Result<String> {
+    read_file_impl(path, start_line, end_line, false)
+}
+
+fn read_file_impl(
+    path: &str,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+    numbered: bool,
 ) -> Result<String> {
     let p = Path::new(path);
     if !p.exists() {
@@ -62,6 +79,13 @@ pub fn read_file_lines(
         total
     };
     let s = s.min(total);
+    if !numbered {
+        let mut out = all[s - 1..e].join("\n");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        return Ok(out);
+    }
     let width = total.to_string().len().max(4);
 
     let mut out = format!("File {path} (showing lines {s}-{e} of {total}):\n");
@@ -80,6 +104,17 @@ pub fn read_file_lines(
     Ok(out)
 }
 
+pub struct EditRequest<'a> {
+    pub path: &'a str,
+    pub target: Option<&'a str>,
+    pub replacement: &'a str,
+    pub replace_all: bool,
+    pub create: bool,
+    pub symbol: Option<&'a str>,
+    pub start_line: Option<usize>,
+    pub end_line: Option<usize>,
+}
+
 pub fn plan_edit(
     path: &str,
     target: Option<&str>,
@@ -87,6 +122,21 @@ pub fn plan_edit(
     replace_all: bool,
     create: bool,
 ) -> Result<EditPlan> {
+    plan_edit_smart(&EditRequest {
+        path,
+        target,
+        replacement,
+        replace_all,
+        create,
+        symbol: None,
+        start_line: None,
+        end_line: None,
+    })
+}
+
+pub fn plan_edit_smart(req: &EditRequest<'_>) -> Result<EditPlan> {
+    let path = req.path;
+    let replacement = req.replacement;
     let p = PathBuf::from(path);
     let canonical_guard = lexical_abs(&p);
 
@@ -104,37 +154,36 @@ pub fn plan_edit(
         }
         let original =
             fs::read_to_string(&p).with_context(|| format!("cannot read text file {path}"))?;
-        let target_str = target
-            .filter(|t| !t.is_empty())
-            .context("edit_file on an existing file requires a non-empty 'target' string")?;
 
-        let matches: Vec<usize> = original
-            .match_indices(target_str)
-            .map(|(byte_idx, _)| original[..byte_idx].lines().count() + 1)
-            .collect();
+        let (updated, changes_count, preview_limit) =
+            if let Some(sym) = req.symbol.map(str::trim).filter(|s| !s.is_empty()) {
+                let (updated, changes) = replace_symbol_block(&p, &original, sym, replacement)?;
+                (updated, changes, 12)
+            } else if let Some(start) = req.start_line
+                && req.target.filter(|t| !t.is_empty()).is_none()
+            {
+                let end = req.end_line.unwrap_or(start);
+                let (updated, changes) = replace_line_range(&original, start, end, replacement)?;
+                (updated, changes, 14)
+            } else {
+                let target_str = req.target.filter(|t| !t.is_empty()).context(
+                    "edit_file on an existing file requires 'target', 'symbol', or 'start_line'",
+                )?;
+                if let Some((updated, changes)) =
+                    try_exact_or_fuzzy_replace(&original, target_str, replacement, req.replace_all)?
+                {
+                    (updated, changes, 10)
+                } else {
+                    let hint = closest_line_hint(&original, target_str);
+                    if hint.is_empty() {
+                        anyhow::bail!("target text not found in {path}");
+                    }
+                    anyhow::bail!("target text not found in {path}. Nearby lines:\n{hint}");
+                }
+            };
 
-        if matches.is_empty() {
-            let hint = closest_line_hint(&original, target_str);
-            if hint.is_empty() {
-                anyhow::bail!("target text not found in {path}");
-            }
-            anyhow::bail!("target text not found in {path}. Nearby lines:\n{hint}");
-        }
-        if matches.len() > 1 && !replace_all {
-            anyhow::bail!(
-                "target text matched {} times in {path} (lines {:?}). Add surrounding context to make it unique or set replace_all=true.",
-                matches.len(),
-                matches.iter().take(6).collect::<Vec<_>>()
-            );
-        }
-
-        let updated = if replace_all {
-            original.replace(target_str, replacement)
-        } else {
-            original.replacen(target_str, replacement, 1)
-        };
-        let changes_count = if replace_all { matches.len() } else { 1 };
-        let diff_preview = build_diff_preview(&original, &updated, 10);
+        validate_syntax(&p, &updated)?;
+        let diff_preview = build_diff_preview(&original, &updated, preview_limit);
         Ok(EditPlan {
             path: p,
             existed: true,
@@ -149,15 +198,16 @@ pub fn plan_edit(
             .context("target path has no parent directory")?
             .to_string_lossy()
             .to_string();
-        if !create && !p.parent().map(Path::exists).unwrap_or(false) {
+        if !req.create && !p.parent().map(Path::exists).unwrap_or(false) {
             anyhow::bail!(
                 "parent directory does not exist: {parent}. Set create=true to create it."
             );
         }
-        if target.filter(|t| !t.is_empty()).is_some() && !create {
+        if req.target.filter(|t| !t.is_empty()).is_some() && !req.create {
             anyhow::bail!("file does not exist: {path}. Set create=true to create a new file.");
         }
         let updated = replacement.to_string();
+        validate_syntax(&p, &updated)?;
         let preview_lines: Vec<String> =
             updated.lines().take(8).map(|l| format!("+ {l}")).collect();
         Ok(EditPlan {
@@ -169,6 +219,516 @@ pub fn plan_edit(
             changes_count: 1,
         })
     }
+}
+
+fn try_exact_or_fuzzy_replace(
+    original: &str,
+    target: &str,
+    replacement: &str,
+    replace_all: bool,
+) -> Result<Option<(String, usize)>> {
+    let matches: Vec<usize> = original
+        .match_indices(target)
+        .map(|(byte_idx, _)| original[..byte_idx].lines().count() + 1)
+        .collect();
+
+    if !matches.is_empty() {
+        if matches.len() > 1 && !replace_all {
+            anyhow::bail!(
+                "target text matched {} times (lines {:?}). Add surrounding context to make it unique or set replace_all=true.",
+                matches.len(),
+                matches.iter().take(6).collect::<Vec<_>>()
+            );
+        }
+        let updated = if replace_all {
+            original.replace(target, replacement)
+        } else {
+            original.replacen(target, replacement, 1)
+        };
+        let count = if replace_all { matches.len() } else { 1 };
+        return Ok(Some((updated, count)));
+    }
+
+    let target_norm: Vec<&str> = target.lines().map(str::trim).collect();
+    let target_lines: Vec<&str> = target.lines().collect();
+    if target_norm.is_empty() {
+        return Ok(None);
+    }
+    let file_lines: Vec<&str> = original.lines().collect();
+    let file_norm: Vec<&str> = file_lines.iter().map(|l| l.trim()).collect();
+
+    let mut found: Vec<usize> = Vec::new();
+    if target_norm.len() <= file_norm.len() {
+        for start in 0..=file_norm.len() - target_norm.len() {
+            if file_norm[start..start + target_norm.len()] == target_norm[..] {
+                found.push(start);
+            }
+        }
+    }
+
+    if found.is_empty() {
+        let trimmed_indices: Vec<usize> = target_norm
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| !l.is_empty())
+            .map(|(i, _)| i)
+            .collect();
+        if !trimmed_indices.is_empty() {
+            let core: Vec<&str> = trimmed_indices.iter().map(|&i| target_norm[i]).collect();
+            if core.len() <= file_norm.len() {
+                for start in 0..=file_norm.len() - core.len() {
+                    if file_norm[start..start + core.len()] == core[..] {
+                        found.push(start.saturating_sub(trimmed_indices[0]));
+                    }
+                }
+            }
+        }
+    }
+
+    if found.is_empty() {
+        return Ok(None);
+    }
+    if found.len() > 1 && !replace_all {
+        let lines: Vec<usize> = found.iter().map(|&i| i + 1).collect();
+        anyhow::bail!(
+            "target text matched {} times after indentation normalization (lines {:?}). Add surrounding context or set replace_all=true.",
+            found.len(),
+            lines.iter().take(6).collect::<Vec<_>>()
+        );
+    }
+
+    let target_indent = target_lines
+        .iter()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| leading_ws_count(l))
+        .unwrap_or(0);
+    let span = target_lines.len();
+
+    let mut out_lines: Vec<String> = file_lines.iter().map(|s| (*s).to_string()).collect();
+    let mut replace_positions: Vec<usize> = found.to_vec();
+    replace_positions.sort_unstable();
+    replace_positions.dedup();
+    for &start in replace_positions.iter().rev() {
+        if start + span > out_lines.len() {
+            continue;
+        }
+        let file_indent = leading_ws_count(&out_lines[start]);
+        let adjusted = reindent_replacement(replacement, file_indent, target_indent);
+        let rep_lines: Vec<String> = adjusted.lines().map(str::to_string).collect();
+        out_lines.splice(start..start + span, rep_lines);
+    }
+    let mut updated = out_lines.join("\n");
+    if original.ends_with('\n') {
+        updated.push('\n');
+    }
+    let count = replace_positions.len();
+    Ok(Some((updated, count.max(1))))
+}
+
+fn leading_ws_count(line: &str) -> usize {
+    line.chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .map(|c| if c == '\t' { 4 } else { 1 })
+        .sum()
+}
+
+fn reindent_replacement(replacement: &str, file_indent: usize, target_indent: usize) -> String {
+    if file_indent == target_indent {
+        return replacement.to_string();
+    }
+    let mut out = Vec::new();
+    for line in replacement.lines() {
+        if line.trim().is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        let cur = leading_ws_count(line);
+        let stripped = line.trim_start_matches([' ', '\t']);
+        let new_indent = if file_indent >= target_indent {
+            let extra = file_indent.saturating_sub(target_indent);
+            if cur > target_indent {
+                cur + extra
+            } else {
+                file_indent
+            }
+        } else {
+            cur.saturating_sub(target_indent.saturating_sub(file_indent))
+        };
+        out.push(format!("{}{}", " ".repeat(new_indent), stripped));
+    }
+    let mut s = out.join("\n");
+    if replacement.ends_with('\n') {
+        s.push('\n');
+    }
+    s
+}
+
+fn replace_line_range(
+    original: &str,
+    start: usize,
+    end: usize,
+    replacement: &str,
+) -> Result<(String, usize)> {
+    let lines: Vec<&str> = original.lines().collect();
+    if start == 0 || start > lines.len() {
+        anyhow::bail!(
+            "start_line {start} out of bounds (file has {} lines)",
+            lines.len()
+        );
+    }
+    if end < start || end > lines.len() {
+        anyhow::bail!(
+            "end_line {end} out of bounds (start={start}, file has {} lines)",
+            lines.len()
+        );
+    }
+    let mut out = Vec::with_capacity(lines.len() + 8);
+    out.extend_from_slice(&lines[..start - 1]);
+    for l in replacement.lines() {
+        out.push(l);
+    }
+    out.extend_from_slice(&lines[end..]);
+    let mut updated = out.join("\n");
+    if original.ends_with('\n') {
+        updated.push('\n');
+    }
+    Ok((updated, end - start + 1))
+}
+
+fn replace_symbol_block(
+    path: &Path,
+    original: &str,
+    symbol: &str,
+    replacement: &str,
+) -> Result<(String, usize)> {
+    let lines: Vec<&str> = original.lines().collect();
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let is_py = ext == "py";
+    let is_sh = matches!(ext.as_str(), "sh" | "bash");
+
+    let start_idx = if is_py {
+        lines.iter().position(|l| {
+            let t = l.trim_start();
+            t.starts_with(&format!("def {symbol}("))
+                || t.starts_with(&format!("def {symbol}:"))
+                || t.starts_with(&format!("async def {symbol}("))
+                || t.starts_with(&format!("async def {symbol}:"))
+                || t.starts_with(&format!("class {symbol}("))
+                || t.starts_with(&format!("class {symbol}:"))
+                || t.starts_with(&format!("{symbol}:"))
+                || t.starts_with(&format!("{symbol} ="))
+        })
+    } else if is_sh {
+        lines.iter().position(|l| {
+            let t = l.trim_start();
+            t.starts_with(&format!("function {symbol}"))
+                || t.starts_with(&format!("{symbol}()"))
+                || t.starts_with(&format!("function {symbol}()"))
+        })
+    } else {
+        lines.iter().position(|l| line_declares_symbol(l, symbol))
+    };
+
+    let Some(start) = start_idx else {
+        anyhow::bail!("symbol '{symbol}' not found in {}", path.display());
+    };
+
+    let end_excl = if is_py {
+        let base_indent = original_indent(lines[start]);
+        let mut i = start + 1;
+        while i < lines.len() {
+            let t = lines[i].trim();
+            if t.is_empty() {
+                i += 1;
+                continue;
+            }
+            let ind = original_indent(lines[i]);
+            if ind <= base_indent && !t.starts_with('#') {
+                break;
+            }
+            if ind <= base_indent && t.starts_with('#') && i + 1 < lines.len() {
+                let next_nonempty = lines[i + 1..].iter().find(|l| !l.trim().is_empty());
+                if next_nonempty.is_some_and(|nl| original_indent(nl) <= base_indent) {
+                    break;
+                }
+            }
+            i += 1;
+        }
+        i
+    } else if is_sh {
+        let mut depth = 0i32;
+        let mut seen_open = false;
+        let mut i = start;
+        while i < lines.len() {
+            for ch in lines[i].chars() {
+                if ch == '{' {
+                    depth += 1;
+                    seen_open = true;
+                } else if ch == '}' {
+                    depth -= 1;
+                }
+            }
+            i += 1;
+            if seen_open && depth <= 0 {
+                break;
+            }
+            if !seen_open && i < lines.len() && lines[i].starts_with('}') {
+                i += 1;
+                break;
+            }
+        }
+        i
+    } else {
+        find_brace_block_end(&lines, start)
+    };
+
+    let mut out = Vec::with_capacity(lines.len() + 8);
+    out.extend_from_slice(&lines[..start]);
+    for l in replacement.lines() {
+        out.push(l);
+    }
+    out.extend_from_slice(&lines[end_excl..]);
+    let mut updated = out.join("\n");
+    if original.ends_with('\n') {
+        updated.push('\n');
+    }
+    Ok((updated, end_excl - start))
+}
+
+fn original_indent(line: &str) -> usize {
+    line.chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .map(|c| if c == '\t' { 4 } else { 1 })
+        .sum()
+}
+
+fn line_declares_symbol(line: &str, symbol: &str) -> bool {
+    let t = line.trim_start();
+    for kw in [
+        "pub fn ",
+        "async fn ",
+        "pub async fn ",
+        "fn ",
+        "def ",
+        "function ",
+        "func ",
+        "class ",
+        "struct ",
+        "enum ",
+        "trait ",
+        "impl ",
+        "const ",
+        "type ",
+        "interface ",
+        "export function ",
+        "export class ",
+        "export const ",
+    ] {
+        if let Some(rest) = t.strip_prefix(kw) {
+            let after = rest
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .next()
+                .unwrap_or("");
+            if after == symbol {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn find_brace_block_end(lines: &[&str], start: usize) -> usize {
+    let mut depth = 0i32;
+    let mut seen_open = false;
+    let mut i = start;
+    while i < lines.len() {
+        for ch in lines[i].chars() {
+            if ch == '{' {
+                depth += 1;
+                seen_open = true;
+            } else if ch == '}' {
+                depth -= 1;
+            }
+        }
+        i += 1;
+        if seen_open && depth <= 0 {
+            break;
+        }
+        if !seen_open && lines[i - 1].trim_end().ends_with(';') {
+            break;
+        }
+    }
+    i
+}
+
+pub fn validate_syntax(path: &Path, content: &str) -> Result<()> {
+    if content.trim().is_empty() {
+        return Ok(());
+    }
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "json" => {
+            serde_json::from_str::<serde_json::Value>(content)
+                .map_err(|e| anyhow::anyhow!("pre-write syntax check failed for .json: {e}"))?;
+        }
+        "toml" => {
+            toml::from_str::<toml::Value>(content)
+                .map_err(|e| anyhow::anyhow!("pre-write syntax check failed for .toml: {e}"))?;
+        }
+        "py" => {
+            use std::io::Write;
+            use std::process::{Command, Stdio};
+            let mut child = match Command::new("python3")
+                .args([
+                    "-c",
+                    "import ast, sys; ast.parse(sys.stdin.read(), filename=sys.argv[1])",
+                ])
+                .arg(path)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+            {
+                Ok(c) => c,
+                Err(_) => return Ok(()),
+            };
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(content.as_bytes());
+            }
+            let out = child.wait_with_output()?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr);
+                anyhow::bail!(
+                    "pre-write Python syntax check failed (edit rejected before disk write): {}",
+                    err.trim()
+                );
+            }
+        }
+        "sh" | "bash" => {
+            use std::io::Write;
+            use std::process::{Command, Stdio};
+            let mut child = match Command::new("bash")
+                .arg("-n")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+            {
+                Ok(c) => c,
+                Err(_) => return Ok(()),
+            };
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(content.as_bytes());
+            }
+            let out = child.wait_with_output()?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr);
+                anyhow::bail!(
+                    "pre-write shell syntax check failed (edit rejected before disk write): {}",
+                    err.trim()
+                );
+            }
+        }
+        "rs" | "js" | "ts" | "jsx" | "tsx" | "c" | "cpp" | "h" | "hpp" | "go" | "java" => {
+            validate_delimiters(content)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_delimiters(content: &str) -> Result<()> {
+    let mut stack = Vec::new();
+    let mut chars = content.chars().peekable();
+    let mut in_line_comment = false;
+    let mut block_comment_depth = 0usize;
+    let mut in_dquote = false;
+    let mut in_backtick = false;
+    let mut escaped = false;
+
+    while let Some(c) = chars.next() {
+        if in_line_comment {
+            if c == '\n' {
+                in_line_comment = false;
+            }
+            continue;
+        }
+        if block_comment_depth > 0 {
+            if c == '*' && chars.peek() == Some(&'/') {
+                chars.next();
+                block_comment_depth -= 1;
+            } else if c == '/' && chars.peek() == Some(&'*') {
+                chars.next();
+                block_comment_depth += 1;
+            }
+            continue;
+        }
+        if in_dquote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_dquote = false;
+            }
+            continue;
+        }
+        if in_backtick {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '`' {
+                in_backtick = false;
+            }
+            continue;
+        }
+        if c == '/' && chars.peek() == Some(&'/') {
+            chars.next();
+            in_line_comment = true;
+            continue;
+        }
+        if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            block_comment_depth = 1;
+            continue;
+        }
+        if c == '"' {
+            in_dquote = true;
+            continue;
+        }
+        if c == '`' {
+            in_backtick = true;
+            continue;
+        }
+        match c {
+            '(' | '[' | '{' => stack.push(c),
+            ')' | ']' | '}' => {
+                let expected = match c {
+                    ')' => '(',
+                    ']' => '[',
+                    _ => '{',
+                };
+                if stack.pop() != Some(expected) {
+                    anyhow::bail!("pre-write syntax check failed: unmatched '{c}'");
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(open) = stack.last() {
+        anyhow::bail!("pre-write syntax check failed: unclosed '{open}'");
+    }
+    Ok(())
 }
 
 pub fn apply_edit(plan: &EditPlan) -> Result<String> {
@@ -242,12 +802,16 @@ fn lexical_abs(path: &Path) -> PathBuf {
         .unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn is_forbidden_path(abs: &Path) -> bool {
+pub(crate) fn is_forbidden_path(abs: &Path) -> bool {
     let s = abs.to_string_lossy();
     if FORBIDDEN_EXACT.iter().any(|p| s == *p) {
         return true;
     }
     FORBIDDEN_PREFIXES.iter().any(|pref| s.starts_with(pref))
+}
+
+pub(crate) fn is_forbidden_abs(abs: &Path) -> bool {
+    is_forbidden_path(abs)
 }
 
 fn closest_line_hint(content: &str, target: &str) -> String {
@@ -268,7 +832,7 @@ fn closest_line_hint(content: &str, target: &str) -> String {
         .join("\n")
 }
 
-fn build_diff_preview(old: &str, new: &str, max_lines: usize) -> String {
+pub(crate) fn build_diff_preview(old: &str, new: &str, max_lines: usize) -> String {
     let mut out = Vec::new();
     for (i, (a, b)) in old.lines().zip(new.lines()).enumerate() {
         if a != b {
@@ -345,6 +909,153 @@ mod tests {
         let updated = fs::read_to_string(&p).unwrap();
         assert!(updated.contains("gamma"));
         assert!(!updated.contains("beta"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_raw_file_without_line_numbers_and_slices() {
+        let dir = std::env::temp_dir().join(format!("vexo-raw-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("sample.txt");
+        fs::write(&p, "line1\nline2\nline3\n").unwrap();
+
+        let full = read_file_raw(p.to_str().unwrap(), None, None).unwrap();
+        assert_eq!(full, "line1\nline2\nline3\n");
+        let sliced = read_file_raw(p.to_str().unwrap(), Some(2), Some(3)).unwrap();
+        assert_eq!(sliced, "line2\nline3\n");
+        assert!(read_file_raw("/nonexistent-vexo-file", None, None).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn smart_edit_handles_indent_normalization_symbol_and_line_range() {
+        let dir = std::env::temp_dir().join(format!("vexo-smart-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let py = dir.join("mod.py");
+        fs::write(&py, "class A:\n    def calc(x):\n        return x + 1\n").unwrap();
+        let plan = plan_edit_smart(&EditRequest {
+            path: py.to_str().unwrap(),
+            target: Some("def calc(x):\n    return x + 1"),
+            replacement: "def calc(x):\n    return x + 2",
+            replace_all: false,
+            create: false,
+            symbol: None,
+            start_line: None,
+            end_line: None,
+        })
+        .unwrap();
+        assert!(plan.updated.contains("        return x + 2"));
+
+        fs::write(
+            &py,
+            "def keep():\n    return 0\n\ndef target(a):\n    return a * 2\n\ndef tail():\n    return 9\n",
+        )
+        .unwrap();
+        let plan_sym = plan_edit_smart(&EditRequest {
+            path: py.to_str().unwrap(),
+            target: None,
+            replacement: "def target(a):\n    return a * 3\n",
+            replace_all: false,
+            create: false,
+            symbol: Some("target"),
+            start_line: None,
+            end_line: None,
+        })
+        .unwrap();
+        assert!(plan_sym.updated.contains("return a * 3"));
+        assert!(plan_sym.updated.contains("def keep()"));
+        assert!(plan_sym.updated.contains("def tail()"));
+
+        let plan_range = plan_edit_smart(&EditRequest {
+            path: py.to_str().unwrap(),
+            target: None,
+            replacement: "    return 42",
+            replace_all: false,
+            create: false,
+            symbol: None,
+            start_line: Some(2),
+            end_line: Some(2),
+        })
+        .unwrap();
+        assert!(plan_range.updated.contains("    return 42"));
+
+        let rs = dir.join("lib.rs");
+        fs::write(
+            &rs,
+            "pub fn a() { 1 }\npub fn b() {\n    2\n}\nfn c() { 3 }\n",
+        )
+        .unwrap();
+        let plan_rs = plan_edit_smart(&EditRequest {
+            path: rs.to_str().unwrap(),
+            target: None,
+            replacement: "pub fn b() {\n    20\n}",
+            replace_all: false,
+            create: false,
+            symbol: Some("b"),
+            start_line: None,
+            end_line: None,
+        })
+        .unwrap();
+        assert!(plan_rs.updated.contains("20"));
+        assert!(plan_rs.updated.contains("fn c()"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pre_write_validation_rejects_broken_syntax_before_disk() {
+        let dir = std::env::temp_dir().join(format!("vexo-syntax-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let py = dir.join("bad.py");
+        fs::write(&py, "x = 1\n").unwrap();
+        let err = plan_edit_smart(&EditRequest {
+            path: py.to_str().unwrap(),
+            target: Some("x = 1"),
+            replacement: "def broken(:\n    pass",
+            replace_all: false,
+            create: false,
+            symbol: None,
+            start_line: None,
+            end_line: None,
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("syntax"), "err={err}");
+
+        let js = dir.join("bad.json");
+        fs::write(&js, "{\"a\": 1}").unwrap();
+        assert!(
+            plan_edit_smart(&EditRequest {
+                path: js.to_str().unwrap(),
+                target: Some("1"),
+                replacement: "{",
+                replace_all: false,
+                create: false,
+                symbol: None,
+                start_line: None,
+                end_line: None,
+            })
+            .is_err()
+        );
+
+        let tm = dir.join("bad.toml");
+        fs::write(&tm, "a = 1\n").unwrap();
+        assert!(
+            plan_edit_smart(&EditRequest {
+                path: tm.to_str().unwrap(),
+                target: Some("a = 1"),
+                replacement: "a = [unterminated",
+                replace_all: false,
+                create: false,
+                symbol: None,
+                start_line: None,
+                end_line: None,
+            })
+            .is_err()
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

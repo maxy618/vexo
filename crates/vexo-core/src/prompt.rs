@@ -4,18 +4,21 @@ use serde_json::{Value, json};
 
 use crate::terminal_ctx::detect_terminal_source;
 
-pub const MAX_BASELINE_TOKENS_EST: usize = 1400;
+pub const MAX_BASELINE_TOKENS_EST: usize = 1900;
 
 pub fn system_prompt() -> String {
-    r#"You are vexo, a concise Linux terminal assistant. Solve real system and coding problems safely.
+    r#"You are vexo, a concise Linux terminal assistant.
 
 Rules:
-1. Never guess file contents, command output, or external facts. Call tools first to inspect logs, files, system state, or the web.
-2. For tasks taking 2+ steps, call todo first to create a checklist and call todo again to update statuses. If a check fails, revise the checklist.
-3. When a tool returns a ctx_N handle (large output indexed locally), call ctx_search to read matching lines instead of re-running huge commands.
-4. For web lookups, pass concise keywords (not long filler sentences) to web_search. Use deep=true or web_fetch(depth=2) when snippets are not enough.
-5. Use edit_file for text changes and include a short plain-language intent (3-7 words) in every tool call.
-6. Never call finish in the same turn as another tool. Call finish(summary, details, next_step) alone when done; keep summary to 1-2 direct sentences and reply in the user's language."#
+1. Never guess files, outputs, syntax, or new OS behavior. Inspect with tools first.
+2. For 2+ steps, use todo or execute python to plan and update progress.
+3. Never stop early. Fix every failed check until verified; stop blocked only with proof.
+4. On unfamiliar errors, new runtimes, or unsure flags, check offline docs via search_system(mode="docs_local", ...) or web_search(deep=true) before guessing.
+5. For small or huge chains, use execute(language='python'|'bash', code=...) with `import vexo` and print concise results. Use ctx_search on ctx_N handles.
+6. Use edit_file (target, symbol, or start_line/end_line), config_set for structured configs, and a 3-7 word intent on every call.
+7. For complex tasks, save criteria in contract() before editing so it runs automatically on finish.
+8. When a skill matches or @skill is mentioned, call skill(action="load", query=...) first; its helper mounts as import vexo_skill in execute.
+9. Call finish alone after verification. Keep summary to 1-2 sentences in the user's language."#
         .to_string()
 }
 
@@ -51,7 +54,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "read_terminal",
-                "description": "Read recent lines from the active terminal buffer or shell history.",
+                "description": "Read recent terminal buffer or shell history lines.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -65,13 +68,13 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "search_system",
-                "description": "Find files, grep inside a directory, or inspect Linux system configs/units/packages.",
+                "description": "Find files, grep, inspect Linux configs/units, os_delta causal telemetry, or docs_local offline man/stdlib docs.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "mode": { "type": "string", "enum": ["files", "grep", "system"] },
-                        "query": { "type": "string", "description": "Name, glob, regex, or subsystem name." },
-                        "path": { "type": "string", "description": "Optional root directory." },
+                        "mode": { "type": "string", "enum": ["files", "grep", "system", "os_delta", "docs_local"] },
+                        "query": { "type": "string", "description": "Pattern, subsystem, time window (e.g. 15m/boot), or doc query." },
+                        "path": { "type": "string", "description": "Optional root path or focus filter." },
                         "max_results": { "type": "integer" }
                     },
                     "required": ["mode", "query"]
@@ -98,18 +101,89 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "edit_file",
-                "description": "Apply an exact safe text edit or create a file with backup.",
+                "description": "Safe edit by target text, symbol, or line range with syntax check and backup.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "intent": { "type": "string", "description": "Short plain-language goal." },
+                        "intent": { "type": "string" },
                         "path": { "type": "string" },
-                        "target": { "type": "string", "description": "Exact existing text to replace (omit when create=true)." },
-                        "replacement": { "type": "string", "description": "New text or new file contents." },
+                        "target": { "type": "string", "description": "Existing text to replace." },
+                        "symbol": { "type": "string", "description": "Function/class/struct to replace." },
+                        "start_line": { "type": "integer" },
+                        "end_line": { "type": "integer" },
+                        "replacement": { "type": "string" },
                         "replace_all": { "type": "boolean" },
                         "create": { "type": "boolean" }
                     },
                     "required": ["intent", "path", "replacement"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "config_set",
+                "description": "Format-preserving patch for TOML, JSON, systemd/INI, .env, sysctl.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "intent": { "type": "string" },
+                        "path": { "type": "string" },
+                        "section": { "type": "string" },
+                        "key": { "type": "string" },
+                        "value": { "type": "string" },
+                        "action": { "type": "string", "enum": ["set", "delete", "append"] }
+                    },
+                    "required": ["intent", "path", "key", "action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "contract",
+                "description": "Save acceptance criteria and check command outside context; verifies on finish().",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "criteria": { "type": "array", "items": { "type": "string" } },
+                        "check_cmd": { "type": "string" },
+                        "check_python": { "type": "string" }
+                    },
+                    "required": ["criteria"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "skill",
+                "description": "Search, list, or load an executable skill pack (@pptx, @docx, @pdf, Linux ops, or custom).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["load", "search", "list"] },
+                        "query": { "type": "string", "description": "Skill name or keywords." }
+                    },
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "execute",
+                "description": "Code Mode: run Python (`import vexo`) or Bash (`vexo_call`) tool chains. Helpers: read_file, edit_file, patch_config, set_contract, search_system, run_shell, web_search, web_fetch, ctx_ingest, ctx_search, todo, load_skill, inspect_os, docs_local, inspect_image, desktop_map, desktop_act, desktop_screenshot.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "intent": { "type": "string", "description": "3-7 plain words describing goal." },
+                        "language": { "type": "string", "enum": ["python", "bash"] },
+                        "code": { "type": "string", "description": "Script code to run." },
+                        "risk": { "type": "string", "enum": ["safe", "caution", "dangerous"] },
+                        "timeout_secs": { "type": "integer", "description": "Timeout 5-120s (default 60)." }
+                    },
+                    "required": ["intent", "language", "code", "risk"]
                 }
             }
         },
@@ -136,8 +210,28 @@ pub fn tool_definitions() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "desktop",
+                "description": "Inspect Linux desktop GUI via compact AT-SPI2 map (no vision needed), take screenshot, or click/focus/type/launch/move apps.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["map", "screenshot", "click", "focus", "type", "launch", "move"] },
+                        "app": { "type": "string", "description": "App or window filter." },
+                        "element_id": { "type": "integer", "description": "Element id from desktop(action='map')." },
+                        "text": { "type": "string", "description": "Text for type action." },
+                        "x": { "type": "integer" },
+                        "y": { "type": "integer" },
+                        "target": { "type": "string", "enum": ["screen", "window"] }
+                    },
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "web_search",
-                "description": "Search public docs, Q&A, Wikipedia, GitHub, and tech feeds. Set deep=true to also read top result pages.",
+                "description": "Search ArchWiki, man pages, official docs, GitHub, Q&A. deep=true reads top pages.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -153,7 +247,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "web_fetch",
-                "description": "Fetch a public webpage as clean text. depth=2 follows relevant linked pages recursively.",
+                "description": "Fetch page text; depth=2 follows relevant links.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -169,7 +263,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "ctx_search",
-                "description": "Full-text search inside large tool outputs indexed by Context Mode (SQLite FTS5).",
+                "description": "BM25 search inside large outputs indexed via FTS5.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -185,7 +279,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "todo",
-                "description": "Create or update the live task checklist for 2+ step work. Call again to mark statuses done/skipped or revise steps.",
+                "description": "Create or update live task checklist for 2+ steps.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -210,7 +304,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "finish",
-                "description": "Finish and show the summary card. Call alone after work is verified.",
+                "description": "Finish and show summary card alone after verification.",
                 "parameters": {
                     "type": "object",
                     "properties": {

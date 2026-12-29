@@ -46,11 +46,11 @@ pub fn rail_color(
     palette: FxPalette,
 ) -> Color {
     let span = total_rows.max(1) as f32;
-    let wave = ((time * 0.68) % 1.0) * (span + 2.5) - 1.2;
+    let wave = ((time * 0.30) % 1.0) * (span + 2.5) - 1.2;
     let dist = (row as f32 - wave).abs();
     let intensity = (-(dist * dist) / 1.75).exp();
     let aurora = mood_aurora(mood, palette);
-    let frac = (row as f32 / span) * 0.65 + ((time * 0.25) % 1.0) * 0.35;
+    let frac = (row as f32 / span) * 0.65 + ((time * 0.14) % 1.0) * 0.35;
     let grad = grad3_pingpong(aurora[0], aurora[1], aurora[2], frac);
     let base = palette.rail_dim;
     base.lerp(grad, (0.22 + intensity * 0.78).clamp(0.0, 1.0))
@@ -65,7 +65,7 @@ pub fn rail_style(
     palette: FxPalette,
 ) -> Style {
     let col = rail_color(row, total_rows, time, mood, palette);
-    if row == ((time * 5.5) as u16) % total_rows.max(1) {
+    if row == ((time * 2.0) as u16) % total_rows.max(1) {
         Style::default()
             .fg(col)
             .bg(Color::Reset)
@@ -89,7 +89,7 @@ pub fn shimmer_text(
     }
     let actual_len = text.chars().count().min(max_w).max(1);
     let span = actual_len as f32;
-    let sweep = ((time * 1.15) % 1.35) * (span + 2.0) - 1.0;
+    let sweep = ((time * 0.45) % 1.85) * (span + 2.0) - 1.0;
     let mut used = 0usize;
     for (idx, ch) in text.chars().enumerate() {
         let cw = if (ch as u32) < 0x20 { 0 } else { 1 };
@@ -123,7 +123,7 @@ pub fn aurora_text(
         return;
     }
     let actual_len = text.chars().count().min(max_w).max(1) as f32;
-    let glint = ((time * 1.15) % 1.35) * (actual_len + 1.6) - 0.8;
+    let glint = ((time * 0.40) % 1.9) * (actual_len + 1.6) - 0.8;
     let freq = (2.5 / actual_len).clamp(0.45, 1.25);
     let mut used = 0usize;
     for (idx, ch) in text.chars().enumerate() {
@@ -132,7 +132,7 @@ pub fn aurora_text(
             break;
         }
         let fi = idx as f32;
-        let wave = 0.5 + 0.5 * (fi * freq - time * 2.8).sin();
+        let wave = 0.5 + 0.5 * (fi * freq - time * 1.15).sin();
         let base = grad3_pingpong(stops[0], stops[1], stops[2], wave);
         let d = (fi - glint).abs();
         let spark = (-(d * d) / 1.35).exp() * 0.78;
@@ -170,7 +170,7 @@ pub fn render_gradient_progress_bar(
     let c_start = palette.accent;
     let c_mid = palette.find;
     let c_end = palette.success;
-    let pulse = 0.5 + 0.5 * (time * 6.0).sin();
+    let pulse = 0.5 + 0.5 * (time * 2.4).sin();
 
     for i in 0..w {
         let t = i as f32 / (w - 1).max(1) as f32;

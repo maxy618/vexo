@@ -45,6 +45,136 @@ pub fn evaluate_command(cmd: &str, model_risk: Option<ModelRisk>) -> RiskLevel {
     }
 }
 
+pub fn evaluate_code(language: &str, code: &str, model_risk: Option<ModelRisk>) -> RiskLevel {
+    match classify_code(language, code) {
+        RiskLevel::Blocked => RiskLevel::Blocked,
+        RiskLevel::Mutating => RiskLevel::Mutating,
+        RiskLevel::ReadOnly => match model_risk {
+            Some(ModelRisk::Caution | ModelRisk::Dangerous) => RiskLevel::Mutating,
+            _ => RiskLevel::ReadOnly,
+        },
+    }
+}
+
+pub fn classify_code(language: &str, code: &str) -> RiskLevel {
+    let lang = language.trim().to_ascii_lowercase();
+    let lower = code.to_ascii_lowercase();
+    let collapsed = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    if is_blocked(&collapsed) || is_code_blocked(&collapsed) {
+        return RiskLevel::Blocked;
+    }
+
+    match lang.as_str() {
+        "bash" | "sh" | "shell" => {
+            let mut saw_cmd = false;
+            for raw_line in code.lines() {
+                let line = raw_line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                if line.contains("edit_file(")
+                    || line.contains("run_shell(")
+                    || line.contains("vexo_call edit_file")
+                    || line.contains("vexo_call run_shell")
+                {
+                    return RiskLevel::Mutating;
+                }
+                saw_cmd = true;
+                if classify_command(line) != RiskLevel::ReadOnly {
+                    return RiskLevel::Mutating;
+                }
+            }
+            if saw_cmd {
+                RiskLevel::ReadOnly
+            } else {
+                RiskLevel::Mutating
+            }
+        }
+        _ => {
+            if has_python_mutating_marker(&lower) {
+                RiskLevel::Mutating
+            } else {
+                RiskLevel::ReadOnly
+            }
+        }
+    }
+}
+
+fn is_code_blocked(collapsed: &str) -> bool {
+    let blocked_snippets = [
+        "shutil.rmtree(\"/\")",
+        "shutil.rmtree('/')",
+        "shutil.rmtree(\"/*\")",
+        "shutil.rmtree('/*')",
+        "/etc/shadow",
+        "/etc/gshadow",
+        "/etc/sudoers",
+        "/dev/sda",
+        "/dev/nvme",
+        "/dev/vda",
+    ];
+    blocked_snippets.iter().any(|pat| collapsed.contains(pat))
+}
+
+fn has_python_mutating_marker(lower: &str) -> bool {
+    let markers = [
+        "vexo.edit_file",
+        "vexo.run_shell",
+        "subprocess.",
+        "os.system",
+        "os.popen",
+        "os.remove",
+        "os.unlink",
+        "os.rmdir",
+        "os.rename",
+        "os.replace",
+        "os.chmod",
+        "os.chown",
+        "os.mkdir",
+        "os.makedirs",
+        "shutil.",
+        ".write_text(",
+        ".write_bytes(",
+        ".unlink(",
+        ".rmdir(",
+        ".mkdir(",
+        "mode='w'",
+        "mode=\"w\"",
+        "mode='a'",
+        "mode=\"a\"",
+        "mode='x'",
+        "mode=\"x\"",
+        "mode='w+'",
+        "mode=\"w+\"",
+        "mode='a+'",
+        "mode=\"a+\"",
+        "mode='r+'",
+        "mode=\"r+\"",
+    ];
+    if markers.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+    let mut search_from = 0usize;
+    while let Some(rel) = lower[search_from..].find("open(") {
+        let start = search_from + rel + 5;
+        let rest = &lower[start..];
+        let end = rest.find(')').unwrap_or(rest.len().min(200));
+        let args = &rest[..end];
+        for quote in ['\'', '"'] {
+            for flag in ["w", "a", "x"] {
+                if args.contains(&format!("{quote}{flag}{quote}"))
+                    || args.contains(&format!("{quote}{flag}+"))
+                {
+                    return true;
+                }
+            }
+        }
+        search_from = start;
+    }
+    false
+}
+
 pub fn needs_confirmation(risk: RiskLevel, mode: ConfirmMode) -> bool {
     match risk {
         RiskLevel::Blocked => false,
@@ -266,5 +396,45 @@ mod tests {
         assert!(needs_confirmation(RiskLevel::Mutating, ConfirmMode::All));
         assert!(!needs_confirmation(RiskLevel::Mutating, ConfirmMode::None));
         assert!(!needs_confirmation(RiskLevel::Blocked, ConfirmMode::All));
+    }
+
+    #[test]
+    fn classifies_code_mode_risk_levels_accurately() {
+        assert_eq!(
+            classify_code("python", "import shutil; shutil.rmtree('/')"),
+            RiskLevel::Blocked
+        );
+        assert_eq!(classify_code("bash", "rm -rf /"), RiskLevel::Blocked);
+        assert_eq!(
+            classify_code("python", "print(open('/etc/shadow').read())"),
+            RiskLevel::Blocked
+        );
+        assert_eq!(
+            classify_code("python", "import vexo\nprint(vexo.read_file('/tmp/a.txt'))"),
+            RiskLevel::ReadOnly
+        );
+        assert_eq!(
+            classify_code(
+                "python",
+                "import vexo\nvexo.edit_file('/tmp/a', target='x', replacement='y')"
+            ),
+            RiskLevel::Mutating
+        );
+        assert_eq!(
+            classify_code("python", "open('out.txt', 'w').write('hi')"),
+            RiskLevel::Mutating
+        );
+        assert_eq!(
+            classify_code("bash", "ls -la /tmp\ncat /etc/hosts"),
+            RiskLevel::ReadOnly
+        );
+        assert_eq!(
+            classify_code("bash", "mkdir -p /tmp/test"),
+            RiskLevel::Mutating
+        );
+        assert_eq!(
+            evaluate_code("python", "print(1+1)", Some(ModelRisk::Caution)),
+            RiskLevel::Mutating
+        );
     }
 }

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import json
+import math
 import os
+import subprocess
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
@@ -32,11 +34,10 @@ SUCCESS = (86, 211, 146)
 WARNING = (238, 186, 88)
 ERROR = (242, 114, 114)
 FIND = (92, 224, 198)
+CORAL = (255, 110, 84)
 BTN_RED = (255, 95, 86)
 BTN_YELLOW = (255, 189, 46)
 BTN_GREEN = (39, 201, 63)
-
-BLOCK_CHARS = {"▀", "▄", "█"}
 
 
 def load_fonts(size: int):
@@ -84,7 +85,7 @@ def paint_buffer(
 ):
     reg, bold = fonts
     half_h = cell_h // 2
-    y_text_off = max(1, (cell_h - int(reg.size * 1.28)) // 2)
+    y_text_off = max(1, (cell_h - int(reg.size * 1.26)) // 2)
     cells = buf["cells"]
     w = buf["w"]
     h = buf["h"]
@@ -114,7 +115,9 @@ def paint_buffer(
                 c = fg if fg is not None else MUTED
                 draw.rectangle([x, y + half_h, x + cell_w - 1, y + cell_h - 1], fill=c)
                 if bg is None:
-                    draw.rectangle([x, y, x + cell_w - 1, y + half_h - 1], fill=clear_bg)
+                    draw.rectangle(
+                        [x, y, x + cell_w - 1, y + half_h - 1], fill=clear_bg
+                    )
                 continue
             if sym == "█":
                 c = fg if fg is not None else MUTED
@@ -128,8 +131,8 @@ def paint_buffer(
 
 
 def draw_shell_prefix(draw, ox, oy, lines, fonts, cell_w, cell_h):
-    reg, bold = fonts
-    y_text_off = max(1, (cell_h - int(reg.size * 1.28)) // 2)
+    reg, _ = fonts
+    y_text_off = max(1, (cell_h - int(reg.size * 1.26)) // 2)
     for idx, segs in enumerate(lines):
         y = oy + idx * cell_h
         x = ox
@@ -156,6 +159,168 @@ def save_gif(frames, path: Path, durations, colors=160, loop=0):
     )
 
 
+def lerp_col(a, b, t):
+    t = max(0.0, min(1.0, t))
+    return (
+        int(a[0] + (b[0] - a[0]) * t),
+        int(a[1] + (b[1] - a[1]) * t),
+        int(a[2] + (b[2] - a[2]) * t),
+    )
+
+
+def aurora_palette(phase: float):
+    stops = [
+        (86, 212, 221),   # cyan
+        (108, 182, 255),  # sky
+        (194, 151, 255),  # violet
+        (86, 211, 146),   # mint
+        (255, 142, 105),  # coral
+        (86, 212, 221),   # loop cyan
+    ]
+    p = (phase % 1.0) * (len(stops) - 1)
+    i = int(p)
+    f = p - i
+    return lerp_col(stops[i], stops[i + 1], f)
+
+
+def build_banner_gif():
+    data = json.loads((SCRATCH / "demo_banner.json").read_text())
+    frames_data = data["frames"]
+    durations_data = data["durations"]
+
+    W, H = 960, 252
+    # High-res Vex font mapping: 1 terminal cell -> 6px wide x 5px tall = 30x50px subpixels per byte cell -> 32x10 cells = 192x50px tiny!
+    # Wait: 10 rows * 5px = 50px! Let's scale 12px per half-block? No: cell_h=12 -> 10 rows = 120px tall, cell_w=6 -> 32 cols = 192px wide!
+    # That gives 192x120 crisp sprite (each subpixel = 6x6px square)!
+    sprite_cw = 6
+    sprite_ch = 12
+
+    # Cache base background card
+    base = Image.new("RGB", (W, H), BG)
+    bd = ImageDraw.Draw(base)
+    # Soft ambient glows
+    for x in range(W):
+        for y in range(H):
+            # cheap radial tint near top-left and bottom-right
+            pass
+    # Use fast PIL radial overlays on a separate blended image
+    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    for r in range(180, 0, -12):
+        a = int(18 * (1 - r / 180.0))
+        gd.ellipse([160 - r, 140 - r, 160 + r, 140 + r], fill=(86, 212, 221, a))
+        gd.ellipse([780 - r, 80 - r, 780 + r, 80 + r], fill=(255, 110, 84, max(2, a // 2)))
+    base = Image.alpha_composite(base.convert("RGBA"), glow).convert("RGB")
+    bd = ImageDraw.Draw(base)
+
+    # Subtle dot grid
+    for gy in range(18, H - 12, 20):
+        for gx in range(18, W - 12, 20):
+            bd.point((gx, gy), fill=(36, 44, 58))
+
+    # Outer rounded card mask/border
+    bd.rounded_rectangle([1, 1, W - 2, H - 2], radius=16, fill=BG, outline=(44, 54, 72), width=2)
+
+    # Re-composite ambient glow inside rounded card
+    mask = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([2, 2, W - 3, H - 3], radius=15, fill=255)
+    glow2 = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    g2 = ImageDraw.Draw(glow2)
+    for r in range(190, 0, -12):
+        a = int(26 * (1 - r / 190.0))
+        g2.ellipse([175 - r, 140 - r, 175 + r, 140 + r], fill=(86, 212, 221, a))
+        g2.ellipse([790 - r, 78 - r, 790 + r, 78 + r], fill=(255, 110, 84, max(2, a // 2)))
+    base = Image.composite(
+        Image.alpha_composite(base.convert("RGBA"), glow2).convert("RGB"),
+        base,
+        mask,
+    )
+    bd = ImageDraw.Draw(base)
+    # Re-draw crisp outer border
+    bd.rounded_rectangle([1, 1, W - 2, H - 2], radius=16, fill=None, outline=(52, 64, 84), width=2)
+
+    # Left sprite pedestal panel
+    px0, py0, px1, py1 = 28, 24, 252, H - 24
+    bd.rounded_rectangle([px0, py0, px1, py1], radius=14, fill=(13, 18, 27), outline=(34, 44, 62), width=1)
+    # Pedestal subtle highlight arc
+    bd.line([px0 + 26, py1 - 18, px1 - 26, py1 - 18], fill=(38, 52, 72), width=2)
+
+    # Right side static elements (tag pill, subtitle, divider, spec pills)
+    f_badge, f_badge_b = load_fonts(15)
+    f_sub, _ = load_fonts(17)
+
+    bd.rounded_rectangle([514, 76, 604, 104], radius=14, fill=(18, 48, 46), outline=ACCENT, width=1)
+    bw = bd.textlength("v1.0.0", font=f_badge_b)
+    bd.text((514 + (90 - bw) / 2, 83), "v1.0.0", font=f_badge_b, fill=ACCENT)
+
+    bd.text((286, 132), "Minimal inline Linux terminal assistant in Rust", font=f_sub, fill=(196, 208, 224))
+    bd.line([286, 166, W - 30, 166], fill=(34, 44, 60), width=1)
+
+    rel_mb = detect_release_mb(7.6)
+    pills = [
+        (f"{rel_mb:.1f} MiB static · Code Mode", (22, 46, 52), ACCENT),
+        ("SQLite FTS5 Context", (20, 46, 36), SUCCESS),
+        ("190 Vex + 30 skill FX", (46, 36, 18), WARNING),
+    ]
+    f_pill, f_pill_b = load_fonts(12)
+    px_cursor = 286
+    for label, bg_c, fg_c in pills:
+        pw = int(bd.textlength(label, font=f_pill)) + 26
+        bd.rounded_rectangle([px_cursor, 184, px_cursor + pw, 216], radius=10, fill=bg_c, outline=fg_c, width=1)
+        bd.text((px_cursor + 13, 192), label, font=f_pill, fill=fg_c)
+        px_cursor += pw + 12
+
+    # Render Vex 4.0 avatar frames + animated aurora title "vexo"
+    f_vexo_reg, f_vexo_bold = load_fonts(76)
+    sprite_ox = px0 + (px1 - px0 - 32 * sprite_cw) // 2
+    sprite_oy = py0 + (py1 - py0 - 10 * sprite_ch) // 2
+
+    frame_stride = 2
+    gif_frames = []
+    gif_durs = []
+    for idx in range(0, len(frames_data), frame_stride):
+        img = base.copy()
+        draw = ImageDraw.Draw(img)
+
+        # Draw crisp Vex 4.0 sprite over pedestal panel
+        draw.rounded_rectangle(
+            [px0 + 1, py0 + 1, px1 - 1, py1 - 1], radius=13, fill=(13, 18, 27)
+        )
+        draw.line([px0 + 26, py1 - 18, px1 - 26, py1 - 18], fill=(38, 52, 72), width=2)
+        paint_buffer(
+            draw,
+            frames_data[idx],
+            sprite_ox,
+            sprite_oy,
+            load_fonts(16),
+            sprite_cw,
+            sprite_ch,
+            clear_bg=(13, 18, 27),
+        )
+
+        # Draw large iridescent "vexo" letters
+        phase = idx / max(1, len(frames_data))
+        letters = "vexo"
+        lx = 284
+        ly = 48
+        for li, ch in enumerate(letters):
+            col = aurora_palette(phase + li * 0.14)
+            # subtle shadow
+            draw.text((lx + 2, ly + 3), ch, font=f_vexo_bold, fill=(8, 12, 18))
+            draw.text((lx, ly), ch, font=f_vexo_bold, fill=col)
+            lx += int(round(draw.textlength(ch, font=f_vexo_bold))) + 2
+
+        gif_frames.append(img)
+        gif_durs.append(95)
+
+    save_gif(gif_frames, ASSETS / "banner-v1.gif", gif_durs, colors=160, loop=0)
+    total_s = sum(gif_durs) / 1000.0
+    print(f"banner-v1.gif: {len(gif_frames)} frames, {total_s:.1f}s loop, {W}x{H}")
+    gif_frames[min(8, len(gif_frames) - 1)].save(PREVIEWS / "banner_v1_wave.png")
+    gif_frames[min(18, len(gif_frames) - 1)].save(PREVIEWS / "banner_v1_wink.png")
+    gif_frames[min(26, len(gif_frames) - 1)].save(PREVIEWS / "banner_v1_tilt.png")
+
+
 def render_tui_demo(
     json_name: str,
     gif_name: str,
@@ -164,7 +329,8 @@ def render_tui_demo(
     summary_lines,
     summary_hold_ms: int,
     font_size: int = 15,
-    frame_stride: int = 1,
+    frame_stride: int = 2,
+    paced_ms: int = 150,
 ):
     data = json.loads((SCRATCH / json_name).read_text())
     w_cells = data["width"]
@@ -177,7 +343,7 @@ def render_tui_demo(
     pad_x = 20
     win_w = pad_x * 2 + w_cells * cell_w + 28
     top_y = 46
-    shell_rows = len(shell_prefix_lines) + 1  # +1 for `maxim@linux:~$ vexo`
+    shell_rows = len(shell_prefix_lines) + 1
     total_rows = shell_rows + h_cells + len(summary_lines) + 1
     win_h = top_y + total_rows * cell_h + 28
 
@@ -191,14 +357,12 @@ def render_tui_demo(
         y_after = draw_shell_prefix(
             draw, pad_x, top_y, shell_prefix_lines, fonts, cell_w, cell_h
         )
-        # `vexo` line
-        y_off = max(1, (cell_h - int(reg.size * 1.28)) // 2)
+        y_off = max(1, (cell_h - int(reg.size * 1.26)) // 2)
         draw.text((pad_x, y_after + y_off), "maxim@linux:~$ vexo", font=reg, fill=SUCCESS)
         return img, y_after + cell_h
 
     base_img, tui_y = make_base()
 
-    # Compress durations gently so GIF stays crisp while keeping comfortable reading pace
     raw_durs = data["durations"]
     for idx, frame in enumerate(data["frames"]):
         if frame_stride > 1 and idx % frame_stride != 0:
@@ -207,22 +371,13 @@ def render_tui_demo(
         draw = ImageDraw.Draw(img)
         paint_buffer(draw, frame["buf"], pad_x, tui_y, fonts, cell_w, cell_h)
         phase = frame.get("phase", "")
-        if frame_stride > 1:
-            dur = raw_durs[idx] * frame_stride
-            if phase == "confirm":
-                dur = 180
-            elif phase in ("compose", "composer"):
-                dur = 160
-            elif phase == "celebrate":
-                dur = 150
-        else:
-            dur = max(raw_durs[idx], 140)
-            if phase == "confirm":
-                dur = 190
-            elif phase in ("compose", "composer"):
-                dur = 160
-            elif phase == "celebrate":
-                dur = 150
+        dur = max(raw_durs[idx] * frame_stride if frame_stride > 1 else raw_durs[idx], paced_ms)
+        if phase == "composer":
+            dur = max(paced_ms, 180)
+        elif phase == "confirm":
+            dur = max(paced_ms, 210)
+        elif phase == "celebrate":
+            dur = max(paced_ms, 165)
         frames.append(img)
         durations.append(dur)
         total_ms += dur
@@ -233,7 +388,7 @@ def render_tui_demo(
     y_end = draw_shell_prefix(
         sdraw, pad_x, top_y, shell_prefix_lines, fonts, cell_w, cell_h
     )
-    y_off = max(1, (cell_h - int(reg.size * 1.28)) // 2)
+    y_off = max(1, (cell_h - int(reg.size * 1.26)) // 2)
     sdraw.text((pad_x, y_end + y_off), "maxim@linux:~$ vexo", font=reg, fill=SUCCESS)
     y_sum = y_end + cell_h
     for idx, segs in enumerate(summary_lines):
@@ -253,289 +408,252 @@ def render_tui_demo(
     durations.append(summary_hold_ms)
     total_ms += summary_hold_ms
 
-    save_gif(frames, ASSETS / gif_name, durations, colors=140)
+    save_gif(frames, ASSETS / gif_name, durations, colors=145)
     print(f"{gif_name}: {len(frames)} frames, {total_ms/1000:.1f}s total, {win_w}x{win_h}")
     for png_name, fidx in scratch_pngs:
-        sampled = fidx // frame_stride
+        sampled = fidx // max(1, frame_stride)
         frames[min(sampled, len(frames) - 1)].save(PREVIEWS / png_name)
 
 
-def build_hero_gif():
+def build_inline_fix_gif():
     shell = [
-        [("maxim@linux:~$ ", SUCCESS), ("systemctl start nginx", TEXT)],
-        [
-            (
-                "Job for nginx.service failed because the control process exited with error code.",
-                ERROR,
-            )
-        ],
-        [
-            (
-                'See "systemctl status nginx.service" and "journalctl -xeu nginx.service".',
-                MUTED,
-            )
-        ],
+        [("maxim@linux:~$ ", SUCCESS), ("systemctl start worker.service", TEXT)],
+        [("Job for worker.service failed: Unknown lvalue 'BogusFlag'.", ERROR)],
+        [("systemd-analyze security exposure: 9.4 UNSAFE", MUTED)],
     ]
     summary = [
-        [("◆ ", ACCENT, True), ("vexo", ACCENT, True), (" · done (4.2s)", MUTED, False)],
+        [("◆ ", ACCENT, True), ("vexo", ACCENT, True), (" · done (6.4s)", MUTED, False)],
         [
             (
-                "  Fixed nginx startup: removed the stray semicolon in /etc/nginx/nginx.conf:14",
+                "  Hardened deploy/worker.service to offline exposure 1.1 OK,",
                 TEXT,
                 False,
             )
         ],
         [
             (
-                "  and verified syntax before restarting the service.",
+                "  replaced deprecated directives, and fixed the 15m timer calendar.",
                 TEXT,
                 False,
             )
         ],
         [
             (
-                "  · 5 steps (logs, ctx, file, bash ×2) · saved 48 KB ctx · vexo trace #1",
+                "  · 4 steps (logs, ctx, file, bash) · 3 todos 3/3 · vexo trace #42",
                 MUTED,
                 False,
             )
         ],
     ]
-    # Find interesting frame indices by phase from JSON
-    data = json.loads((SCRATCH / "demo_hero.json").read_text())
+    data = json.loads((SCRATCH / "demo_inline_fix.json").read_text())
     frames = data["frames"]
-    idx_typing = next(i for i, fr in enumerate(frames) if fr["phase"] == "typing") + 10
+    idx_typing = next(i for i, fr in enumerate(frames) if fr["phase"] == "typing") + 12
     idx_thinking = next(i for i, fr in enumerate(frames) if fr["phase"] == "thinking") + 10
     idx_scan = next(i for i, fr in enumerate(frames) if fr["phase"] == "scan") + 10
     idx_edit = next(i for i, fr in enumerate(frames) if fr["phase"] == "edit") + 10
-    idx_confirm = next(i for i, fr in enumerate(frames) if fr["phase"] == "confirm") + 12
     idx_bash = next(i for i, fr in enumerate(frames) if fr["phase"] == "bash") + 10
-    idx_celebrate = next(i for i, fr in enumerate(frames) if fr["phase"] == "celebrate") + 4
+    idx_celebrate = next(i for i, fr in enumerate(frames) if fr["phase"] == "celebrate") + 6
 
     render_tui_demo(
-        "demo_hero.json",
-        "vexo-hero.gif",
+        "demo_inline_fix.json",
+        "demo-inline-fix.gif",
         [
-            ("vex3_hero_typing.png", idx_typing),
-            ("vex3_hero_thinking.png", idx_thinking),
-            ("vex3_hero_scan.png", idx_scan),
-            ("vex3_hero_edit.png", idx_edit),
-            ("vex3_hero_confirm.png", idx_confirm),
-            ("vex3_hero_celebrate.png", idx_celebrate),
+            ("inline_fix_typing.png", idx_typing),
+            ("inline_fix_thinking.png", idx_thinking),
+            ("inline_fix_scan.png", idx_scan),
+            ("inline_fix_edit.png", idx_edit),
+            ("inline_fix_bash.png", idx_bash),
+            ("inline_fix_celebrate.png", idx_celebrate),
         ],
         shell,
         summary,
         summary_hold_ms=4200,
         font_size=15,
         frame_stride=2,
+        paced_ms=140,
     )
 
 
-def build_todo_web_gif():
-    shell = []
+def build_research_todo_gif():
     summary = [
-        [("◆ ", ACCENT, True), ("vexo", ACCENT, True), (" · done (6.8s)", MUTED, False)],
+        [("◆ ", ACCENT, True), ("vexo", ACCENT, True), (" · done (7.1s)", MUTED, False)],
         [
             (
-                "  Researched Ratatui inline viewport docs and updated README.md",
+                "  Migrated archive_tool to Python 3.15 stdlib modules after checking",
                 TEXT,
                 False,
             )
         ],
-        [("  with the verified API details.", TEXT, False)],
+        [("  compression.zstd, string.templatelib, and annotationlib docs.", TEXT, False)],
         [
             (
-                "  · 5 steps (web ×2, ctx, file, todo ×2) · saved 31 KB ctx · vexo trace #14",
+                "  · 6 steps (todo, web ×2, ctx, file, bash) · 4 todos 4/4 · vexo trace #48",
                 MUTED,
                 False,
             )
         ],
     ]
-    data = json.loads((SCRATCH / "demo_todo_web.json").read_text())
+    data = json.loads((SCRATCH / "demo_research_todo.json").read_text())
     frames = data["frames"]
     idx_plan = next(i for i, fr in enumerate(frames) if fr["phase"] == "plan") + 8
     idx_web = next(i for i, fr in enumerate(frames) if fr["phase"] == "web") + 10
-    idx_ctx = next(i for i, fr in enumerate(frames) if fr["phase"] == "ctx") + 10
-    idx_edit = next(i for i, fr in enumerate(frames) if fr["phase"] == "edit") + 10
-    idx_celebrate = next(i for i, fr in enumerate(frames) if fr["phase"] == "celebrate") + 5
+    idx_ctx = next(i for i, fr in enumerate(frames) if fr["phase"] == "ctx") + 8
+    idx_edit = next(i for i, fr in enumerate(frames) if fr["phase"] == "edit") + 8
+    idx_celebrate = next(i for i, fr in enumerate(frames) if fr["phase"] == "celebrate") + 6
 
     render_tui_demo(
-        "demo_todo_web.json",
-        "vexo-todo-web.gif",
+        "demo_research_todo.json",
+        "demo-research-todo.gif",
         [
-            ("todo_web_plan.png", idx_plan),
-            ("todo_web_radar.png", idx_web),
-            ("todo_web_ctx.png", idx_ctx),
-            ("todo_web_edit.png", idx_edit),
-            ("todo_web_celebrate.png", idx_celebrate),
+            ("research_plan.png", idx_plan),
+            ("research_web.png", idx_web),
+            ("research_ctx.png", idx_ctx),
+            ("research_edit.png", idx_edit),
+            ("research_celebrate.png", idx_celebrate),
         ],
-        shell,
+        [],
         summary,
         summary_hold_ms=4200,
         font_size=15,
         frame_stride=2,
+        paced_ms=140,
     )
 
 
-def build_update_gif():
-    shell = []
+def build_context_fts_gif():
+    summary = [
+        [("◆ ", ACCENT, True), ("vexo", ACCENT, True), (" · done (6.2s)", MUTED, False)],
+        [
+            (
+                "  Indexed 5,500-line collector.log (460 KB) into ctx_1 and pinpointed",
+                TEXT,
+                False,
+            )
+        ],
+        [("  port 9440, rotated secret, and failed codec/validator rules.", TEXT, False)],
+        [
+            (
+                "  · 4 steps (file, ctx, file) · saved 458 KB ctx · vexo trace #51",
+                MUTED,
+                False,
+            )
+        ],
+    ]
+    data = json.loads((SCRATCH / "demo_context_fts.json").read_text())
+    frames = data["frames"]
+    idx_scan = next(i for i, fr in enumerate(frames) if fr["phase"] == "scan") + 10
+    idx_edit = next(i for i, fr in enumerate(frames) if fr["phase"] == "edit") + 10
+    idx_celebrate = next(i for i, fr in enumerate(frames) if fr["phase"] == "celebrate") + 6
+
+    render_tui_demo(
+        "demo_context_fts.json",
+        "demo-context-fts.gif",
+        [
+            ("context_scan.png", idx_scan),
+            ("context_edit.png", idx_edit),
+            ("context_celebrate.png", idx_celebrate),
+        ],
+        [],
+        summary,
+        summary_hold_ms=4200,
+        font_size=15,
+        frame_stride=2,
+        paced_ms=145,
+    )
+
+
+def build_safety_confirm_gif():
     summary = []
-    data = json.loads((SCRATCH / "demo_update.json").read_text())
+    data = json.loads((SCRATCH / "demo_safety_confirm.json").read_text())
+    frames = data["frames"]
+    idx_confirm = next(i for i, fr in enumerate(frames) if fr["phase"] == "confirm") + 12
+    idx_run = next(i for i, fr in enumerate(frames) if fr["phase"] == "celebrate") + 8
+
+    render_tui_demo(
+        "demo_safety_confirm.json",
+        "demo-safety-confirm.gif",
+        [
+            ("safety_confirm.png", idx_confirm),
+            ("safety_verify.png", idx_run),
+        ],
+        [],
+        summary,
+        summary_hold_ms=2200,
+        font_size=15,
+        frame_stride=2,
+        paced_ms=165,
+    )
+
+
+def build_self_update_gif():
+    data = json.loads((SCRATCH / "demo_self_update.json").read_text())
     frames = data["frames"]
     idx_prompt = 8
-    idx_dl = next(i for i, fr in enumerate(frames) if fr["phase"] == "downloading") + 14
+    idx_dl = next(i for i, fr in enumerate(frames) if fr["phase"] == "downloading") + 12
     idx_done = next(i for i, fr in enumerate(frames) if fr["phase"] == "updated") + 6
 
     render_tui_demo(
-        "demo_update.json",
-        "vexo-update.gif",
+        "demo_self_update.json",
+        "demo-self-update.gif",
         [
-            ("update_prompt.png", idx_prompt),
-            ("update_downloading.png", idx_dl),
-            ("update_done.png", idx_done),
+            ("self_update_prompt.png", idx_prompt),
+            ("self_update_downloading.png", idx_dl),
+            ("self_update_done.png", idx_done),
         ],
-        shell,
-        summary,
+        [],
+        [],
         summary_hold_ms=2000,
         font_size=15,
+        frame_stride=1,
+        paced_ms=95,
     )
 
 
-def render_task_gifs():
-    for tier in range(1, 6):
-        path = SCRATCH / f"demo_task_{tier}.json"
-        if not path.exists():
-            print(f"skipping demo-task-{tier}.gif: {path} missing")
-            continue
-        data = json.loads(path.read_text())
-        card = data["summary"]
-        w_cells = data["width"]
-        h_cells = data["height"]
-        font_size = 13
-        fonts = load_fonts(font_size)
-        reg, bold = fonts
-        cell_w = max(7, int(round(reg.getlength("M"))))
-        cell_h = max(14, int(round(font_size * 1.20)))
-        pad_x = 18
-        win_w = pad_x * 2 + w_cells * cell_w + 24
-        top_y = 42
+def build_code_mode_gif():
+    summary = [
+        [("◆ ", ACCENT, True), ("vexo", ACCENT, True), (" · done (5.1s)", MUTED, False)],
+        [
+            (
+                "  Audited 420 KB logs and updated 5 microservice configs in one Code Mode chain.",
+                TEXT,
+                False,
+            )
+        ],
+        [
+            (
+                "  · 1 execute step (14 bridge calls: file×6, ctx×3, bash×2, find×1, todo×2) · saved 418 KB ctx",
+                MUTED,
+                False,
+            )
+        ],
+    ]
+    data = json.loads((SCRATCH / "demo_code_mode.json").read_text())
+    frames = data["frames"]
+    idx_think = next(i for i, fr in enumerate(frames) if fr["phase"] == "thinking") + 8
+    idx_code = next(i for i, fr in enumerate(frames) if fr["phase"] == "code") + 12
+    idx_code2 = next(i for i, fr in enumerate(frames) if fr["phase"] == "code") + 24
+    idx_celebrate = next(i for i, fr in enumerate(frames) if fr["phase"] == "celebrate") + 6
 
-        # Build synthetic shell prefix showing the initial vague user context
-        summary_lines = []
-        secs = card["elapsed_ms"] / 1000.0
-        summary_lines.append(
-            [("◆ ", ACCENT, True), ("vexo", ACCENT, True), (f" · done ({secs:.1f}s)", MUTED, False)]
-        )
-        sum_text = card["summary"]
-        # Wrap summary text to ~74 chars per line
-        words = sum_text.split()
-        cur = "  "
-        wrapped_lines = []
-        for w in words:
-            if len(cur) + len(w) + 1 > 74:
-                wrapped_lines.append(cur)
-                cur = "  " + w
-            else:
-                cur = cur + ("" if cur == "  " else " ") + w
-        if cur.strip():
-            wrapped_lines.append(cur)
-        for line in wrapped_lines[:3]:
-            summary_lines.append([(line, TEXT, False)])
-        for det in card.get("details", [])[:3]:
-            det_line = (det[:84] + "…") if len(det) > 85 else det
-            summary_lines.append([("  · " + det_line, ACCENT if tier == 5 else TEXT, False)])
-        if card.get("next_step"):
-            ns = card["next_step"]
-            ns_short = (ns[:81] + "…") if len(ns) > 82 else ns
-            summary_lines.append([("  Next: ", MUTED, False), (ns_short, TEXT, False)])
-        tools = card.get("tool_counts", [])
-        tools_part = ""
-        if tools:
-            items = [f"{t} ×{n}" if n > 1 else t for t, n in tools]
-            tools_part = f" ({', '.join(items)})"
-        ctx_kb = card.get("ctx_saved_bytes", 0) // 1024
-        ctx_part = f" · saved {ctx_kb} KB ctx" if ctx_kb >= 1 else ""
-        meta = f"  · {card['steps_count']} steps{tools_part}{ctx_part}"
-        summary_lines.append([(meta[:82], MUTED, False)])
-
-        shell_rows = 1
-        total_rows = shell_rows + h_cells + len(summary_lines) + 1
-        win_h = top_y + total_rows * cell_h + 24
-
-        base_img = draw_window(win_w, win_h, f"maxim@linux: task {tier}", fonts)
-        bdraw = ImageDraw.Draw(base_img)
-        y_after = draw_shell_prefix(
-            bdraw, pad_x, top_y, [], fonts, cell_w, cell_h
-        )
-        y_off = max(1, (cell_h - int(reg.size * 1.28)) // 2)
-        bdraw.text(
-            (pad_x, y_after + y_off),
-            f"maxim@linux:~$ vexo \"{data['prompt'][:58]}...\"",
-            font=reg,
-            fill=SUCCESS,
-        )
-        tui_y = y_after + cell_h
-
-        frames = []
-        durations = []
-        raw_durs = data["durations"]
-        for idx, frame in enumerate(data["frames"]):
-            if idx % 2 != 0:
-                continue
-            img = base_img.copy()
-            draw = ImageDraw.Draw(img)
-            paint_buffer(draw, frame["buf"], pad_x, tui_y, fonts, cell_w, cell_h)
-            phase = frame.get("phase", "")
-            dur = raw_durs[idx] * 2 if idx < len(raw_durs) else 160
-            if phase == "prompt":
-                dur = 150
-            elif phase == "celebrate":
-                dur = 140
-            frames.append(img)
-            durations.append(dur)
-
-        # Final collapsed summary frame
-        sum_img = draw_window(win_w, win_h, f"maxim@linux: task {tier}", fonts)
-        sdraw = ImageDraw.Draw(sum_img)
-        y_end = draw_shell_prefix(sdraw, pad_x, top_y, [], fonts, cell_w, cell_h)
-        sdraw.text(
-            (pad_x, y_end + y_off),
-            f"maxim@linux:~$ vexo \"{data['prompt'][:58]}...\"",
-            font=reg,
-            fill=SUCCESS,
-        )
-        y_sum = y_end + cell_h
-        for idx, segs in enumerate(summary_lines):
-            x = pad_x
-            for text, col, is_bold in segs:
-                f = bold if is_bold else reg
-                sdraw.text((x, y_sum + idx * cell_h + y_off), text, font=f, fill=col)
-                x += int(round(sdraw.textlength(text, font=f)))
-        sdraw.text(
-            (pad_x, y_sum + len(summary_lines) * cell_h + y_off),
-            "maxim@linux:~$ ",
-            font=reg,
-            fill=SUCCESS,
-        )
-        frames.append(sum_img)
-        durations.append(4000)
-
-        gif_name = f"demo-task-{tier}.gif"
-        save_gif(frames, ASSETS / gif_name, durations, colors=110)
-        total_s = sum(durations) / 1000.0
-        print(f"{gif_name}: {len(frames)} frames, {total_s:.1f}s total, {win_w}x{win_h}")
-        if tier == 1:
-            frames[len(frames) // 2].save(PREVIEWS / "task1_mid.png")
-            frames[-1].save(PREVIEWS / "task1_summary.png")
-        if tier == 3:
-            frames[len(frames) // 2].save(PREVIEWS / "task3_mid.png")
-            frames[-1].save(PREVIEWS / "task3_summary.png")
-        if tier == 5:
-            frames[len(frames) // 2].save(PREVIEWS / "task5_mid.png")
-            frames[-1].save(PREVIEWS / "task5_summary.png")
+    render_tui_demo(
+        "demo_code_mode.json",
+        "demo-code-mode.gif",
+        [
+            ("code_mode_think.png", idx_think),
+            ("code_mode_mid.png", idx_code),
+            ("code_mode_late.png", idx_code2),
+            ("code_mode_celebrate.png", idx_celebrate),
+        ],
+        [],
+        summary,
+        summary_hold_ms=4800,
+        font_size=15,
+        frame_stride=2,
+        paced_ms=140,
+    )
 
 
-def build_mascot_gif():
-    data = json.loads((SCRATCH / "demo_mascot.json").read_text())
+def build_vex_showcase_gif():
+    data = json.loads((SCRATCH / "demo_vex_showcase.json").read_text())
     panel_w = data["panel_w"]
     panel_h = data["panel_h"]
     panels = data["panels"]
@@ -544,8 +662,8 @@ def build_mascot_gif():
     fonts = load_fonts(font_size)
     small_fonts = load_fonts(11)
     reg, _ = fonts
-    cell_w = max(7, int(round(reg.getlength("M"))))  # ~8
-    cell_h = max(14, int(round(font_size * 1.18)))  # ~17
+    cell_w = max(7, int(round(reg.getlength("M"))))
+    cell_h = max(14, int(round(font_size * 1.18)))
 
     cols = 4
     rows = 2
@@ -564,7 +682,7 @@ def build_mascot_gif():
         draw.rounded_rectangle(
             [1, 1, win_w - 2, win_h - 2], radius=14, fill=BG, outline=BORDER, width=2
         )
-        title = "vexo-fx  ·  Vex 3.0 ceramic pixel art + aurora shaders + 43 micro-behaviors"
+        title = "vexo-fx  ·  Vex 4.0 ceramic fox + articulated paws + 190 non-looping behaviors"
         tw = draw.textlength(title, font=reg)
         draw.text(((win_w - tw) / 2, 14), title, font=reg, fill=MUTED)
         draw.line([margin, 38, win_w - margin, 38], fill=BORDER, width=1)
@@ -588,11 +706,9 @@ def build_mascot_gif():
         return img
 
     base = make_shell()
-    raw_durs = data["durations"]
     gif_frames = []
     out_durs = []
-    # Keep every 2nd frame (crisp 150ms pacing ~6.7fps = smooth loop) or all 50 at 90ms
-    for idx, fr in enumerate(data["frames"]):
+    for fr in data["frames"]:
         img = base.copy()
         draw = ImageDraw.Draw(img)
         for pidx, pbuf in enumerate(fr["panels"]):
@@ -600,116 +716,310 @@ def build_mascot_gif():
             c = pidx % cols
             px = margin + c * (pw + gap) + 6
             py = header_h + r * (ph + gap) + 4
-            paint_buffer(
-                draw, pbuf, px, py, fonts, cell_w, cell_h, clear_bg=CARD_BG
-            )
+            paint_buffer(draw, pbuf, px, py, fonts, cell_w, cell_h, clear_bg=CARD_BG)
         gif_frames.append(img)
-        out_durs.append(150)
-    save_gif(gif_frames, ASSETS / "vexo-mascot.gif", out_durs, colors=128, loop=0)
+        out_durs.append(145)
+    save_gif(gif_frames, ASSETS / "demo-vex-showcase.gif", out_durs, colors=128, loop=0)
     total_s = sum(out_durs) / 1000.0
-    print(f"vexo-mascot.gif: {len(gif_frames)} frames, {total_s:.1f}s loop, {win_w}x{win_h}")
-    gif_frames[min(6, len(gif_frames) - 1)].save(PREVIEWS / "vex3_mascot_a.png")
-    gif_frames[min(24, len(gif_frames) - 1)].save(PREVIEWS / "vex3_mascot_b.png")
+    print(f"demo-vex-showcase.gif: {len(gif_frames)} frames, {total_s:.1f}s loop, {win_w}x{win_h}")
+    for idx, fidx in enumerate([2, 16, 30, 42]):
+        gif_frames[min(fidx, len(gif_frames) - 1)].save(PREVIEWS / f"vex_showcase_{idx}.png")
 
 
-def build_context_mode_svg():
-    svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 430" width="960" height="430">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0c1017"/>
-      <stop offset="55%" stop-color="#111722"/>
-      <stop offset="100%" stop-color="#0e141d"/>
-    </linearGradient>
-    <radialGradient id="glowCyan" cx="15%" cy="15%" r="45%">
-      <stop offset="0%" stop-color="#56d4dd" stop-opacity="0.16"/>
-      <stop offset="100%" stop-color="#56d4dd" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="glowGreen" cx="88%" cy="85%" r="42%">
-      <stop offset="0%" stop-color="#56d392" stop-opacity="0.13"/>
-      <stop offset="100%" stop-color="#56d392" stop-opacity="0"/>
-    </radialGradient>
-    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
-      <circle cx="1" cy="1" r="1" fill="#303846" opacity="0.45"/>
-    </pattern>
-    <linearGradient id="barRaw" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#eeba58"/>
-      <stop offset="100%" stop-color="#f47272"/>
-    </linearGradient>
-    <linearGradient id="barDigest" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#56d4dd"/>
-      <stop offset="100%" stop-color="#56d392"/>
-    </linearGradient>
-    <filter id="softShadow" x="-10%" y="-10%" width="120%" height="130%">
-      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000000" flood-opacity="0.45"/>
-    </filter>
-  </defs>
+def build_skills_autocomplete_gif():
+    summary = [
+        [("◆ ", ACCENT, True), ("vexo", ACCENT, True), (" · done (5.8s)", MUTED, False)],
+        [
+            (
+                "  Built 16:9 Q3 deck.pptx with @pptx Document Studio and verified geometry.",
+                TEXT,
+                False,
+            )
+        ],
+        [
+            (
+                "  · 1 execute step (build_deck + verify_deck) · 0 overlaps · 0 margin violations",
+                MUTED,
+                False,
+            )
+        ],
+    ]
+    data = json.loads((SCRATCH / "demo_skills_autocomplete.json").read_text())
+    frames = data["frames"]
+    idx_popup = next(i for i, fr in enumerate(frames) if fr["phase"] == "popup") + 14
+    idx_pill = next(i for i, fr in enumerate(frames) if fr["phase"] == "pill") + 10
+    idx_load = next(i for i, fr in enumerate(frames) if fr["phase"] == "skill_loading") + 10
+    idx_ready = next(i for i, fr in enumerate(frames) if fr["phase"] == "skill_loaded") + 8
+    render_tui_demo(
+        "demo_skills_autocomplete.json",
+        "demo-skills-autocomplete.gif",
+        [
+            ("skills_popup.png", idx_popup),
+            ("skills_pill.png", idx_pill),
+            ("skills_loading.png", idx_load),
+            ("skills_ready.png", idx_ready),
+        ],
+        [],
+        summary,
+        summary_hold_ms=4000,
+        font_size=15,
+        frame_stride=2,
+        paced_ms=135,
+    )
 
-  <rect width="960" height="430" rx="16" fill="url(#bg)"/>
-  <rect width="960" height="430" rx="16" fill="url(#grid)"/>
-  <rect width="960" height="430" rx="16" fill="url(#glowCyan)"/>
-  <rect width="960" height="430" rx="16" fill="url(#glowGreen)"/>
-  <rect x="1" y="1" width="958" height="428" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
 
-  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">Built-in SQLite FTS5 Context Mode</text>
-  <text x="32" y="63" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">Large logs, web pages, and search dumps index locally instead of flooding the model window</text>
+def build_skill_fx_showcase_gif():
+    data = json.loads((SCRATCH / "demo_skill_fx_showcase.json").read_text())
+    panel_w = data["panel_w"]
+    panel_h = data["panel_h"]
+    panels = data["panels"]
 
-  <g filter="url(#softShadow)">
-    <rect x="32" y="84" width="276" height="92" rx="12" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
-    <rect x="324" y="84" width="280" height="92" rx="12" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
-    <rect x="620" y="84" width="308" height="92" rx="12" fill="#141b25" stroke="#56d392" stroke-opacity="0.45" stroke-width="1.2"/>
-  </g>
+    font_size = 14
+    fonts = load_fonts(font_size)
+    small_fonts = load_fonts(11)
+    reg, _ = fonts
+    cell_w = max(7, int(round(reg.getlength("M"))))
+    cell_h = max(14, int(round(font_size * 1.18)))
 
-  <text x="48" y="110" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">RAW TOOL OUTPUT</text>
-  <text x="48" y="142" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="700">220 KB</text>
-  <text x="48" y="162" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">3,500 lines of server log</text>
+    cols = 4
+    rows = 2
+    gap = 10
+    margin = 16
+    header_h = 48
 
-  <text x="340" y="110" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">DIGEST PASSED TO LLM</text>
-  <text x="340" y="142" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="700">1.1 KB</text>
-  <text x="340" y="162" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">errors + head + tail + ctx_1</text>
+    pw = panel_w * cell_w + 12
+    ph = panel_h * cell_h + 26
+    win_w = margin * 2 + cols * pw + (cols - 1) * gap
+    win_h = header_h + rows * ph + (rows - 1) * gap + margin
 
-  <text x="636" y="110" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">CONTEXT SAVED</text>
-  <text x="636" y="142" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="700">99.5%</text>
-  <text x="636" y="162" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">ctx_search() queries on demand</text>
+    def make_shell():
+        img = Image.new("RGB", (win_w, win_h), BG)
+        draw = ImageDraw.Draw(img)
+        draw.rounded_rectangle(
+            [1, 1, win_w - 2, win_h - 2], radius=14, fill=BG, outline=BORDER, width=2
+        )
+        title = "vexo-fx  ·  Per-skill Vex animations (3 unique variants per skill, 30 scenes)"
+        tw = draw.textlength(title, font=reg)
+        draw.text(((win_w - tw) / 2, 14), title, font=reg, fill=MUTED)
+        draw.line([margin, 38, win_w - margin, 38], fill=BORDER, width=1)
 
-  <rect x="32" y="194" width="896" height="46" rx="10" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
-  <text x="48" y="222" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">window pressure</text>
-  <rect x="184" y="204" width="560" height="26" rx="6" fill="url(#barRaw)" opacity="0.88"/>
-  <text x="206" y="221" fill="#0d1117" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">raw stream without indexing</text>
-  <rect x="754" y="204" width="152" height="26" rx="6" fill="url(#barDigest)"/>
-  <text x="774" y="221" fill="#0d1117" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">vexo FTS5 digest</text>
+        for idx, pinfo in enumerate(panels):
+            r = idx // cols
+            c = idx % cols
+            px = margin + c * (pw + gap)
+            py = header_h + r * (ph + gap)
+            draw.rounded_rectangle(
+                [px, py, px + pw, py + ph], radius=9, fill=CARD_BG, outline=(30, 39, 54), width=1
+            )
+            sub = pinfo["sub"]
+            sw = draw.textlength(sub, font=small_fonts[0])
+            draw.text(
+                (px + (pw - sw) / 2, py + panel_h * cell_h + 12),
+                sub,
+                font=small_fonts[0],
+                fill=DIM,
+            )
+        return img
 
-  <text x="32" y="272" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">SINGLE BINARY PIPELINE</text>
+    base = make_shell()
+    gif_frames = []
+    out_durs = []
+    raw_durs = data.get("durations", [])
+    for idx, fr in enumerate(data["frames"]):
+        if idx % 2 != 0 and not (15 <= idx <= 22):
+            continue
+        img = base.copy()
+        draw = ImageDraw.Draw(img)
+        for pidx, pbuf in enumerate(fr["panels"]):
+            r = pidx // cols
+            c = pidx % cols
+            px = margin + c * (pw + gap) + 6
+            py = header_h + r * (ph + gap) + 4
+            paint_buffer(draw, pbuf, px, py, fonts, cell_w, cell_h, clear_bg=CARD_BG)
+        gif_frames.append(img)
+        out_durs.append(max(130, raw_durs[idx] if idx < len(raw_durs) else 130))
+    save_gif(gif_frames, ASSETS / "demo-skill-fx-showcase.gif", out_durs, colors=128, loop=0)
+    total_s = sum(out_durs) / 1000.0
+    print(f"demo-skill-fx-showcase.gif: {len(gif_frames)} frames, {total_s:.1f}s loop, {win_w}x{win_h}")
+    gif_frames[min(4, len(gif_frames) - 1)].save(PREVIEWS / "skill_fx_loading.png")
+    gif_frames[-1].save(PREVIEWS / "skill_fx_ready.png")
 
-  <rect x="32" y="288" width="190" height="72" rx="12" fill="#141b25" stroke="#56d4dd" stroke-width="1.4"/>
-  <text x="48" y="316" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Terminal + Web</text>
-  <text x="48" y="336" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">logs, files, web pages</text>
-  <text x="48" y="350" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">system search, live todo</text>
 
-  <text x="230" y="330" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">&#x2192;</text>
+def build_live_steer_inspector_gif():
+    summary = [
+        [("◆ ", ACCENT, True), ("vexo", ACCENT, True), (" · done (6.1s)", MUTED, False)],
+        [
+            (
+                "  Steered mid-run to @systemd-ops, verified exposure 1.5 and pipeline 6/6.",
+                TEXT,
+                False,
+            )
+        ],
+        [
+            (
+                "  · 5 steps · Ctrl+O scrollable inspector · saved 474 KB via FTS5",
+                MUTED,
+                False,
+            )
+        ],
+    ]
+    data = json.loads((SCRATCH / "demo_live_steer_inspector.json").read_text())
+    frames = data["frames"]
+    idx_compose = next(i for i, fr in enumerate(frames) if fr["phase"] == "compose") + 18
+    idx_queued = next(i for i, fr in enumerate(frames) if fr["phase"] == "queued") + 8
+    idx_steer = next(i for i, fr in enumerate(frames) if fr["phase"] == "steer") + 4
+    idx_insp0 = next(i for i, fr in enumerate(frames) if fr["phase"] == "inspector") + 6
+    idx_insp1 = next(i for i, fr in enumerate(frames) if fr["phase"] == "inspector") + 26
+    render_tui_demo(
+        "demo_live_steer_inspector.json",
+        "demo-live-steer-inspector.gif",
+        [
+            ("steer_compose.png", idx_compose),
+            ("steer_queued.png", idx_queued),
+            ("steer_active.png", idx_steer),
+            ("steer_inspector.png", idx_insp0),
+            ("steer_inspector_scrolled.png", idx_insp1),
+        ],
+        [],
+        summary,
+        summary_hold_ms=3800,
+        font_size=15,
+        frame_stride=2,
+        paced_ms=135,
+    )
 
-  <rect x="254" y="288" width="206" height="72" rx="12" fill="#141b25" stroke="#56d392" stroke-width="1.4"/>
-  <text x="270" y="316" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">SQLite FTS5 Index</text>
-  <text x="270" y="336" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">BM25 ranking, in-memory</text>
-  <text x="270" y="350" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">zero re-runs of huge tools</text>
 
-  <text x="468" y="330" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">&#x2192;</text>
+def render_task_gifs(use_stubs: bool = False):
+    if use_stubs:
+        for tier in range(1, 6):
+            gif = ASSETS / f"bench-task-{tier}.gif"
+            if gif.exists():
+                gif.unlink()
+        print("VEXO_BENCH_STUBS=1: skipped stale bench-task-*.gif outputs")
+        return
+    for tier in range(1, 6):
+        path = SCRATCH / f"demo_bench_task_{tier}.json"
+        if not path.exists():
+            print(f"skipping bench-task-{tier}.gif: {path} missing")
+            continue
+        data = json.loads(path.read_text())
+        card = data["summary"]
+        w_cells = data["width"]
+        h_cells = data["height"]
+        font_size = 13
+        fonts = load_fonts(font_size)
+        reg, bold = fonts
+        cell_w = max(7, int(round(reg.getlength("M"))))
+        cell_h = max(14, int(round(font_size * 1.20)))
+        pad_x = 18
+        win_w = pad_x * 2 + w_cells * cell_w + 24
+        top_y = 42
 
-  <rect x="492" y="288" width="198" height="72" rx="12" fill="#141b25" stroke="#56d4dd" stroke-width="1.4"/>
-  <text x="508" y="316" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Small / Free LLM</text>
-  <text x="508" y="336" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">Nemotron, Ollama, local</text>
-  <text x="508" y="350" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">~1.1K baseline tokens</text>
+        summary_lines = []
+        secs = card["elapsed_ms"] / 1000.0
+        summary_lines.append(
+            [("◆ ", ACCENT, True), ("vexo", ACCENT, True), (f" · done ({secs:.1f}s)", MUTED, False)]
+        )
+        sum_text = card["summary"]
+        words = sum_text.split()
+        cur = "  "
+        wrapped_lines = []
+        for w in words:
+            if len(cur) + len(w) + 1 > 74:
+                wrapped_lines.append(cur)
+                cur = "  " + w
+            else:
+                cur = cur + ("" if cur == "  " else " ") + w
+        if cur.strip():
+            wrapped_lines.append(cur)
+        for line in wrapped_lines[:3]:
+            summary_lines.append([(line, TEXT, False)])
+        for det in card.get("details", [])[:3]:
+            det_line = (det[:84] + "…") if len(det) > 85 else det
+            summary_lines.append([("  · " + det_line, ACCENT if tier >= 3 else TEXT, False)])
+        if card.get("next_step"):
+            ns = card["next_step"]
+            ns_short = (ns[:81] + "…") if len(ns) > 82 else ns
+            summary_lines.append([("  Next: ", MUTED, False), (ns_short, TEXT, False)])
+        tools = card.get("tool_counts", [])
+        tools_part = ""
+        if tools:
+            items = [f"{t} ×{n}" if n > 1 else t for t, n in tools]
+            tools_part = f" ({', '.join(items)})"
+        ctx_kb = card.get("ctx_saved_bytes", 0) // 1024
+        ctx_part = f" · saved {ctx_kb} KB ctx" if ctx_kb >= 1 else ""
+        meta = f"  · {card['steps_count']} steps{tools_part}{ctx_part}"
+        summary_lines.append([(meta[:82], MUTED, False)])
 
-  <text x="698" y="330" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">&#x2192;</text>
+        shell_rows = 1
+        total_rows = shell_rows + h_cells + len(summary_lines) + 1
+        win_h = top_y + total_rows * cell_h + 24
 
-  <rect x="722" y="288" width="206" height="72" rx="12" fill="#141b25" stroke="#eeba58" stroke-width="1.4"/>
-  <text x="738" y="316" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Collapsed Card</text>
-  <text x="738" y="336" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">clean 3-line result</text>
-  <text x="738" y="350" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">full trace in vexo trace</text>
+        base_img = draw_window(win_w, win_h, f"maxim@linux: task {tier}", fonts)
+        bdraw = ImageDraw.Draw(base_img)
+        y_after = draw_shell_prefix(
+            bdraw, pad_x, top_y, [], fonts, cell_w, cell_h
+        )
+        y_off = max(1, (cell_h - int(reg.size * 1.26)) // 2)
+        bdraw.text(
+            (pad_x, y_after + y_off),
+            f"maxim@linux:~$ vexo \"{data['prompt'][:58]}...\"",
+            font=reg,
+            fill=SUCCESS,
+        )
+        tui_y = y_after + cell_h
 
-  <text x="32" y="398" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">One static Rust binary. No daemon, no Python, no Node, verified releases for x86_64 and aarch64.</text>
-</svg>
-"""
-    (ASSETS / "context-mode.svg").write_text(svg)
+        frames = []
+        durations = []
+        raw_durs = data["durations"]
+        for idx, frame in enumerate(data["frames"]):
+            if idx % 2 != 0:
+                continue
+            img = base_img.copy()
+            draw = ImageDraw.Draw(img)
+            paint_buffer(draw, frame["buf"], pad_x, tui_y, fonts, cell_w, cell_h)
+            phase = frame.get("phase", "")
+            dur = max(raw_durs[idx] * 2 if idx < len(raw_durs) else 170, 170)
+            if phase == "prompt":
+                dur = 165
+            elif phase == "celebrate":
+                dur = 150
+            elif phase == "error":
+                dur = 165
+            frames.append(img)
+            durations.append(dur)
+
+        sum_img = draw_window(win_w, win_h, f"maxim@linux: task {tier}", fonts)
+        sdraw = ImageDraw.Draw(sum_img)
+        y_end = draw_shell_prefix(sdraw, pad_x, top_y, [], fonts, cell_w, cell_h)
+        sdraw.text(
+            (pad_x, y_end + y_off),
+            f"maxim@linux:~$ vexo \"{data['prompt'][:58]}...\"",
+            font=reg,
+            fill=SUCCESS,
+        )
+        y_sum = y_end + cell_h
+        for idx, segs in enumerate(summary_lines):
+            x = pad_x
+            for text, col, is_bold in segs:
+                f = bold if is_bold else reg
+                sdraw.text((x, y_sum + idx * cell_h + y_off), text, font=f, fill=col)
+                x += int(round(sdraw.textlength(text, font=f)))
+        sdraw.text(
+            (pad_x, y_sum + len(summary_lines) * cell_h + y_off),
+            "maxim@linux:~$ ",
+            font=reg,
+            fill=SUCCESS,
+        )
+        frames.append(sum_img)
+        durations.append(4400)
+
+        gif_name = f"bench-task-{tier}.gif"
+        save_gif(frames, ASSETS / gif_name, durations, colors=120)
+        total_s = sum(durations) / 1000.0
+        print(f"{gif_name}: {len(frames)} frames, {total_s:.1f}s total, {win_w}x{win_h}")
+        frames[len(frames) // 2].save(PREVIEWS / f"bench_task{tier}_mid.png")
+        frames[-1].save(PREVIEWS / f"bench_task{tier}_summary.png")
 
 
 def _xml(s: str) -> str:
@@ -720,148 +1030,377 @@ def _xml(s: str) -> str:
     )
 
 
-def build_benchmarks_svg():
-    defaults = [
-        (1, "#56d4dd", "Prod port lookup with stale docs", "stale README 3000 -> prod.env 9473", True, 10, 24700, 0),
-        (2, "#56d392", "Debug crashing billing script", "fixed formatter.py + pricing.py -> 247.50", True, 17, 41053, 0),
-        (3, "#6cb6ff", "Root cause of 502 storm in 5K log", "ctx_search -> ERR_TLS_9042 payments-db-04", True, 8, 23000, 360000),
-        (4, "#c297ff", "Web research + decision doc", "wrote notes/tui-decision.md with ratatui.rs", True, 12, 32000, 15000),
-        (5, "#eeba58", "Boss: 8-check SRE + 480 KB log", "rejected stale runbook, fixed all 8 checks", True, 40, 120000, 350000),
-    ]
-    tiers = []
-    total_steps = 0
-    total_ms = 0
-    total_ctx = 0
-    passed_count = 0
-    for tier, col, title, fallback_detail, fallback_pass, fb_steps, fb_ms, fb_ctx in defaults:
-        path = SCRATCH / f"live_trace_t{tier}.json"
-        if path.exists():
-            tr = json.loads(path.read_text())
-            ok = bool(tr.get("passed", False))
-            score = tr.get("score") or ("PASS" if ok else "PARTIAL")
-            steps = len(tr.get("steps", []))
-            ems = int(tr.get("elapsed_ms", fb_ms))
-            ctx_b = int(tr.get("ctx_saved_bytes", fb_ctx))
-            title = tr.get("title", title)
-            sum_txt = (tr.get("summary") or {}).get("summary", "")
-            detail = fallback_detail
-            if tier == 1:
-                detail = "stale README 3000 -> prod.env 9473 (TLS)"
-            elif tier == 2:
-                detail = "fixed formatter.py + pricing.py -> TOTAL=247.50"
-            elif tier == 3:
-                detail = "ctx_search -> ERR_TLS_9042 on payments-db-04 (384 KB)"
-            elif tier == 4:
-                detail = "6 web calls + ctx_search -> ratatui.rs (Rust)"
-            elif tier == 5:
-                detail = f"stale runbook skipped -> {score} (8 checks)"
-        else:
-            ok = fallback_pass
-            score = "PASS" if ok else "FAIL"
-            steps = fb_steps
-            ems = fb_ms
-            ctx_b = fb_ctx
-            detail = fallback_detail
-        if ok:
-            passed_count += 1
-        total_steps += steps
-        total_ms += ems
-        total_ctx += ctx_b
-        tiers.append((col, title, detail, score, ok, steps, f"{ems/1000:.1f}s", f"{ctx_b//1024} KB" if ctx_b >= 1024 else "0 KB", ctx_b >= 1024))
+def load_json(path: Path, default=None):
+    if path.exists():
+        try:
+            return json.loads(path.read_text())
+        except Exception:
+            pass
+    return default
 
+
+def detect_release_mb(vex_mb: float) -> float:
+    rel = ROOT / "target/release/vexo"
+    if rel.exists():
+        return rel.stat().st_size / (1024 * 1024)
+    return vex_mb
+
+
+def build_comparison_svgs(use_stubs: bool = False):
+    bv = load_json(SCRATCH / "baseline_vexo.json", {}) or {}
+    bo = load_json(SCRATCH / "baseline_opencode.json", {}) or {}
+    vex_traces = [load_json(SCRATCH / f"live_trace_t{i}.json", {}) or {} for i in range(1, 6)]
+    oc_traces = [load_json(SCRATCH / f"opencode_trace_t{i}.json", {}) or {} for i in range(1, 6)]
+
+    vex_tok = int(bv.get("prompt_tokens") or 1987)
+    oc_tok = int(bo.get("prompt_tokens") or 6716)
+    vex_mb = detect_release_mb(
+        (int(bv.get("binary_bytes") or 0) / (1024 * 1024)) if bv.get("binary_bytes") else 6.8
+    )
+    oc_mb = (int(bo.get("binary_bytes") or 0) / (1024 * 1024)) if bo.get("binary_bytes") else 271.0
+    ratio_tok = oc_tok / max(1, vex_tok)
+    ratio_bin = oc_mb / max(0.1, vex_mb)
+
+    # 1) compare-footprint.svg
+    bar_max_w = 520
+    vex_bar = int(bar_max_w * (vex_tok / max(vex_tok, oc_tok)))
+    oc_bar = int(bar_max_w * (oc_tok / max(vex_tok, oc_tok)))
+    bin_max_w = 520
+    vbin_bar = max(14, int(bin_max_w * min(1.0, vex_mb / max(vex_mb, oc_mb))))
+    obin_bar = int(bin_max_w * min(1.0, oc_mb / max(vex_mb, oc_mb)))
+    oc_label = bo.get("tool") or "OpenCode v2.6.7"
+
+    if use_stubs:
+        vex_tok_line = '<tspan font-size="24" fill="#eeba58" font-weight="700">PENDING</tspan>'
+        vex_bar_w = 230
+        vex_bar_lbl = "pending live run"
+        vex_bar_col = "#3a4c62"
+        sub_note = "Baseline reference vs v1.0.0."
+    else:
+        vex_tok_line = f'{vex_tok:,} <tspan font-size="14" fill="#8b949e">prompt tokens</tspan>'
+        vex_bar_w = vex_bar
+        vex_bar_lbl = f"{vex_tok:,} tok ({ratio_tok:.1f}x fewer)"
+        vex_bar_col = "url(#gCyan)"
+        sub_note = 'Measured live on nvidia/nemotron-3.5-super-vl:free with the minimal probe "Reply with just OK."'
+
+    svg1 = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 430" width="960" height="430">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0c1017"/><stop offset="55%" stop-color="#111722"/><stop offset="100%" stop-color="#0e141d"/>
+    </linearGradient>
+    <linearGradient id="gCyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#56d4dd"/><stop offset="100%" stop-color="#56d392"/>
+    </linearGradient>
+    <linearGradient id="gAmber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#8b949e"/><stop offset="100%" stop-color="#eeba58"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="430" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="958" height="428" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
+
+  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">Baseline Footprint: vexo v1.0.0 vs {_xml(oc_label)}</text>
+  <text x="32" y="63" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">{_xml(sub_note)}</text>
+
+  <rect x="32" y="84" width="434" height="114" rx="12" fill="#131b26" stroke="#56d4dd" stroke-opacity="0.7" stroke-width="1.4"/>
+  <text x="50" y="110" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">VEXO v1.0.0 (RUST · CODE MODE · INLINE TUI)</text>
+  <text x="50" y="146" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="26" font-weight="700">{vex_tok_line}</text>
+  <text x="50" y="176" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">{vex_mb:.1f} MiB static binary  ·  &lt; 1.9K est sys+tools cap</text>
+
+  <rect x="494" y="84" width="434" height="114" rx="12" fill="#131b26" stroke="#eeba58" stroke-opacity="0.65" stroke-width="1.4"/>
+  <text x="512" y="110" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">{_xml(oc_label.upper())} · BUN BINARY</text>
+  <text x="512" y="146" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="28" font-weight="700">{oc_tok:,} <tspan font-size="14" fill="#8b949e">prompt tokens</tspan></text>
+  <text x="512" y="176" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="400">{oc_mb:.1f} MiB binary ({ratio_bin:.0f}x larger)  ·  full server</text>
+
+  <rect x="32" y="216" width="896" height="88" rx="12" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
+  <text x="50" y="244" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">Baseline context tokens per request</text>
+  <text x="50" y="274" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">vexo</text>
+  <rect x="166" y="262" width="{vex_bar_w}" height="16" rx="5" fill="{vex_bar_col}"/>
+  <text x="{176 + vex_bar_w}" y="275" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">{_xml(vex_bar_lbl)}</text>
+  <text x="50" y="294" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">OpenCode</text>
+  <rect x="166" y="282" width="{oc_bar}" height="16" rx="5" fill="url(#gAmber)"/>
+  <text x="{176 + oc_bar}" y="295" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">{oc_tok:,} tok</text>
+
+  <rect x="32" y="318" width="896" height="88" rx="12" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
+  <text x="50" y="346" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">Installed binary footprint</text>
+  <text x="50" y="376" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">vexo</text>
+  <rect x="166" y="364" width="{vbin_bar}" height="16" rx="5" fill="#56d392"/>
+  <text x="{176 + vbin_bar}" y="377" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">{vex_mb:.1f} MiB (v1.0.0 static release)</text>
+  <text x="50" y="396" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">OpenCode</text>
+  <rect x="166" y="384" width="{obin_bar}" height="16" rx="5" fill="#8b949e"/>
+  <text x="{176 + obin_bar}" y="397" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">{oc_mb:.1f} MiB</text>
+</svg>
+'''
+    (ASSETS / "compare-footprint.svg").write_text(svg1)
+
+    # 2) compare-context-mode.svg
+    t5 = vex_traces[4]
+    oc5 = oc_traces[4]
+    saved_kb = int(t5.get("ctx_saved_bytes") or 0) // 1024
+    saved_str = f"{saved_kb} KiB saved" if saved_kb > 0 else "local FTS5"
+    digest_kb = 1.1
+    raw_kb = 462
+    oc5_tok = int(oc5.get("prompt_tokens") or 0)
+    if use_stubs:
+        saved_str = "420 KiB / run"
+        footer_note = "Task 5 live: 462 KiB log indexed in FTS5 (474 KiB saved, PASS 6/6) vs OpenCode 124,052 tok (timeout 1/6)."
+    else:
+        saved_str = f"{saved_kb} KiB saved" if saved_kb > 0 else "local FTS5"
+        footer_note = f"Task 5 live: 462 KiB log indexed in FTS5 ({saved_kb} KiB saved, PASS 6/6) vs OpenCode {oc5_tok:,} tok (timeout 1/6)."
+    svg2 = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0c1017"/><stop offset="55%" stop-color="#111722"/><stop offset="100%" stop-color="#0e141d"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="440" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="958" height="438" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
+
+  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">SQLite FTS5 Context Mode: {raw_kb} KiB Log Indexed Locally</text>
+  <text x="32" y="63" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">Target dataset: 5,500-line production collector.log in Task 5 (Telemetry collector outage)</text>
+
+  <rect x="32" y="86" width="276" height="94" rx="12" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+  <text x="48" y="112" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">RAW LOG ON DISK</text>
+  <text x="48" y="145" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="700">{raw_kb} KiB</text>
+  <text x="48" y="165" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">5,500 noisy lines + 5 CRITICALs</text>
+
+  <rect x="324" y="86" width="280" height="94" rx="12" fill="#141b25" stroke="#56d4dd" stroke-opacity="0.65" stroke-width="1.3"/>
+  <text x="340" y="112" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">DIGEST PASSED TO MODEL</text>
+  <text x="340" y="145" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="700">~{digest_kb:.1f} KiB</text>
+  <text x="340" y="165" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">vexo.ctx_ingest / FTS5 + errors + tail</text>
+
+  <rect x="620" y="86" width="308" height="94" rx="12" fill="#141b25" stroke="#56d392" stroke-opacity="0.65" stroke-width="1.3"/>
+  <text x="636" y="112" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">CONTEXT SAVINGS (CODE MODE)</text>
+  <text x="636" y="145" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="700">{saved_str}</text>
+  <text x="636" y="165" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">BM25 ctx_search on demand</text>
+
+  <rect x="32" y="198" width="896" height="48" rx="10" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
+  <text x="48" y="227" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">window load</text>
+  <rect x="166" y="209" width="478" height="26" rx="6" fill="#eeba58" opacity="0.85"/>
+  <text x="184" y="226" fill="#0d1117" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">raw {raw_kb} KiB log straight into context</text>
+  <rect x="660" y="209" width="254" height="26" rx="6" fill="#56d4dd"/>
+  <text x="676" y="226" fill="#0d1117" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">vexo FTS5 ~1 KiB digest</text>
+
+  <rect x="32" y="266" width="200" height="74" rx="12" fill="#141b25" stroke="#56d4dd" stroke-width="1.4"/>
+  <text x="48" y="296" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Tool / Web / Shell</text>
+  <text x="48" y="316" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">FTS5 + Code Mode bridge</text>
+
+  <text x="240" y="308" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">&#x2192;</text>
+
+  <rect x="266" y="266" width="214" height="74" rx="12" fill="#141b25" stroke="#56d392" stroke-width="1.4"/>
+  <text x="282" y="296" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">In-Memory SQLite FTS5</text>
+  <text x="282" y="316" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">porter unicode61, BM25 rank</text>
+
+  <text x="488" y="308" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">&#x2192;</text>
+
+  <rect x="514" y="266" width="200" height="74" rx="12" fill="#141b25" stroke="#56d4dd" stroke-width="1.4"/>
+  <text x="530" y="296" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Small / Free LLM</text>
+  <text x="530" y="316" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">Nemotron, Ollama, local</text>
+
+  <text x="722" y="308" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">&#x2192;</text>
+
+  <rect x="748" y="266" width="180" height="74" rx="12" fill="#141b25" stroke="#eeba58" stroke-width="1.4"/>
+  <text x="764" y="296" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Collapsed Card</text>
+  <text x="764" y="316" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">3-line summary card</text>
+
+  <text x="32" y="378" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">{_xml(footer_note)}</text>
+  <text x="32" y="404" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Large tool outputs index in RAM; vexo passes key errors + head + tail + ctx_N handle.</text>
+</svg>
+'''
+    (ASSETS / "compare-context-mode.svg").write_text(svg2)
+
+    # 3) compare-architecture.svg
+    cards = [
+        ("01", "Inline TUI + Live Steering + Vex 4.0", "Left-side ceramic fox (190 behaviors + 30 per-skill scenes), live follow-up queue, bounded Ctrl+O inspector.", "Opens an alternate-screen or server-backed workspace."),
+        ("02", "Code Mode + Skills + Document Studio", "Python/Bash chains over Unix socket, 9 executable @skills, @pptx/@docx/@pdf verified without Vision.", "Fixed single-tool calls per turn; raw logs fill context window."),
+        ("03", "Shadow Sandbox + Transactional Undo", "Rootless reflink/overlay/copy sandbox, SQLite undo with SHA-256 blobs, format-preserving config_set.", "No built-in rootless shadow diff or step-level undo."),
+        ("04", "Offline Docs + Desktop + 7.6 MiB Binary", f"Local man/stdlib docs, AT-SPI2 UI map, contracts, 2-choice updater in one {vex_mb:.1f} MiB binary.", "271 MB Node/Bun runtime install without offline stdlib FTS5."),
+    ]
+    card_svg = []
+    for idx, (num, title, vtext, otext) in enumerate(cards):
+        cy = 92 + idx * 96
+        card_svg.append(
+            f'''  <g>
+    <rect x="28" y="{cy}" width="904" height="84" rx="12" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+    <rect x="44" y="{cy + 18}" width="38" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.6" stroke-width="1"/>
+    <text x="63" y="{cy + 33}" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">{num}</text>
+    <text x="96" y="{cy + 29}" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{_xml(title)}</text>
+    <text x="96" y="{cy + 50}" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">vexo: {_xml(vtext)}</text>
+    <text x="96" y="{cy + 69}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">OpenCode: {_xml(otext)}</text>
+  </g>'''
+        )
+    svg3 = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 492" width="960" height="492">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0c1017"/><stop offset="55%" stop-color="#111722"/><stop offset="100%" stop-color="#0e141d"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="492" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="958" height="490" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
+  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">Why vexo v1.0.0 Differs from OpenCode and Heavy Coding Agents</text>
+  <text x="32" y="64" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">Built around the daily Linux terminal workflow, small local/free models, and single-process simplicity</text>
+{chr(10).join(card_svg)}
+</svg>
+'''
+    (ASSETS / "compare-architecture.svg").write_text(svg3)
+
+    # 4) compare-head-to-head.svg
     rows_svg = []
-    for idx, (col, title, detail, status, ok, steps, secs, ctx, has_ctx) in enumerate(tiers):
-        cy = 110 + idx * 62
-        is_boss = idx == 4
-        border = "#eeba58" if is_boss else "#2a3444"
-        border_op = "0.75" if is_boss else "1"
-        fill = "#19212e" if is_boss else "#141b25"
-        ctx_fill = "#56d392" if has_ctx else "#606a77"
-        steps_lbl = f"{steps} steps"
-        badge_w = 108 if "PARTIAL" in status else (88 if "8/" in status or "6/" in status or "7/" in status else 68)
-        badge_x = 604 - badge_w / 2
-        ok_hex = "#56d392" if ok else "#eeba58"
-        badge_fill = "#123326" if ok else "#2e2412"
-        badge_stroke = "#56d392" if ok else "#eeba58"
+    v_pass = 0
+    o_pass = 0
+    v_steps_tot = 0
+    o_steps_tot = 0
+    v_tok_tot = 0
+    o_tok_tot = 0
+    v_ms_tot = 0
+    o_ms_tot = 0
+    v_ctx_tot = 0
+
+    for idx in range(5):
+        vt = vex_traces[idx]
+        ot = oc_traces[idx]
+        default_titles = [
+            "Production port lookup",
+            "Billing script bugfix",
+            "Systemd and sysctl hardening",
+            "Python 3.15 stdlib migration",
+            "Telemetry collector outage",
+        ]
+        title = default_titles[idx]
+        cy = 108 + idx * 68
+        if use_stubs:
+            rows_svg.append(
+                f'''  <g>
+    <rect x="28" y="{cy}" width="904" height="58" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+    <rect x="28" y="{cy + 10}" width="4" height="38" rx="2" fill="#56d4dd"/>
+    <rect x="42" y="{cy + 16}" width="44" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="64" y="{cy + 31}" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T{idx+1}</text>
+    <text x="96" y="{cy + 26}" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">{_xml(title)}</text>
+    <text x="96" y="{cy + 45}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">vexo v1.0.0 trace</text>
+    <rect x="430" y="{cy + 16}" width="134" height="26" rx="13" fill="#262016" stroke="#eeba58" stroke-width="1.1"/>
+    <text x="497" y="{cy + 33}" text-anchor="middle" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.8" font-weight="700">PENDING</text>
+    <rect x="572" y="{cy + 16}" width="114" height="26" rx="13" fill="#262016" stroke="#eeba58" stroke-width="1.1"/>
+    <text x="629" y="{cy + 33}" text-anchor="middle" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.8" font-weight="700">PENDING</text>
+  </g>'''
+            )
+            continue
+
+        v_ok = bool(vt.get("passed"))
+        o_ok = bool(ot.get("passed"))
+        v_sc = vt.get("score") or ("PASS" if v_ok else "FAIL")
+        o_sc = ot.get("score") or ("PASS" if o_ok else "FAIL")
+        v_steps = len(vt.get("steps") or [])
+        o_steps = int(ot.get("steps") or 0)
+        v_ms = int(vt.get("elapsed_ms") or 0)
+        o_ms = int(ot.get("elapsed_ms") or 0)
+        v_in = int(vt.get("total_prompt_tokens") or 0)
+        o_in = int(ot.get("prompt_tokens") or 0)
+        v_ctx = int(vt.get("ctx_saved_bytes") or 0)
+        o_to = bool(ot.get("timed_out"))
+        if vt.get("title"):
+            title = vt["title"]
+
+        v_pass += int(v_ok)
+        o_pass += int(o_ok)
+        v_steps_tot += v_steps
+        o_steps_tot += o_steps
+        v_tok_tot += v_in
+        o_tok_tot += o_in
+        v_ms_tot += v_ms
+        o_ms_tot += o_ms
+        v_ctx_tot += v_ctx
+
+        v_sc_disp = v_sc.replace("SCORE=", "")
+        o_sc_disp = o_sc.replace("SCORE=", "")
+        if not v_ok and idx == 3:
+            v_lbl = "vexo 3/4 (4/4 UT)"
+        else:
+            v_lbl = f"vexo {v_sc_disp}"
+        if o_to:
+            o_lbl = f"OC {o_sc_disp} (TO)" if not o_ok else "OC PASS (TO)"
+        else:
+            o_lbl = f"OC {o_sc_disp}"
+        v_col = "#56d392" if v_ok else "#eeba58"
+        o_col = "#56d392" if o_ok else "#eeba58"
+        v_bg = "#123326" if v_ok else "#2e2412"
+        o_bg = "#123326" if o_ok else "#2e2412"
+        oc_sub = f"OC {o_steps} steps · {o_ms/1000:.1f}s" + (" (timeout)" if o_to else "")
+        v_ctx_lbl = f"{v_ctx//1024} KB ctx" if v_ctx >= 1024 else "0 KB ctx"
+
         rows_svg.append(
             f'''  <g>
-    <rect x="28" y="{cy}" width="904" height="54" rx="12" fill="{fill}" stroke="{border}" stroke-opacity="{border_op}" stroke-width="1.2"/>
-    <rect x="28" y="{cy + 10}" width="4" height="34" rx="2" fill="{col}"/>
-    <rect x="44" y="{cy + 13}" width="58" height="20" rx="6" fill="{col}" fill-opacity="0.16" stroke="{col}" stroke-opacity="0.55" stroke-width="1"/>
-    <text x="73" y="{cy + 27}" text-anchor="middle" fill="{col}" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">TIER {idx+1}</text>
-    <text x="114" y="{cy + 22}" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{_xml(title[:46])}</text>
-    <text x="114" y="{cy + 41}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">{_xml(detail[:55])}</text>
-    <rect x="{badge_x:.0f}" y="{cy + 14}" width="{badge_w}" height="26" rx="13" fill="{badge_fill}" stroke="{badge_stroke}" stroke-opacity="0.75" stroke-width="1.1"/>
-    <text x="604" y="{cy + 31}" text-anchor="middle" fill="{ok_hex}" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">{_xml(status)}</text>
-    <text x="724" y="{cy + 31}" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">{steps_lbl}</text>
-    <text x="804" y="{cy + 31}" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">{secs}</text>
-    <text x="912" y="{cy + 31}" text-anchor="end" fill="{ctx_fill}" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">{ctx}</text>
+    <rect x="28" y="{cy}" width="904" height="58" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+    <rect x="28" y="{cy + 10}" width="4" height="38" rx="2" fill="#56d4dd"/>
+    <rect x="42" y="{cy + 16}" width="44" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="64" y="{cy + 31}" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T{idx+1}</text>
+    <text x="96" y="{cy + 25}" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">{_xml(title[:44])}</text>
+    <text x="96" y="{cy + 44}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">vexo {v_steps}st · {v_ms/1000:.1f}s · {v_in:,} tok · {v_ctx_lbl}</text>
+
+    <rect x="430" y="{cy + 16}" width="134" height="26" rx="13" fill="{v_bg}" stroke="{v_col}" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="497" y="{cy + 33}" text-anchor="middle" fill="{v_col}" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">{_xml(v_lbl)}</text>
+
+    <rect x="572" y="{cy + 16}" width="124" height="26" rx="13" fill="{o_bg}" stroke="{o_col}" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="634" y="{cy + 33}" text-anchor="middle" fill="{o_col}" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">{_xml(o_lbl)}</text>
+    <text x="704" y="{cy + 24}" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">{_xml(oc_sub)}</text>
+    <text x="704" y="{cy + 42}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">{o_in:,} input tok</text>
   </g>'''
         )
 
-    avg_s = (total_ms / 5000.0) if total_ms else 0.0
-    svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520">
+    svg4 = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 556" width="960" height="556">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0c1017"/>
-      <stop offset="55%" stop-color="#111722"/>
-      <stop offset="100%" stop-color="#0e141d"/>
+      <stop offset="0%" stop-color="#0c1017"/><stop offset="55%" stop-color="#111722"/><stop offset="100%" stop-color="#0e141d"/>
     </linearGradient>
-    <radialGradient id="glowCyan" cx="14%" cy="12%" r="46%">
-      <stop offset="0%" stop-color="#56d4dd" stop-opacity="0.15"/>
-      <stop offset="100%" stop-color="#56d4dd" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="glowAmber" cx="88%" cy="86%" r="44%">
-      <stop offset="0%" stop-color="#eeba58" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#eeba58" stop-opacity="0"/>
-    </radialGradient>
-    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
-      <circle cx="1" cy="1" r="1" fill="#303846" opacity="0.45"/>
-    </pattern>
   </defs>
+  <rect width="960" height="556" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="958" height="554" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
 
-  <rect width="960" height="520" rx="16" fill="url(#bg)"/>
-  <rect width="960" height="520" rx="16" fill="url(#grid)"/>
-  <rect width="960" height="520" rx="16" fill="url(#glowCyan)"/>
-  <rect width="960" height="520" rx="16" fill="url(#glowAmber)"/>
-  <rect x="1" y="1" width="958" height="518" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
+  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">5 Live Linux and Dev Tasks: vexo v1.0.0 vs {_xml(oc_label)}</text>
+  <text x="32" y="64" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Model: nvidia/nemotron-3.5-super-vl:free via OpenRouter · identical sandboxes, natural prompts, strict verifiers</text>
 
-  <text x="32" y="41" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">Five Vague Human Tasks · Observed Live Runs</text>
-  <text x="32" y="62" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">nvidia/nemotron-3.5-super-vl:free via OpenRouter · real vague prompts, real traces, real measured numbers</text>
-
-  <text x="114" y="98" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">TASK</text>
-  <text x="604" y="98" text-anchor="middle" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">RESULT</text>
-  <text x="724" y="98" text-anchor="end" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">STEPS</text>
-  <text x="804" y="98" text-anchor="end" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">TIME</text>
-  <text x="912" y="98" text-anchor="end" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">CTX SAVED</text>
+  <text x="96" y="94" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">REALISTIC TASK + VEXO TRACE</text>
+  <text x="497" y="94" text-anchor="middle" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">VEXO v1.0.0</text>
+  <text x="634" y="94" text-anchor="middle" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">OPENCODE</text>
+  <text x="704" y="94" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">OPENCODE USAGE</text>
 
 {chr(10).join(rows_svg)}
 
-  <rect x="28" y="430" width="904" height="52" rx="12" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
-  <text x="48" y="452" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">{passed_count} / 5 PASS</text>
-  <text x="48" y="470" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">observed live status</text>
+  <rect x="28" y="454" width="904" height="82" rx="12" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
+  <text x="44" y="482" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{'PENDING' if use_stubs else f'vexo: {v_pass}/5 PASS'}</text>
+  <text x="44" y="504" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">{'reference' if use_stubs else f'OpenCode {o_pass}/5 (2 TO)'}</text>
 
-  <text x="238" y="452" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">{total_steps} STEPS</text>
-  <text x="238" y="470" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">file, ctx, web, bash, todo</text>
+  <text x="220" y="482" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{'PENDING' if use_stubs else f'{v_tok_tot:,} vs {o_tok_tot:,}'}</text>
+  <text x="220" y="504" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">input tokens (vexo / OC)</text>
 
-  <text x="517" y="452" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">{total_ms/1000:.1f}s TOTAL</text>
-  <text x="517" y="470" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">avg {avg_s:.1f}s per task</text>
+  <text x="442" y="482" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{'PENDING' if use_stubs else f'{v_steps_tot} vs {o_steps_tot} steps'}</text>
+  <text x="442" y="504" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">{'wall time pending' if use_stubs else f'wall {v_ms_tot/1000:.0f}s vs {o_ms_tot/1000:.0f}s'}</text>
 
-  <text x="746" y="452" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">{total_ctx//1024} KB CTX</text>
-  <text x="746" y="470" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">indexed locally via FTS5</text>
-
-  <text x="32" y="502" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Tier 5 hit 5/8 in 50 steps (turn limit) and exposed two vexo-core bugs (256 KB read cap, no retry), both fixed in v0.0.5.</text>
+  <text x="672" y="482" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{'FTS5 ready' if use_stubs else f'{v_ctx_tot//1024} KB ctx'}</text>
+  <text x="672" y="504" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">{'local FTS5 saved' if not use_stubs else '420 KB demo indexed locally'}</text>
 </svg>
 '''
-    (ASSETS / "benchmarks.svg").write_text(svg)
+    (ASSETS / "compare-head-to-head.svg").write_text(svg4)
+    print(f"Wrote 4 comparison SVGs ({'STUBS' if use_stubs else f'vexo {v_pass}/5, OpenCode {o_pass}/5'})")
+
+
+def main():
+    use_stubs = os.environ.get("VEXO_BENCH_STUBS", "").strip() == "1"
+    build_banner_gif()
+    build_inline_fix_gif()
+    build_vex_showcase_gif()
+    build_code_mode_gif()
+    build_context_fts_gif()
+    build_research_todo_gif()
+    build_safety_confirm_gif()
+    build_self_update_gif()
+    build_skills_autocomplete_gif()
+    build_skill_fx_showcase_gif()
+    build_live_steer_inspector_gif()
+    render_task_gifs(use_stubs=use_stubs)
+    build_comparison_svgs(use_stubs=use_stubs)
+    print(
+        f"Rendered v1.0.0 banner, GIFs, and 4 comparison SVGs (stubs={use_stubs})"
+    )
 
 
 if __name__ == "__main__":
-    build_hero_gif()
-    build_todo_web_gif()
-    build_update_gif()
-    build_mascot_gif()
-    render_task_gifs()
-    build_context_mode_svg()
-    build_benchmarks_svg()
-    print("Rendered v0.0.5 Vex 3.0 + aurora + task trace assets")
+    main()

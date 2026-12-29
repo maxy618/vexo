@@ -12,7 +12,7 @@ const UA: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " (https://github.com/maxy618/vexo)"
 );
-const MAX_HTML_BYTES: usize = 512 * 1024;
+const MAX_HTML_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct SearchHit {
@@ -243,6 +243,7 @@ async fn search_public_sources(
         wiki_res,
         ru_wiki_res,
         arch_res,
+        man_res,
         unix_res,
         ubuntu_res,
         so_res,
@@ -261,7 +262,8 @@ async fn search_public_sources(
                 Vec::new()
             }
         },
-        fetch_archwiki(client, &arch_enc, 3),
+        fetch_archwiki(client, &arch_enc, 5, has_cyrillic),
+        fetch_man_archlinux(client, &q_enc, 3),
         fetch_stackexchange(client, core_q, "unix", per_se),
         fetch_stackexchange(client, core_q, "askubuntu", per_se),
         fetch_stackexchange(client, core_q, "stackoverflow", per_se),
@@ -279,6 +281,7 @@ async fn search_public_sources(
     all.extend(ddg_res);
     all.extend(wiki_res);
     all.extend(arch_res);
+    all.extend(man_res);
     all.extend(unix_res);
     all.extend(ubuntu_res);
     all.extend(so_res);
@@ -413,7 +416,7 @@ fn archwiki_term(core: &str) -> String {
                 "permission" | "denied" | "error" | "failed" | "ubuntu" | "debian" | "linux"
             )
         })
-        .take(2)
+        .take(5)
         .collect();
     if words.is_empty() {
         core.split_whitespace().next().unwrap_or(core).to_string()
@@ -522,43 +525,142 @@ async fn fetch_wikipedia(
         .collect()
 }
 
-async fn fetch_archwiki(client: &reqwest::Client, encoded_q: &str, limit: usize) -> Vec<SearchHit> {
-    let url = format!(
-        "https://wiki.archlinux.org/api.php?action=opensearch&search={encoded_q}&limit={limit}&format=json"
+async fn fetch_archwiki(
+    client: &reqwest::Client,
+    encoded_q: &str,
+    limit: usize,
+    allow_cyrillic: bool,
+) -> Vec<SearchHit> {
+    let text_url = format!(
+        "https://wiki.archlinux.org/api.php?action=query&list=search&srsearch={encoded_q}&srwhat=text&format=json&srlimit=10"
     );
+    let mut hits = if let Ok(body) = http_get(client, &text_url).await {
+        parse_archwiki_search_json(&body, limit, allow_cyrillic)
+    } else {
+        Vec::new()
+    };
+    if hits.is_empty() {
+        let title_url = format!(
+            "https://wiki.archlinux.org/api.php?action=query&list=search&srsearch={encoded_q}&srwhat=title&format=json&srlimit=10"
+        );
+        if let Ok(body) = http_get(client, &title_url).await {
+            hits = parse_archwiki_search_json(&body, limit, allow_cyrillic);
+        }
+    }
+    hits
+}
+
+fn parse_archwiki_search_json(body: &str, limit: usize, allow_cyrillic: bool) -> Vec<SearchHit> {
+    let Ok(val) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let Some(items) = val.pointer("/query/search").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(title) = item.get("title").and_then(Value::as_str) else {
+            continue;
+        };
+        if is_foreign_archwiki_title(title, allow_cyrillic) {
+            continue;
+        }
+        let raw_snip = item.get("snippet").and_then(Value::as_str).unwrap_or("");
+        let snippet = raw_snip
+            .replace("<span class=\"searchmatch\">", "")
+            .replace("</span>", "");
+        let trimmed = snippet.trim();
+        if trimmed.starts_with("#REDIRECT") {
+            continue;
+        }
+        let page_url = format!(
+            "https://wiki.archlinux.org/title/{}",
+            title.replace(' ', "_")
+        );
+        out.push(SearchHit {
+            title: title.to_string(),
+            url: page_url,
+            snippet: clip(trimmed, 260),
+            source: "archwiki".to_string(),
+        });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
+fn is_foreign_archwiki_title(title: &str, allow_cyrillic: bool) -> bool {
+    let Some(paren) = title.find(" (") else {
+        return false;
+    };
+    if !title.ends_with(')') {
+        return false;
+    }
+    if allow_cyrillic && title[paren..].starts_with(" (Русский)") {
+        return false;
+    }
+    true
+}
+
+async fn fetch_man_archlinux(
+    client: &reqwest::Client,
+    encoded_q: &str,
+    limit: usize,
+) -> Vec<SearchHit> {
+    let url = format!("https://man.archlinux.org/search?q={encoded_q}");
     let Ok(body) = http_get(client, &url).await else {
         return Vec::new();
     };
-    let Ok(val) = serde_json::from_str::<Value>(&body) else {
-        return Vec::new();
-    };
-    let Some(arr) = val.as_array() else {
-        return Vec::new();
-    };
-    let titles = arr.get(1).and_then(Value::as_array);
-    let descs = arr.get(2).and_then(Value::as_array);
-    let urls = arr.get(3).and_then(Value::as_array);
-    let (Some(titles), Some(urls)) = (titles, urls) else {
-        return Vec::new();
-    };
-    titles
-        .iter()
-        .enumerate()
-        .filter_map(|(i, t)| {
-            let title = t.as_str()?;
-            let u = urls.get(i).and_then(Value::as_str).unwrap_or("");
-            let desc = descs
-                .and_then(|d| d.get(i))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            Some(SearchHit {
-                title: title.to_string(),
-                url: u.to_string(),
-                snippet: clip(desc, 240),
-                source: "archwiki".to_string(),
-            })
-        })
-        .collect()
+    parse_man_archlinux_html(&body, limit)
+}
+
+fn parse_man_archlinux_html(html: &str, limit: usize) -> Vec<SearchHit> {
+    let mut out: Vec<SearchHit> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut rest = html;
+    while let Some(idx) = rest.find("href=\"/man/") {
+        rest = &rest[idx + 6..];
+        let Some(end_q) = rest.find('"') else {
+            break;
+        };
+        let path = &rest[..end_q];
+        if !path.ends_with(".en") {
+            continue;
+        }
+        let after = &rest[end_q + 1..];
+        let Some(gt) = after.find('>') else {
+            continue;
+        };
+        let after_gt = &after[gt + 1..];
+        let Some(close) = after_gt.find("</a>") else {
+            continue;
+        };
+        let label = decode_entities(after_gt[..close].trim());
+        if label.is_empty() {
+            continue;
+        }
+        let full_url = format!("https://man.archlinux.org{path}");
+        if !seen.insert(full_url.clone()) {
+            continue;
+        }
+        let source = path
+            .trim_start_matches("/man/")
+            .split('/')
+            .take(2)
+            .collect::<Vec<_>>()
+            .join("/");
+        out.push(SearchHit {
+            title: label,
+            url: full_url,
+            snippet: format!("Linux man page ({source})"),
+            source: "archman".to_string(),
+        });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
 }
 
 async fn fetch_stackexchange(
@@ -724,7 +826,9 @@ async fn fetch_hn_algolia(
     if limit == 0 || encoded_q.is_empty() {
         return Vec::new();
     }
-    let url = format!("https://hn.algolia.com/api/v1/search?query={encoded_q}&hitsPerPage={limit}");
+    let url = format!(
+        "https://hn.algolia.com/api/v1/search?query={encoded_q}&tags=story&hitsPerPage={limit}"
+    );
     let Ok(body) = http_get(client, &url).await else {
         return Vec::new();
     };
@@ -1026,7 +1130,7 @@ async fn fetch_subpage_text(client: &reqwest::Client, url_str: &str) -> Result<S
     }
     let raw = String::from_utf8_lossy(&bytes);
     let extracted = extract_readable_html(&raw, &parsed);
-    Ok(extracted.text.chars().take(4_000).collect())
+    Ok(extracted.text.chars().take(12_000).collect())
 }
 
 pub fn validate_public_url(url: &Url) -> Result<()> {
@@ -1220,8 +1324,8 @@ fn html_to_text(html: &str) -> String {
         .collect();
     lines.dedup();
     let joined = lines.join("\n");
-    if joined.chars().count() > 12_000 {
-        joined.chars().take(12_000).collect()
+    if joined.chars().count() > 80_000 {
+        joined.chars().take(80_000).collect()
     } else {
         joined
     }
@@ -1411,6 +1515,44 @@ mod tests {
         ];
         dedup_and_rank(&mut hits, "Systemd");
         assert_eq!(hits[0].url, "https://wiki.archlinux.org/title/Systemd");
+    }
+
+    #[test]
+    fn parses_archwiki_search_filters_translations_and_redirects() {
+        let raw = r##"{"query":{"search":[
+            {"title":"Systemd (Español)","snippet":"<span class=\"searchmatch\">systemd</span>"},
+            {"title":"Netfilter","snippet":"#REDIRECT [[Nftables]]"},
+            {"title":"Systemd/Sandboxing","snippet":"Harden <span class=\"searchmatch\">services</span>"},
+            {"title":"Systemd (Русский)","snippet":"Описание"}
+        ]}}"##;
+        let en = parse_archwiki_search_json(raw, 5, false);
+        assert_eq!(en.len(), 1);
+        assert_eq!(en[0].title, "Systemd/Sandboxing");
+        assert!(en[0].snippet.contains("Harden services"));
+        assert!(!en[0].snippet.contains("<span"));
+
+        let ru = parse_archwiki_search_json(raw, 5, true);
+        assert_eq!(ru.len(), 2);
+        assert_eq!(ru[0].title, "Systemd/Sandboxing");
+        assert_eq!(ru[1].title, "Systemd (Русский)");
+    }
+
+    #[test]
+    fn parses_man_archlinux_english_links() {
+        let html = r#"
+            <a href="/man/core/systemd/systemd.exec.5.en">systemd.exec(5)</a>
+            <a href="/man/extra/man-pages-de/systemd.exec.5.de">systemd.exec(5)</a>
+            <a href="/man/core/systemd/systemd.exec.5.en">systemd.exec(5)</a>
+            <a href="/man/core/systemd/systemd.timer.5.en">systemd.timer(5)</a>
+        "#;
+        let hits = parse_man_archlinux_html(html, 3);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].title, "systemd.exec(5)");
+        assert_eq!(
+            hits[0].url,
+            "https://man.archlinux.org/man/core/systemd/systemd.exec.5.en"
+        );
+        assert_eq!(hits[1].title, "systemd.timer(5)");
     }
 
     #[tokio::test]

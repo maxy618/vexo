@@ -1,7 +1,11 @@
+use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+
+const MAX_SHELL_PIPE_BYTES: usize = 4 * 1024 * 1024;
 
 pub struct ShellResult {
     pub exit_code: Option<i32>,
@@ -9,35 +13,96 @@ pub struct ShellResult {
     pub timed_out: bool,
 }
 
-pub async fn run_shell_command(command: &str, timeout_secs: u64) -> Result<ShellResult> {
-    let fut = Command::new("bash").arg("-lc").arg(command).output();
-
-    match tokio::time::timeout(Duration::from_secs(timeout_secs), fut).await {
-        Ok(Ok(output)) => {
-            let exit_code = output.status.code();
-            let mut combined = String::new();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            combined.push_str(&stdout);
-            if !stderr.is_empty() {
-                if !combined.is_empty() && !combined.ends_with('\n') {
-                    combined.push('\n');
-                }
-                combined.push_str(&stderr);
-            }
-            Ok(ShellResult {
-                exit_code,
-                output: combined,
-                timed_out: false,
-            })
+fn kill_process_group(pid: Option<u32>) {
+    if let Some(p) = pid
+        && p > 0
+    {
+        unsafe {
+            libc::kill(-(p as i32), libc::SIGKILL);
         }
-        Ok(Err(err)) => Err(err).context("failed to spawn bash"),
-        Err(_) => Ok(ShellResult {
+    }
+}
+
+async fn read_pipe_capped(mut pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> String {
+    let mut buf = Vec::new();
+    if let Some(mut r) = pipe.take() {
+        let mut chunk = [0u8; 4096];
+        loop {
+            match r.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if buf.len() < MAX_SHELL_PIPE_BYTES {
+                        let take = n.min(MAX_SHELL_PIPE_BYTES - buf.len());
+                        buf.extend_from_slice(&chunk[..take]);
+                    }
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&buf).to_string()
+}
+
+pub async fn run_shell_command(command: &str, timeout_secs: u64) -> Result<ShellResult> {
+    let mut cmd = Command::new("bash");
+    cmd.arg("-lc")
+        .arg(command)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true);
+
+    let mut child = cmd.spawn().context("failed to spawn bash")?;
+    let child_pid = child.id();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let out_task = tokio::spawn(read_pipe_capped(stdout));
+    let err_task = tokio::spawn(read_pipe_capped(stderr));
+
+    let wait_res = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await;
+    let (timed_out, exit_code) = match wait_res {
+        Ok(Ok(status)) => (false, status.code()),
+        Ok(Err(err)) => return Err(err).context("failed waiting on bash"),
+        Err(_) => {
+            kill_process_group(child_pid);
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            (true, None)
+        }
+    };
+
+    let stdout_text = match tokio::time::timeout(Duration::from_secs(2), out_task).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(_)) => String::new(),
+        Err(_) => String::new(),
+    };
+    let stderr_text = match tokio::time::timeout(Duration::from_secs(2), err_task).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(_)) => String::new(),
+        Err(_) => String::new(),
+    };
+
+    if timed_out {
+        return Ok(ShellResult {
             exit_code: None,
             output: format!("command timed out after {timeout_secs}s"),
             timed_out: true,
-        }),
+        });
     }
+
+    let mut combined = stdout_text;
+    if !stderr_text.is_empty() {
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(&stderr_text);
+    }
+    Ok(ShellResult {
+        exit_code,
+        output: combined,
+        timed_out: false,
+    })
 }
 
 pub fn truncate_tool_output(raw: &str, max_bytes: usize) -> String {
@@ -180,5 +245,19 @@ mod tests {
         let res = run_shell_command("echo hello-vexo", 5).await.unwrap();
         assert_eq!(res.exit_code, Some(0));
         assert!(res.output.contains("hello-vexo"));
+    }
+
+    #[tokio::test]
+    async fn run_shell_timeout_kills_background_child_without_hanging() {
+        let started = std::time::Instant::now();
+        let res = run_shell_command("sleep 60 & echo bg-started; wait", 1)
+            .await
+            .unwrap();
+        assert!(res.timed_out, "expected shell timeout");
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "shell timeout hung: {:?}",
+            started.elapsed()
+        );
     }
 }

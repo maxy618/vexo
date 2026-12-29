@@ -1,9 +1,16 @@
 pub mod canvas;
+pub mod choreography;
 pub mod color;
 pub mod particles;
 pub mod shaders;
+pub mod skill_fx;
 pub mod spring;
 pub mod vex;
 
+pub use choreography::{
+    BehaviorSpec, EntryBurst, EyeExpr, HeadMotion, MicroBehavior, MouthExpr, PawChoreo, SkyProp,
+    VisorFx, behavior_spec,
+};
 pub use color::{FxPalette, Rgba};
-pub use vex::{MascotMood, MascotTier, MicroBehavior, VexEngine, stage_layout, tier_for_width};
+pub use skill_fx::{SkillKind, SkillPhase, SkillStage};
+pub use vex::{MascotMood, MascotTier, VexEngine, stage_layout, tier_for_width};

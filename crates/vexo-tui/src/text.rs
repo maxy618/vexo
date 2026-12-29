@@ -138,6 +138,10 @@ pub fn short_model_name(model: &str) -> String {
     stripped.to_string()
 }
 
+pub fn clean_inline_markdown(s: &str) -> String {
+    s.replace("**", "").replace("__", "").replace('`', "")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,5 +178,13 @@ mod tests {
             "nemotron-3.5-super-vl"
         );
         assert_eq!(short_model_name("qwen2.5:7b"), "qwen2.5:7b");
+    }
+
+    #[test]
+    fn strips_inline_markdown_markers() {
+        assert_eq!(
+            clean_inline_markdown("**Guard**: `validate()` __ok__"),
+            "Guard: validate() ok"
+        );
     }
 }

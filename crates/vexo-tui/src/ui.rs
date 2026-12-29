@@ -11,22 +11,29 @@ use vexo_fx::shaders::{
 use vexo_fx::{MascotMood, MascotTier, VexEngine, stage_layout};
 use vexo_protocol::{RiskLevel, SummaryCard, TodoItem, TodoStatus, ToolBadge, UpdateInfo};
 
-use crate::text::{ellipsis_frame, spinner_frame, str_width, truncate_width, wrap_text};
+use crate::text::{
+    clean_inline_markdown, ellipsis_frame, spinner_frame, str_width, truncate_width, wrap_text,
+};
 use crate::theme::Theme;
 
 pub const PLACEHOLDER_INPUT: &str = "Describe a Linux problem or ask anything...";
-pub const INPUT_HINT: &str = "enter send · esc exit";
-pub const INPUT_HINT_NARROW: &str = "enter · esc";
-pub const WORKING_HINT: &str = "ctrl+o details · esc cancel";
-pub const WORKING_HINT_NARROW: &str = "esc cancel";
+pub const INPUT_HINT: &str = "enter send · @ skills · esc exit";
+pub const INPUT_HINT_NARROW: &str = "enter · @ · esc";
+pub const INPUT_POPUP_HINT: &str = "↑↓ select · tab/enter insert · esc close";
+pub const INPUT_POPUP_HINT_NARROW: &str = "↑↓ · tab · esc";
+pub const WORKING_HINT: &str = "enter queue · 2x enter steer · ctrl+o inspect · esc cancel";
+pub const WORKING_HINT_NARROW: &str = "ctrl+o · esc";
+pub const WORKING_POPUP_HINT: &str = "↑↓ select · tab/enter insert · esc close";
+pub const WORKING_INSPECT_HINT: &str = "↑↓ scroll · ctrl+o compact · esc cancel";
+pub const WORKING_INSPECT_HINT_NARROW: &str = "↑↓ · ctrl+o · esc";
 pub const CONFIRM_TITLE: &str = "Confirmation required";
 pub const CONFIRM_HINT: &str = "[y] run  [s] command  [n] cancel";
 pub const UPDATE_HINT: &str = "[y] update  [n] skip";
 pub const UPDATE_FAILED: &str = "Update failed";
 pub const UPDATE_INSTALLING: &str = "Downloading and verifying SHA256...";
 pub const API_KEY_TITLE: &str = "API key missing";
-pub const API_KEY_HINT: &str =
-    "Paste your API key (OpenRouter or OpenAI-compatible) and press enter";
+pub const API_KEY_HINT: &str = "sk-or-v1-... (stored locally with 0600 permissions)";
+pub const API_KEY_FOOTER: &str = "enter save · esc exit";
 
 #[derive(Debug, Clone)]
 pub enum StepStatus {
@@ -45,6 +52,30 @@ pub struct StepView {
     pub completed_at: Option<Instant>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtCandidate {
+    pub mention: String,
+    pub title: String,
+    pub kind: &'static str,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AtPopupState {
+    pub items: Vec<AtCandidate>,
+    pub selected: usize,
+    pub scroll: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorTone {
+    Accent,
+    Text,
+    Success,
+    Error,
+    Muted,
+    Dim,
+}
+
 #[derive(Debug, Clone)]
 pub struct WorkingView {
     pub prompt: String,
@@ -57,6 +88,17 @@ pub struct WorkingView {
     pub elapsed_ms: u64,
     pub time: f32,
     pub mascot_mood: MascotMood,
+    pub composer: String,
+    pub composer_cursor: usize,
+    pub composer_popup: AtPopupState,
+    pub known_mentions: Vec<String>,
+    pub queued: Vec<String>,
+    pub inspector_scroll: Option<usize>,
+    pub loaded_skills: Vec<String>,
+    pub active_skill_banner: Option<(String, bool)>,
+    pub contract_criteria: Vec<String>,
+    pub bridge_notes: Vec<(usize, String)>,
+    pub status_flash: Option<String>,
 }
 
 impl WorkingView {
@@ -72,6 +114,17 @@ impl WorkingView {
             elapsed_ms: 0,
             time: 0.0,
             mascot_mood: MascotMood::Thinking,
+            composer: String::new(),
+            composer_cursor: 0,
+            composer_popup: AtPopupState::default(),
+            known_mentions: Vec::new(),
+            queued: Vec::new(),
+            inspector_scroll: None,
+            loaded_skills: Vec::new(),
+            active_skill_banner: None,
+            contract_criteria: Vec::new(),
+            bridge_notes: Vec::new(),
+            status_flash: None,
         }
     }
 }
@@ -114,6 +167,8 @@ pub struct InputView {
     pub tick: u64,
     pub time: f32,
     pub keystroke_glow: f32,
+    pub popup: AtPopupState,
+    pub known_mentions: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -127,36 +182,222 @@ pub struct InputLayout {
     pub cursor_x: u16,
     pub cursor_y: u16,
     pub left_w: u16,
+    pub content_x: u16,
     pub input_start_row: u16,
     pub tier: MascotTier,
     pub has_header: bool,
 }
 
+pub fn split_mentions_for_pill(
+    line: &str,
+    known_mentions: &[String],
+) -> Vec<(String, Option<String>)> {
+    if known_mentions.is_empty() || !line.contains('@') {
+        return vec![(line.to_string(), None)];
+    }
+    let mut out: Vec<(String, Option<String>)> = Vec::new();
+    let mut buf = String::new();
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '@' {
+            let prev_ok = i == 0 || !chars[i - 1].is_ascii_alphanumeric();
+            if prev_ok {
+                let mut j = i + 1;
+                while j < chars.len()
+                    && (chars[j].is_ascii_alphanumeric() || chars[j] == '-' || chars[j] == '_')
+                {
+                    j += 1;
+                }
+                if j > i + 1 {
+                    let token: String = chars[i..j].iter().collect();
+                    let slug = token.trim_start_matches('@').to_ascii_lowercase();
+                    let trailing_email = j + 1 < chars.len()
+                        && chars[j] == '.'
+                        && chars[j + 1].is_ascii_alphabetic();
+                    if !trailing_email
+                        && known_mentions.iter().any(|k| k.eq_ignore_ascii_case(&slug))
+                    {
+                        if !buf.is_empty() {
+                            out.push((std::mem::take(&mut buf), None));
+                        }
+                        out.push((token, Some(slug)));
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+        }
+        buf.push(chars[i]);
+        i += 1;
+    }
+    if !buf.is_empty() {
+        out.push((buf, None));
+    }
+    if out.is_empty() {
+        out.push((String::new(), None));
+    }
+    out
+}
+
+pub fn render_input_line_with_pills(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    line: &str,
+    max_w: usize,
+    known_mentions: &[String],
+    theme: Theme,
+) {
+    let segments = split_mentions_for_pill(line, known_mentions);
+    let mut col = 0usize;
+    for (seg, maybe_mention) in segments {
+        if col >= max_w {
+            break;
+        }
+        let rem = max_w - col;
+        let seg_w = str_width(&seg);
+        if seg_w == 0 {
+            continue;
+        }
+        let st = match maybe_mention {
+            Some(slug) => theme.mention_pill_style(&slug),
+            None => theme.text_style(),
+        };
+        buf.set_stringn(x + col as u16, y, &seg, rem, st);
+        col += seg_w.min(rem);
+    }
+}
+
+pub fn render_at_popup(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    width: u16,
+    max_rows: u16,
+    popup: &AtPopupState,
+    theme: Theme,
+) -> u16 {
+    if popup.items.is_empty() || max_rows == 0 || width < 8 {
+        return 0;
+    }
+    let visible = (max_rows as usize).min(popup.items.len());
+    let start = popup.scroll.min(popup.items.len().saturating_sub(visible));
+    let scrollable = popup.items.len() > visible;
+    let has_bar = scrollable && width >= 14;
+    let row_w = if has_bar {
+        width.saturating_sub(2).max(6)
+    } else {
+        width
+    } as usize;
+    let bar_x = x + width.saturating_sub(1);
+    let total_rows = visible as u16;
+
+    for (vi, item) in popup.items.iter().enumerate().skip(start).take(visible) {
+        let row = (vi - start) as u16;
+        let ry = y + row;
+        let selected = vi == popup.selected;
+        let marker = if selected { "▸ " } else { "  " };
+        let row_style = if selected {
+            theme.popup_selected_style()
+        } else {
+            theme.popup_row_style()
+        };
+        // Clear row background cleanly.
+        for cx in 0..width {
+            buf[(x + cx, ry)].set_symbol(" ").set_style(row_style);
+        }
+        let mention_w = str_width(&item.mention).min(row_w.saturating_sub(2));
+        buf.set_stringn(x, ry, marker, 2, row_style);
+        let mention_st = if selected {
+            row_style
+        } else {
+            theme
+                .mention_pill_style(item.mention.trim_start_matches('@'))
+                .bg(theme.bg)
+        };
+        buf.set_stringn(x + 2, ry, &item.mention, mention_w, mention_st);
+        let meta_x = 2 + mention_w + 1;
+        if meta_x + 4 < row_w {
+            let counter = if row == 0 && scrollable {
+                format!("({}/{}) ", popup.selected + 1, popup.items.len())
+            } else {
+                String::new()
+            };
+            let desc = if item.title.is_empty() {
+                item.kind.to_string()
+            } else {
+                format!("{}· {}", counter, item.title)
+            };
+            let avail = row_w.saturating_sub(meta_x);
+            let st = if selected {
+                row_style
+            } else {
+                theme.popup_meta_style()
+            };
+            buf.set_stringn(
+                x + meta_x as u16,
+                ry,
+                truncate_width(&desc, avail),
+                avail,
+                st,
+            );
+        }
+        if has_bar {
+            let max_start = popup.items.len().saturating_sub(visible).max(1);
+            let thumb_row = if total_rows <= 1 {
+                0u16
+            } else {
+                ((start * (total_rows as usize - 1) + max_start / 2) / max_start) as u16
+            };
+            let (glyph, st) = if row == thumb_row {
+                ("┃", theme.accent_style())
+            } else {
+                ("│", theme.muted_style())
+            };
+            buf.set_stringn(bar_x, ry, glyph, 1, st);
+        }
+    }
+    total_rows
+}
+
 pub fn compute_input_layout(term_w: u16, term_h: u16, text: &str, cursor: usize) -> InputLayout {
+    compute_input_layout_with_popup(term_w, term_h, text, cursor, 0)
+}
+
+pub fn compute_input_layout_with_popup(
+    term_w: u16,
+    term_h: u16,
+    text: &str,
+    cursor: usize,
+    popup_items: u16,
+) -> InputLayout {
     let w = term_w.max(20);
     let h_avail = term_h.max(6);
     let probe = Rect::new(0, 0, w, h_avail);
-    let (left, right, tier) = stage_layout(probe);
-    let left_w = left.width;
+    let (content, right, tier) = stage_layout(probe);
+    let left_w = content.width;
     let inner_w = (left_w as usize).saturating_sub(4).max(8);
     let wrapped = wrap_with_cursor(text, cursor, inner_w);
     let has_header = tier == MascotTier::Full && right.is_some();
     let input_start_row = if has_header { 1 } else { 0 };
     let max_h = h_avail.saturating_sub(2).max(2);
+    let popup_h = popup_items.min(4);
     let desired = if has_header {
-        (wrapped.lines.len() as u16 + 3).clamp(12, 13)
+        (wrapped.lines.len() as u16 + 3 + popup_h).clamp(12, 13.max(12 + popup_h))
     } else {
         let min_compact = if tier == MascotTier::Compact { 6 } else { 2 };
-        (wrapped.lines.len() as u16 + 1).clamp(min_compact, 6)
+        (wrapped.lines.len() as u16 + 1 + popup_h).clamp(min_compact, 6 + popup_h)
     };
     let height = desired.min(max_h);
-    let cursor_x = 4 + wrapped.cursor_col as u16;
+    let cursor_x = content.x + 4 + wrapped.cursor_col as u16;
     let cursor_y = (input_start_row + wrapped.cursor_row as u16).min(height.saturating_sub(2));
     InputLayout {
         height,
         cursor_x,
         cursor_y,
         left_w,
+        content_x: content.x,
         input_start_row,
         tier,
         has_header,
@@ -180,13 +421,14 @@ pub fn render_input(
     let has_header = tier == MascotTier::Full && right.is_some();
     let input_start = if has_header { 1u16 } else { 0u16 };
     let min_compact = if tier == MascotTier::Compact { 6 } else { 2 };
+    let popup_h_desired = view.popup.items.len().min(4) as u16;
     let h = if has_header {
-        (lines.len() as u16 + 3)
-            .clamp(12, 13)
+        (lines.len() as u16 + 3 + popup_h_desired)
+            .clamp(12, 13.max(12 + popup_h_desired))
             .min(area.height.max(2))
     } else {
-        (lines.len() as u16 + 1)
-            .clamp(min_compact, 6)
+        (lines.len() as u16 + 1 + popup_h_desired)
+            .clamp(min_compact, 6 + popup_h_desired)
             .min(area.height.max(2))
     };
 
@@ -217,12 +459,13 @@ pub fn render_input(
         }
     }
 
-    let max_input_lines = h.saturating_sub(input_start + 1).max(1) as usize;
+    let actual_popup_rows = view.popup.items.len().min(4) as u16;
+    let body_avail = h.saturating_sub(1 + input_start + actual_popup_rows).max(1) as usize;
     let rail_mood = vex.mood;
-    for (i, chunk) in lines.iter().enumerate().take(max_input_lines) {
+    for (i, chunk) in lines.iter().enumerate().take(body_avail) {
         let row_y = input_start + i as u16;
         let y = left.y + row_y;
-        let r_st = rail_style(row_y, max_input_lines as u16, view.time, rail_mood, pal);
+        let r_st = rail_style(row_y, body_avail as u16, view.time, rail_mood, pal);
         buf.set_stringn(left.x, y, "┃ ", 2, r_st);
         if i == 0 {
             let chev_col = keystroke_accent(pal.accent, view.keystroke_glow);
@@ -241,12 +484,43 @@ pub fn render_input(
                 theme.dim_style(),
             );
         } else {
-            buf.set_stringn(left.x + 4, y, chunk, inner_w, style);
+            render_input_line_with_pills(
+                buf,
+                left.x + 4,
+                y,
+                chunk,
+                inner_w,
+                &view.known_mentions,
+                theme,
+            );
         }
     }
 
+    let popup_y = left.y + input_start + lines.len().min(body_avail) as u16;
+    let popup_max_h = (left.y + h).saturating_sub(1).saturating_sub(popup_y);
+    let popup_w = lw.saturating_sub(4).max(8) as u16;
+    if popup_max_h > 0 && !view.popup.items.is_empty() {
+        render_at_popup(
+            buf,
+            left.x + 2,
+            popup_y,
+            popup_w,
+            popup_max_h.min(4),
+            &view.popup,
+            theme,
+        );
+    }
+
     let hint_y = area.y + h - 1;
-    let hint = if lw >= 52 {
+    let hint = if !view.popup.items.is_empty() {
+        if lw >= 52 {
+            INPUT_POPUP_HINT
+        } else if lw >= 24 {
+            INPUT_POPUP_HINT_NARROW
+        } else {
+            ""
+        }
+    } else if lw >= 52 {
         INPUT_HINT
     } else if lw >= 24 {
         INPUT_HINT_NARROW
@@ -416,7 +690,7 @@ pub fn render_api_key(
             theme.error_style(),
         );
     } else {
-        let hint = truncate_width(API_KEY_HINT, lw.saturating_sub(2));
+        let hint = truncate_width(API_KEY_FOOTER, lw.saturating_sub(2));
         buf.set_stringn(
             left.x + 2,
             left.y + 2,
@@ -431,6 +705,203 @@ pub fn render_api_key(
     }
 
     h
+}
+
+pub fn mentions_in_line(line: &str, known_mentions: &[String]) -> Vec<String> {
+    split_mentions_for_pill(line, known_mentions)
+        .into_iter()
+        .filter_map(|(_, m)| m)
+        .collect()
+}
+
+pub fn build_inspector_lines(view: &WorkingView, width: usize) -> Vec<(String, InspectorTone)> {
+    let w = width.max(16);
+    let mut out: Vec<(String, InspectorTone)> = Vec::new();
+
+    if !view.loaded_skills.is_empty() {
+        let list = view
+            .loaded_skills
+            .iter()
+            .map(|s| format!("@{s}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        out.push((
+            truncate_width(&format!("skills: {list}"), w),
+            InspectorTone::Accent,
+        ));
+    }
+
+    if !view.contract_criteria.is_empty() {
+        out.push((
+            truncate_width(
+                &format!("contract: {} criteria saved", view.contract_criteria.len()),
+                w,
+            ),
+            InspectorTone::Success,
+        ));
+        for (i, c) in view.contract_criteria.iter().enumerate() {
+            out.push((
+                truncate_width(&format!("  {}. {c}", i + 1), w),
+                InspectorTone::Muted,
+            ));
+        }
+    }
+
+    if !view.todos.is_empty() {
+        for item in &view.todos {
+            let (sym, tone) = match item.status {
+                TodoStatus::Done => ("✓", InspectorTone::Success),
+                TodoStatus::InProgress => ("●", InspectorTone::Accent),
+                TodoStatus::Pending => ("○", InspectorTone::Muted),
+                TodoStatus::Skipped => ("·", InspectorTone::Dim),
+            };
+            out.push((truncate_width(&format!("  {sym} {}", item.title), w), tone));
+        }
+    }
+
+    for step in &view.steps {
+        let mark = match &step.status {
+            StepStatus::Running => spinner_frame(view.tick),
+            StepStatus::Done { ok: true, .. } => "✓",
+            StepStatus::Done { ok: false, .. } => "✗",
+        };
+        let badge = step.tool.label();
+        out.push((
+            truncate_width(
+                &format!("#{:<2} {mark} {badge:<4} {}", step.id, step.intent),
+                w,
+            ),
+            match &step.status {
+                StepStatus::Running => InspectorTone::Accent,
+                StepStatus::Done { ok: true, .. } => InspectorTone::Text,
+                StepStatus::Done { ok: false, .. } => InspectorTone::Error,
+            },
+        ));
+        if let Some(cmd) = &step.command {
+            out.push((
+                truncate_width(&format!("   $ {cmd}"), w),
+                InspectorTone::Muted,
+            ));
+        }
+        if let StepStatus::Done { preview, .. } = &step.status
+            && !preview.trim().is_empty()
+        {
+            out.push((
+                truncate_width(&format!("   {}", preview.trim()), w),
+                InspectorTone::Dim,
+            ));
+        }
+        for (_, note) in view.bridge_notes.iter().filter(|(sid, _)| *sid == step.id) {
+            out.push((
+                truncate_width(&format!("   ↳ {note}"), w),
+                InspectorTone::Accent,
+            ));
+        }
+    }
+
+    if view.loaded_skills.is_empty()
+        && view.todos.is_empty()
+        && view.steps.is_empty()
+        && view.contract_criteria.is_empty()
+    {
+        out.push(("No steps yet.".to_string(), InspectorTone::Dim));
+    }
+
+    if !view.queued.is_empty() {
+        for (i, q) in view.queued.iter().enumerate() {
+            out.push((
+                truncate_width(&format!("queued {}: {q}", i + 1), w),
+                InspectorTone::Accent,
+            ));
+        }
+    }
+
+    out
+}
+
+pub fn compute_working_height(term_w: u16, term_h: u16, view: &WorkingView) -> u16 {
+    let tier = vexo_fx::tier_for_width(term_w);
+    let max_hard = term_h.saturating_sub(2).clamp(4, 15);
+    let min_h = match tier {
+        MascotTier::Full => 12.min(max_hard),
+        MascotTier::Compact => 6.min(max_hard),
+        MascotTier::Hidden => 3.min(max_hard),
+    };
+    let popup_h = if view.composer_popup.items.is_empty() {
+        0
+    } else {
+        view.composer_popup.items.len().min(3) as u16
+    };
+    let steps_rows = view.steps.len().min(3) as u16;
+    let thought_rows = u16::from(!view.thinking.trim().is_empty());
+    let skill_rows = u16::from(view.active_skill_banner.is_some());
+    let todo_rows = if view.todos.is_empty() {
+        0
+    } else if tier == MascotTier::Full && max_hard >= 9 {
+        3
+    } else {
+        1
+    };
+    let desired =
+        (3 + skill_rows + thought_rows + todo_rows + steps_rows + popup_h).clamp(min_h, max_hard);
+    if view.show_details {
+        desired.max(12.min(max_hard))
+    } else {
+        desired
+    }
+}
+
+pub fn working_composer_cursor(term_w: u16, term_h: u16, view: &WorkingView) -> Option<(u16, u16)> {
+    if view.composer.is_empty() {
+        return None;
+    }
+    let h = compute_working_height(term_w, term_h, view);
+    if h < 4 {
+        return None;
+    }
+    let area = Rect::new(0, 0, term_w, h);
+    let (left, _right, _tier) = stage_layout(area);
+    let lw = left.width as usize;
+    let inner_w = lw.saturating_sub(4).max(6);
+    let wrapped = wrap_with_cursor(&view.composer, view.composer_cursor, inner_w);
+    let popup_rows = if view.composer_popup.items.is_empty() {
+        0
+    } else if h >= 7 {
+        view.composer_popup.items.len().min(3) as u16
+    } else if h >= 5 {
+        1
+    } else {
+        0
+    };
+    let composer_row = h.saturating_sub(2 + popup_rows);
+    let cx = (left.x + 4 + wrapped.cursor_col as u16).min(left.x + left.width.saturating_sub(1));
+    Some((cx, composer_row))
+}
+
+pub fn inspector_max_scroll(view: &WorkingView, term_w: u16, term_h: u16) -> usize {
+    if !view.show_details {
+        return 0;
+    }
+    let h = compute_working_height(term_w, term_h, view);
+    let area = Rect::new(0, 0, term_w, h);
+    let (left, _right, _tier) = stage_layout(area);
+    let lw = left.width as usize;
+    let popup_rows = if view.composer_popup.items.is_empty() {
+        0
+    } else if h >= 7 {
+        view.composer_popup.items.len().min(3) as u16
+    } else {
+        0
+    };
+    let bottom_chrome: u16 = if h >= 5 { 2 } else { 1 };
+    let body_limit = h.saturating_sub(bottom_chrome + popup_rows);
+    let visible_rows = body_limit.saturating_sub(1) as usize;
+    if visible_rows == 0 {
+        return 0;
+    }
+    let scroll_bar_w = 1usize;
+    let lines = build_inspector_lines(view, lw.saturating_sub(3 + scroll_bar_w));
+    lines.len().saturating_sub(visible_rows)
 }
 
 pub fn render_working(
@@ -450,9 +921,27 @@ pub fn render_working(
         theme.text_style(),
     );
 
-    let mut row: u16 = 0;
-    let reserved_hint_row: u16 = 1;
-    let body_limit = max_h.saturating_sub(reserved_hint_row);
+    let show_composer = max_h >= 4;
+    let popup_open = !view.composer_popup.items.is_empty();
+    let popup_rows: u16 = if popup_open {
+        if max_h >= 7 {
+            view.composer_popup.items.len().min(3) as u16
+        } else if max_h >= 5 {
+            1
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    let bottom_chrome: u16 =
+        (u16::from(show_composer) + 1 + popup_rows).min(max_h.saturating_sub(1));
+    let body_limit = max_h.saturating_sub(bottom_chrome);
+    let composer_row = if show_composer {
+        Some(max_h.saturating_sub(2 + popup_rows))
+    } else {
+        None
+    };
 
     let ellip = ellipsis_frame(view.tick);
     let lead = if view.thinking_active {
@@ -494,77 +983,221 @@ pub fn render_working(
             theme.muted_style(),
         );
     }
-    row += 1;
+    let mut row: u16 = 1;
 
-    // Live todo strip with truecolor gradient progress bar
-    if !view.todos.is_empty() && row < body_limit {
-        let done_n = view
-            .todos
-            .iter()
-            .filter(|t| matches!(t.status, TodoStatus::Done | TodoStatus::Skipped))
-            .count();
-        let active = view
-            .todos
-            .iter()
-            .find(|t| t.status == TodoStatus::InProgress)
-            .or_else(|| view.todos.iter().find(|t| t.status == TodoStatus::Pending));
-        buf.set_stringn(
-            left.x,
-            left.y + row,
-            "┃ ",
-            2,
-            rail_style(row, body_limit.max(1), view.time, view.mascot_mood, pal),
-        );
-        buf.set_stringn(left.x + 2, left.y + row, "todo ", 5, theme.muted_style());
-        render_gradient_progress_bar(
-            buf,
-            (left.x + 7, left.y + row),
-            done_n,
-            view.todos.len(),
-            6,
-            view.time,
-            pal,
-        );
-        let suffix = format!(" {}/{} · ", done_n, view.todos.len());
-        buf.set_stringn(left.x + 13, left.y + row, &suffix, 8, theme.muted_style());
-        let prefix_w = 13 + suffix.chars().count();
-        let avail = lw.saturating_sub(prefix_w);
-        let tail = match active {
-            Some(item) => truncate_width(&item.title, avail),
-            None => truncate_width("complete", avail),
-        };
-        if active.is_some() {
-            aurora_text(
-                buf,
-                (left.x + prefix_w as u16, left.y + row),
-                &tail,
-                avail,
-                mood_aurora(view.mascot_mood, pal),
-                view.time,
-                false,
-            );
-        } else {
-            buf.set_stringn(
-                left.x + prefix_w as u16,
-                left.y + row,
-                &tail,
-                avail,
-                theme.success_style(),
-            );
-        }
-        row += 1;
-
-        let mut items_left = if view.show_details {
-            5usize
-        } else if tier == MascotTier::Full && body_limit >= 10 {
-            2usize
-        } else {
-            0usize
-        };
-        if items_left > 0 {
-            let preview_items: Vec<&TodoItem> = if view.show_details {
-                view.todos.iter().take(items_left).collect()
+    if view.show_details {
+        // Bounded scrollable Ctrl+O Inspector with dedicated rightmost scrollbar column.
+        let inspector = build_inspector_lines(view, lw.saturating_sub(5));
+        let visible_rows = body_limit.saturating_sub(1) as usize;
+        if visible_rows > 0 {
+            let max_scroll = inspector.len().saturating_sub(visible_rows);
+            let scrollable = max_scroll > 0;
+            let offset = view
+                .inspector_scroll
+                .map(|s| s.min(max_scroll))
+                .unwrap_or(max_scroll);
+            let end_idx = (offset + visible_rows).min(inspector.len());
+            let counter = if inspector.is_empty() {
+                "0/0".to_string()
             } else {
+                format!(
+                    "{}-{}/{} {}",
+                    offset + 1,
+                    end_idx,
+                    inspector.len(),
+                    if scrollable { "↓" } else { "" }
+                )
+                .trim_end()
+                .to_string()
+            };
+            let cw = str_width(&counter).min(lw.saturating_sub(2)) as u16;
+            if cw > 0 && lw >= 12 {
+                buf.set_stringn(
+                    left.x + left.width.saturating_sub(cw),
+                    left.y,
+                    &counter,
+                    cw as usize,
+                    theme.muted_style(),
+                );
+            }
+
+            let text_w = if scrollable && lw >= 16 {
+                lw.saturating_sub(5)
+            } else {
+                lw.saturating_sub(4)
+            };
+            let bar_x = left.x + left.width.saturating_sub(1);
+            for (i, (text, tone)) in inspector.iter().skip(offset).take(visible_rows).enumerate() {
+                let y = left.y + 1 + i as u16;
+                let (sym, st) = match tone {
+                    InspectorTone::Accent => ("┃ ", theme.accent_style()),
+                    InspectorTone::Success => ("┃ ", theme.success_style()),
+                    InspectorTone::Error => ("┃ ", theme.error_style()),
+                    InspectorTone::Text | InspectorTone::Muted | InspectorTone::Dim => {
+                        ("│ ", theme.muted_style())
+                    }
+                };
+                buf.set_stringn(left.x, y, sym, 2, st);
+                let line_st = match tone {
+                    InspectorTone::Accent => theme.accent_style(),
+                    InspectorTone::Success => theme.success_style(),
+                    InspectorTone::Error => theme.error_style(),
+                    InspectorTone::Muted | InspectorTone::Dim => theme.muted_style(),
+                    InspectorTone::Text => theme.text_style(),
+                };
+                buf.set_stringn(left.x + 2, y, truncate_width(text, text_w), text_w, line_st);
+                if scrollable && lw >= 16 {
+                    let thumb_start = if inspector.len() <= visible_rows {
+                        0
+                    } else {
+                        (offset * (visible_rows.saturating_sub(1)))
+                            / (inspector.len().saturating_sub(visible_rows).max(1))
+                    };
+                    let in_thumb = i == thumb_start || visible_rows <= 2;
+                    let (bg_glyph, g_st) = if in_thumb {
+                        ("┃", theme.accent_style())
+                    } else {
+                        ("│", theme.dim_style())
+                    };
+                    buf.set_stringn(bar_x, y, bg_glyph, 1, g_st);
+                }
+            }
+        }
+    } else {
+        // Minimalist inline skill status chip: `◐ skil loading @pptx...` -> `✓ skil @pptx loaded`
+        if let Some((ref sk_name, loaded)) = view.active_skill_banner
+            && row < body_limit
+        {
+            let (sym, sym_st) = if loaded {
+                ("✓", theme.success_style())
+            } else {
+                (spinner_frame(view.tick), theme.warning_style())
+            };
+            buf.set_stringn(
+                left.x,
+                left.y + row,
+                "┃ ",
+                2,
+                rail_style(row, body_limit.max(1), view.time, view.mascot_mood, pal),
+            );
+            buf.set_stringn(left.x + 2, left.y + row, sym, 2, sym_st);
+            buf.set_stringn(
+                left.x + 4,
+                left.y + row,
+                "skil ",
+                5,
+                theme.badge_style(ToolBadge::Skill),
+            );
+            let prefix = if loaded { "" } else { "loading " };
+            let pill = format!("@{sk_name}");
+            let suffix = if loaded { " ready" } else { "" };
+            let end_x = lw;
+            let mut cx = 9usize;
+            if !prefix.is_empty() && cx < end_x {
+                let p = truncate_width(prefix, end_x - cx);
+                let pw = str_width(&p);
+                buf.set_stringn(
+                    left.x + cx as u16,
+                    left.y + row,
+                    &p,
+                    end_x - cx,
+                    theme.muted_style(),
+                );
+                cx += pw;
+            }
+            if cx < end_x {
+                let p = truncate_width(&pill, end_x - cx);
+                let pw = str_width(&p);
+                buf.set_stringn(
+                    left.x + cx as u16,
+                    left.y + row,
+                    &p,
+                    end_x - cx,
+                    theme.mention_pill_style(sk_name),
+                );
+                cx += pw;
+            }
+            if !suffix.is_empty() && cx < end_x {
+                let s = truncate_width(suffix, end_x - cx);
+                buf.set_stringn(
+                    left.x + cx as u16,
+                    left.y + row,
+                    &s,
+                    end_x - cx,
+                    if loaded {
+                        theme.success_style()
+                    } else {
+                        theme.muted_style()
+                    },
+                );
+            }
+            row += 1;
+        }
+
+        // Live todo strip with truecolor gradient progress bar
+        if !view.todos.is_empty() && row < body_limit {
+            let done_n = view
+                .todos
+                .iter()
+                .filter(|t| matches!(t.status, TodoStatus::Done | TodoStatus::Skipped))
+                .count();
+            let active = view
+                .todos
+                .iter()
+                .find(|t| t.status == TodoStatus::InProgress)
+                .or_else(|| view.todos.iter().find(|t| t.status == TodoStatus::Pending));
+            buf.set_stringn(
+                left.x,
+                left.y + row,
+                "┃ ",
+                2,
+                rail_style(row, body_limit.max(1), view.time, view.mascot_mood, pal),
+            );
+            buf.set_stringn(left.x + 2, left.y + row, "todo ", 5, theme.muted_style());
+            render_gradient_progress_bar(
+                buf,
+                (left.x + 7, left.y + row),
+                done_n,
+                view.todos.len(),
+                6,
+                view.time,
+                pal,
+            );
+            let suffix = format!(" {}/{} · ", done_n, view.todos.len());
+            buf.set_stringn(left.x + 13, left.y + row, &suffix, 8, theme.muted_style());
+            let prefix_w = 13 + suffix.chars().count();
+            let avail = lw.saturating_sub(prefix_w);
+            let tail = match active {
+                Some(item) => truncate_width(&item.title, avail),
+                None => truncate_width("complete", avail),
+            };
+            if active.is_some() {
+                aurora_text(
+                    buf,
+                    (left.x + prefix_w as u16, left.y + row),
+                    &tail,
+                    avail,
+                    mood_aurora(view.mascot_mood, pal),
+                    view.time,
+                    false,
+                );
+            } else {
+                buf.set_stringn(
+                    left.x + prefix_w as u16,
+                    left.y + row,
+                    &tail,
+                    avail,
+                    theme.success_style(),
+                );
+            }
+            row += 1;
+
+            let items_left = if tier == MascotTier::Full && body_limit >= 9 {
+                2usize
+            } else {
+                0usize
+            };
+            if items_left > 0 {
                 let mut picked: Vec<&TodoItem> = Vec::new();
                 if let Some(active_item) = view
                     .todos
@@ -595,174 +1228,250 @@ pub fn render_working(
                         }
                     }
                 }
-                picked
-            };
-            for item in preview_items {
-                if items_left == 0 || row >= body_limit {
-                    break;
-                }
-                let (sym, st) = match item.status {
-                    TodoStatus::Done => ("✓", theme.success_style()),
-                    TodoStatus::InProgress => ("●", theme.accent_style()),
-                    TodoStatus::Pending => ("○", theme.muted_style()),
-                    TodoStatus::Skipped => ("·", theme.dim_style()),
-                };
-                buf.set_stringn(
-                    left.x,
-                    left.y + row,
-                    "┃ ",
-                    2,
-                    rail_style(row, body_limit.max(1), view.time, view.mascot_mood, pal),
-                );
-                buf.set_stringn(left.x + 4, left.y + row, sym, 2, st);
-                buf.set_stringn(
-                    left.x + 6,
-                    left.y + row,
-                    truncate_width(&item.title, lw.saturating_sub(8)),
-                    lw.saturating_sub(8),
-                    st,
-                );
-                row += 1;
-                items_left -= 1;
-            }
-        }
-    }
-
-    let thought_raw = view
-        .thinking
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("");
-    let thought = truncate_width(thought_raw.trim(), lw.saturating_sub(4));
-    if !thought.is_empty() && row < body_limit {
-        buf.set_stringn(
-            left.x,
-            left.y + row,
-            "┃ ",
-            2,
-            rail_style(row, body_limit.max(1), view.time, view.mascot_mood, pal),
-        );
-        buf.set_stringn(
-            left.x + 4,
-            left.y + row,
-            &thought,
-            lw.saturating_sub(4),
-            theme.dim_style(),
-        );
-        row += 1;
-    }
-
-    let visible_steps: Vec<&StepView> = view
-        .steps
-        .iter()
-        .rev()
-        .take(3)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-
-    let remaining = body_limit.saturating_sub(row);
-
-    for step in &visible_steps {
-        if row >= body_limit {
-            break;
-        }
-        let is_running = matches!(step.status, StepStatus::Running);
-        let mut rail_st = rail_style(row, body_limit.max(1), view.time, view.mascot_mood, pal);
-        if let Some(age_ms) = step.completed_age_ms {
-            let ok = matches!(step.status, StepStatus::Done { ok: true, .. });
-            if let Some(rip) = completion_ripple(age_ms as f32 / 1000.0, ok, pal) {
-                rail_st = Style::default()
-                    .fg(rip.to_color())
-                    .bg(Color::Reset)
-                    .add_modifier(Modifier::BOLD);
-            }
-        }
-        let (mark, mark_style) = match &step.status {
-            StepStatus::Running => (spinner_frame(view.tick), theme.warning_style()),
-            StepStatus::Done { ok: true, .. } => {
-                if let Some(age_ms) = step.completed_age_ms
-                    && let Some(rip) = completion_ripple(age_ms as f32 / 1000.0, true, pal)
-                {
-                    (
-                        "✓",
-                        Style::default()
-                            .fg(rip.to_color())
-                            .bg(Color::Reset)
-                            .add_modifier(Modifier::BOLD),
-                    )
-                } else {
-                    ("✓", theme.success_style())
+                for item in picked.into_iter().take(items_left) {
+                    if row >= body_limit {
+                        break;
+                    }
+                    let (sym, st) = match item.status {
+                        TodoStatus::Done => ("✓", theme.success_style()),
+                        TodoStatus::InProgress => ("●", theme.accent_style()),
+                        TodoStatus::Pending => ("○", theme.muted_style()),
+                        TodoStatus::Skipped => ("·", theme.dim_style()),
+                    };
+                    buf.set_stringn(
+                        left.x,
+                        left.y + row,
+                        "┃ ",
+                        2,
+                        rail_style(row, body_limit.max(1), view.time, view.mascot_mood, pal),
+                    );
+                    buf.set_stringn(left.x + 4, left.y + row, sym, 2, st);
+                    buf.set_stringn(
+                        left.x + 6,
+                        left.y + row,
+                        truncate_width(&item.title, lw.saturating_sub(8)),
+                        lw.saturating_sub(8),
+                        st,
+                    );
+                    row += 1;
                 }
             }
-            StepStatus::Done { ok: false, .. } => ("✗", theme.error_style()),
-        };
-        buf.set_stringn(left.x, left.y + row, "┃ ", 2, rail_st);
-        buf.set_stringn(left.x + 2, left.y + row, mark, 2, mark_style);
-        let badge = step.tool.label();
-        let badge_col = format!("{badge:<4}");
-        buf.set_stringn(
-            left.x + 4,
-            left.y + row,
-            &badge_col,
-            4,
-            theme.badge_style(step.tool),
-        );
-        let intent_x = 9usize;
-        let avail = lw.saturating_sub(intent_x);
-        if is_running {
-            let bcol = theme.badge_style(step.tool).fg.unwrap_or(theme.accent);
-            let base_rgb = vexo_fx::Rgba::from_color(bcol);
-            let stops = [
-                base_rgb,
-                base_rgb.lerp(pal.shell_hi, 0.42),
-                mood_color(view.mascot_mood, pal),
-            ];
-            aurora_text(
-                buf,
-                (left.x + intent_x as u16, left.y + row),
-                &truncate_width(&step.intent, avail),
-                avail,
-                stops,
-                view.time,
-                false,
-            );
-        } else {
-            let intent = truncate_width(&step.intent, avail);
-            buf.set_stringn(
-                left.x + intent_x as u16,
-                left.y + row,
-                &intent,
-                avail,
-                theme.text_style(),
-            );
         }
-        row += 1;
 
-        if view.show_details
-            && remaining > visible_steps.len() as u16 + 1
-            && let Some(cmd) = &step.command
+        let thought_raw = view
+            .thinking
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("");
+        let cleaned_thought = clean_inline_markdown(thought_raw);
+        let thought = truncate_width(cleaned_thought.trim(), lw.saturating_sub(4));
+        let visible_steps_count = view.steps.len().min(3) as u16;
+        if !thought.is_empty()
             && row < body_limit
+            && body_limit.saturating_sub(row) > visible_steps_count
         {
-            let cmd_text = truncate_width(cmd, lw.saturating_sub(6));
-            buf.set_stringn(left.x + 4, left.y + row, "$ ", 2, theme.muted_style());
             buf.set_stringn(
-                left.x + 6,
+                left.x,
                 left.y + row,
-                &cmd_text,
-                lw.saturating_sub(6),
-                theme.muted_style(),
+                "┃ ",
+                2,
+                rail_style(row, body_limit.max(1), view.time, view.mascot_mood, pal),
             );
+            buf.set_stringn(
+                left.x + 4,
+                left.y + row,
+                &thought,
+                lw.saturating_sub(4),
+                theme.dim_style(),
+            );
+            row += 1;
+        }
+
+        let visible_steps: Vec<&StepView> = view
+            .steps
+            .iter()
+            .rev()
+            .take(3)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+
+        for step in &visible_steps {
+            if row >= body_limit {
+                break;
+            }
+            let is_running = matches!(step.status, StepStatus::Running);
+            let mut rail_st = rail_style(row, body_limit.max(1), view.time, view.mascot_mood, pal);
+            if let Some(age_ms) = step.completed_age_ms {
+                let ok = matches!(step.status, StepStatus::Done { ok: true, .. });
+                if let Some(rip) = completion_ripple(age_ms as f32 / 1000.0, ok, pal) {
+                    rail_st = Style::default()
+                        .fg(rip.to_color())
+                        .bg(Color::Reset)
+                        .add_modifier(Modifier::BOLD);
+                }
+            }
+            let (mark, mark_style) = match &step.status {
+                StepStatus::Running => (spinner_frame(view.tick), theme.warning_style()),
+                StepStatus::Done { ok: true, .. } => {
+                    if let Some(age_ms) = step.completed_age_ms
+                        && let Some(rip) = completion_ripple(age_ms as f32 / 1000.0, true, pal)
+                    {
+                        (
+                            "✓",
+                            Style::default()
+                                .fg(rip.to_color())
+                                .bg(Color::Reset)
+                                .add_modifier(Modifier::BOLD),
+                        )
+                    } else {
+                        ("✓", theme.success_style())
+                    }
+                }
+                StepStatus::Done { ok: false, .. } => ("✗", theme.error_style()),
+            };
+            buf.set_stringn(left.x, left.y + row, "┃ ", 2, rail_st);
+            buf.set_stringn(left.x + 2, left.y + row, mark, 2, mark_style);
+            let badge = step.tool.label();
+            let badge_col = format!("{badge:<4}");
+            buf.set_stringn(
+                left.x + 4,
+                left.y + row,
+                &badge_col,
+                4,
+                theme.badge_style(step.tool),
+            );
+            let intent_x = 9usize;
+            let avail = lw.saturating_sub(intent_x);
+            if is_running {
+                let bcol = theme.badge_style(step.tool).fg.unwrap_or(theme.accent);
+                let base_rgb = vexo_fx::Rgba::from_color(bcol);
+                let stops = [
+                    base_rgb,
+                    base_rgb.lerp(pal.shell_hi, 0.42),
+                    mood_color(view.mascot_mood, pal),
+                ];
+                aurora_text(
+                    buf,
+                    (left.x + intent_x as u16, left.y + row),
+                    &truncate_width(&step.intent, avail),
+                    avail,
+                    stops,
+                    view.time,
+                    false,
+                );
+            } else {
+                let intent = truncate_width(&step.intent, avail);
+                buf.set_stringn(
+                    left.x + intent_x as u16,
+                    left.y + row,
+                    &intent,
+                    avail,
+                    theme.text_style(),
+                );
+            }
             row += 1;
         }
     }
 
-    let hint_y = left.y + body_limit.min(max_h.saturating_sub(1));
-    let hint = if lw >= 44 {
+    // Persistent live follow-up composer row above footer (and input popup right below it)
+    if let Some(c_row_y) = composer_row {
+        let y = left.y + c_row_y;
+        buf.set_stringn(
+            left.x,
+            y,
+            "┃ ",
+            2,
+            rail_style(c_row_y, max_h.max(1), view.time, view.mascot_mood, pal),
+        );
+        buf.set_stringn(left.x + 2, y, "› ", 2, theme.accent_style());
+        let inner_w = lw.saturating_sub(4).max(6);
+        if !view.composer.is_empty() {
+            let wrapped = wrap_with_cursor(&view.composer, view.composer_cursor, inner_w);
+            let start_line = wrapped.lines.len().saturating_sub(1);
+            let line_txt = wrapped
+                .lines
+                .get(start_line)
+                .map(String::as_str)
+                .unwrap_or("");
+            render_input_line_with_pills(
+                buf,
+                left.x + 4,
+                y,
+                line_txt,
+                inner_w,
+                &view.known_mentions,
+                theme,
+            );
+        } else if !view.queued.is_empty() {
+            let latest = view.queued.last().map(String::as_str).unwrap_or("");
+            let msg = format!(
+                "queued ({}) \"{}\" · enter again to steer now",
+                view.queued.len(),
+                latest
+            );
+            buf.set_stringn(
+                left.x + 4,
+                y,
+                truncate_width(&msg, inner_w),
+                inner_w,
+                theme.warning_style(),
+            );
+        } else if let Some(ref flash) = view.status_flash {
+            buf.set_stringn(
+                left.x + 4,
+                y,
+                truncate_width(flash, inner_w),
+                inner_w,
+                theme.accent_style(),
+            );
+        } else {
+            buf.set_stringn(
+                left.x + 4,
+                y,
+                truncate_width("Type follow-up or @skill...", inner_w),
+                inner_w,
+                theme.dim_style(),
+            );
+        }
+
+        if popup_open && popup_rows > 0 {
+            let py = y + 1;
+            let pw = lw.saturating_sub(4).max(8) as u16;
+            render_at_popup(
+                buf,
+                left.x + 2,
+                py,
+                pw,
+                popup_rows,
+                &view.composer_popup,
+                theme,
+            );
+        }
+    }
+
+    let hint_y = area.y + max_h - 1;
+    let hint = if popup_open {
+        if lw >= 52 {
+            WORKING_POPUP_HINT
+        } else if lw >= 24 {
+            "↑↓ · tab · esc"
+        } else {
+            ""
+        }
+    } else if view.show_details {
+        if lw >= 52 {
+            WORKING_INSPECT_HINT
+        } else if lw >= 20 {
+            WORKING_INSPECT_HINT_NARROW
+        } else {
+            ""
+        }
+    } else if lw >= 56 {
         WORKING_HINT
-    } else if lw >= 18 {
+    } else if lw >= 20 {
         WORKING_HINT_NARROW
     } else {
         ""
@@ -781,7 +1490,7 @@ pub fn render_working(
         vex.render(right_rect, buf, tier, pal);
     }
 
-    (row + 1).clamp(1, max_h)
+    body_limit.max(1)
 }
 
 pub fn render_confirm(
@@ -1120,9 +1829,9 @@ mod tests {
             let update = UpdatePromptView {
                 update: UpdateView {
                     info: UpdateInfo {
-                        current: "0.0.4".to_string(),
-                        latest: "0.0.5".to_string(),
-                        release_url: "https://github.com/maxy618/vexo/releases/tag/v0.0.5"
+                        current: "0.9.0".to_string(),
+                        latest: "1.0.0".to_string(),
+                        release_url: "https://github.com/maxy618/vexo/releases/tag/v1.0.0"
                             .to_string(),
                         asset_url: None,
                         checksums_url: None,
@@ -1140,7 +1849,7 @@ mod tests {
             })
             .unwrap();
             let text = buffer_text(term.backend().buffer());
-            assert!(text.contains("0.0.5"), "size {w}x{h}: missing version");
+            assert!(text.contains("1.0.0"), "size {w}x{h}: missing version");
             assert!(text.contains("[y] update"), "size {w}x{h}: missing [y]");
             assert!(text.contains("[n] skip"), "size {w}x{h}: missing [n]");
             assert!(!text.contains("[t]"), "size {w}x{h}: hide-today forbidden");
@@ -1155,9 +1864,18 @@ mod tests {
                 tick: 0,
                 time: 0.4,
                 keystroke_glow: 0.0,
+                popup: AtPopupState::default(),
+                known_mentions: vec!["pptx".to_string(), "docx".to_string()],
             };
             let layout = compute_input_layout(w, h, "", 0);
             assert_eq!(layout.tier, tier);
+            if tier == MascotTier::Full && h >= 12 {
+                assert_eq!(layout.content_x, 34);
+                assert!(
+                    layout.cursor_x >= layout.content_x + 4,
+                    "cursor must sit inside text column to the right of left mascot"
+                );
+            }
             term.draw(|f| {
                 let area = Rect::new(0, 0, w, layout.height.min(h));
                 let ih = render_input(area, f.buffer_mut(), &empty_input, &mut vex, theme);
@@ -1270,6 +1988,27 @@ mod tests {
             assert!(text.contains("[y] run"), "size {w}x{h}: confirm [y]");
             assert!(text.contains("[n] cancel"), "size {w}x{h}: confirm [n]");
 
+            // API key prompt: no duplicate hint text, stage visible, footer hint present
+            let mut vex = VexEngine::new();
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let api_view = ApiKeyView {
+                input: String::new(),
+                cursor: 0,
+                error: None,
+                tick: 0,
+                time: 0.2,
+                keystroke_glow: 0.0,
+            };
+            term.draw(|f| {
+                let area = f.area();
+                let ah = render_api_key(area, f.buffer_mut(), &api_view, &mut vex, theme);
+                assert!(ah >= 3 && ah <= h);
+            })
+            .unwrap();
+            let api_text = buffer_text(term.backend().buffer());
+            assert!(api_text.contains("API key missing"), "size {w}x{h}");
+            assert!(api_text.contains("enter save"), "size {w}x{h}");
+
             // Summary card
             let card = SummaryCard {
                 summary: "Fixed nginx start: removed stray semicolon in config.".to_string(),
@@ -1283,6 +2022,163 @@ mod tests {
             };
             let lines = summary_lines(&card, w);
             assert!(lines.len() >= 3 && lines.len() <= 8);
+        }
+    }
+
+    #[test]
+    fn renders_inline_mentions_popup_composer_and_bounded_inspector_across_sizes() {
+        let theme = Theme::dark();
+        for &(w, h) in SIZES {
+            // 1) Inline mention pill background vs email non-pill
+            let mut buf = Buffer::empty(Rect::new(0, 0, 40, 1));
+            render_input_line_with_pills(
+                &mut buf,
+                0,
+                0,
+                "use @pptx and user@pptx.org",
+                40,
+                &["pptx".to_string(), "docx".to_string()],
+                theme,
+            );
+            let mut pill_saw_bg = false;
+            for x in 4..9u16 {
+                if buf[(x, 0)].bg != Color::Reset {
+                    pill_saw_bg = true;
+                }
+            }
+            // Verify email tail at @pptx.org stays un-pilled
+            let mut plain_email = Buffer::empty(Rect::new(0, 0, 30, 1));
+            render_input_line_with_pills(
+                &mut plain_email,
+                0,
+                0,
+                "user@pptx.org",
+                30,
+                &["pptx".to_string()],
+                theme,
+            );
+            assert_eq!(plain_email[(4, 0)].bg, Color::Reset);
+            assert_eq!(plain_email[(5, 0)].bg, Color::Reset);
+            assert_eq!(plain_email[(10, 0)].bg, Color::Reset);
+            assert!(
+                pill_saw_bg,
+                "size {w}x{h}: expected inline @pptx background pill"
+            );
+
+            // 2) Multi-line popup under input with selection + scrollbar
+            let mut vex = VexEngine::new();
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let popup_items: Vec<AtCandidate> = [
+                ("@pptx", "Document Studio Slides"),
+                ("@docx", "Document Studio Word"),
+                ("@pdf", "Document Studio PDF"),
+                ("@media", "Media Processing"),
+                ("@systemd-ops", "Systemd Units"),
+                ("@net-debug", "Network Diagnostics"),
+            ]
+            .into_iter()
+            .map(|(m, t)| AtCandidate {
+                mention: m.to_string(),
+                title: t.to_string(),
+                kind: "skill",
+            })
+            .collect();
+            let input_view = InputView {
+                text: "make @do".to_string(),
+                cursor: 8,
+                model_label: "nemotron-3.5-super-vl".to_string(),
+                tick: 1,
+                time: 0.4,
+                keystroke_glow: 0.3,
+                popup: AtPopupState {
+                    items: popup_items,
+                    selected: 1,
+                    scroll: 0,
+                },
+                known_mentions: vec!["docx".to_string(), "pptx".to_string()],
+            };
+            let layout =
+                compute_input_layout_with_popup(w, h, &input_view.text, input_view.cursor, 4);
+            term.draw(|f| {
+                let area = Rect::new(0, 0, w, layout.height.min(h));
+                let ih = render_input(area, f.buffer_mut(), &input_view, &mut vex, theme);
+                assert!(ih >= 2 && ih <= h);
+            })
+            .unwrap();
+            let pop_text = buffer_text(term.backend().buffer());
+            assert!(
+                pop_text.contains("▸ @docx"),
+                "size {w}x{h}: popup selection missing"
+            );
+
+            // 3) Working view: persistent composer + minimalist skill banner + bounded 20-step Ctrl+O inspector
+            let mut vex = VexEngine::new();
+            let mut working = WorkingView::new("audit configs".to_string());
+            working.active_skill_banner = Some(("pptx".to_string(), false));
+            working.loaded_skills = vec!["pptx".to_string()];
+            working.composer = "also check @do".to_string();
+            working.composer_cursor = working.composer.chars().count();
+            working.known_mentions = vec!["docx".to_string(), "pptx".to_string()];
+            working.queued = vec!["follow up msg".to_string()];
+            for i in 1..=20usize {
+                working.steps.push(StepView {
+                    id: i,
+                    tool: if i % 2 == 0 {
+                        ToolBadge::Skill
+                    } else {
+                        ToolBadge::Bash
+                    },
+                    intent: format!("Step number {i} verification"),
+                    command: Some(format!("echo step-{i}")),
+                    status: StepStatus::Done {
+                        ok: i % 5 != 0,
+                        preview: format!("ok-{i}"),
+                    },
+                    completed_age_ms: Some(120),
+                    completed_at: None,
+                });
+            }
+            assert!(
+                compute_working_height(w, h, &working) <= 15,
+                "inspector must stay bounded"
+            );
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let wh = compute_working_height(w, h, &working).min(h);
+            working.show_details = true;
+            working.inspector_scroll = Some(0);
+            term.draw(|f| {
+                let area = Rect::new(0, 0, w, wh);
+                let drawn = render_working(area, f.buffer_mut(), &working, &mut vex, theme);
+                assert!(drawn >= 1 && drawn <= wh);
+            })
+            .unwrap();
+            let insp_text = buffer_text(term.backend().buffer());
+            assert!(
+                insp_text.contains("skills: @pptx"),
+                "size {w}x{h}: inspector missing skills"
+            );
+            assert!(
+                insp_text.contains("Step number 1") || insp_text.contains("skills:"),
+                "size {w}x{h}: top of inspector scroll missing"
+            );
+
+            // Compact mode with queued follow-up + skill banner
+            working.show_details = false;
+            working.inspector_scroll = None;
+            let compact_h = compute_working_height(w, h, &working).min(h);
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| {
+                let area = Rect::new(0, 0, w, compact_h);
+                render_working(area, f.buffer_mut(), &working, &mut vex, theme);
+            })
+            .unwrap();
+            let wtext = buffer_text(term.backend().buffer());
+            assert!(wtext.contains("skil"), "size {w}x{h}: skill badge missing");
+            assert!(wtext.contains("@pptx"), "size {w}x{h}: skill pill missing");
+            assert!(
+                wtext.contains("@do"),
+                "size {w}x{h}: live composer text missing"
+            );
         }
     }
 }

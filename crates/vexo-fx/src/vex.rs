@@ -1,11 +1,19 @@
+use std::collections::VecDeque;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use vexo_protocol::ToolBadge;
 
 use crate::canvas::SubpixelCanvas;
+pub use crate::choreography::MicroBehavior;
+use crate::choreography::{
+    BehaviorSpec, EntryBurst, EyeExpr, HeadMotion, MouthExpr, PawChoreo, SkyProp, VisorFx,
+    behavior_spec,
+};
 use crate::color::{FxPalette, Rgba};
 use crate::particles::{ParticleSystem, SparkBurst};
 use crate::shaders::{aurora_text, mood_aurora, mood_color};
+use crate::skill_fx::{self, SkillKind, SkillPhase, SkillStage, accent_stops};
 use crate::spring::{Rng, Spring};
 
 pub const SLEEPY_AFTER_SECS: f32 = 12.0;
@@ -55,10 +63,10 @@ pub fn stage_layout(area: Rect) -> (Rect, Option<Rect>, MascotTier) {
     if tier == MascotTier::Hidden || area.width <= stage_w + gutter + 14 {
         return (area, None, MascotTier::Hidden);
     }
-    let left_w = area.width.saturating_sub(stage_w + gutter);
-    let left = Rect::new(area.x, area.y, left_w, area.height);
-    let right = Rect::new(area.x + left_w + gutter, area.y, stage_w, area.height);
-    (left, Some(right), tier)
+    let stage = Rect::new(area.x, area.y, stage_w, area.height);
+    let content_w = area.width.saturating_sub(stage_w + gutter);
+    let content = Rect::new(area.x + stage_w + gutter, area.y, content_w, area.height);
+    (content, Some(stage), tier)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -98,54 +106,37 @@ impl MascotMood {
             Self::Error => "oops",
         }
     }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Idle => 0,
+            Self::Typing { .. } => 1,
+            Self::WakePerk => 2,
+            Self::Sleepy => 3,
+            Self::Thinking => 4,
+            Self::WebSearch => 5,
+            Self::SysSearch => 6,
+            Self::RunningBash => 7,
+            Self::EditingFile => 8,
+            Self::TodoPlan => 9,
+            Self::Confirm => 10,
+            Self::Updating => 11,
+            Self::Celebrate => 12,
+            Self::Error => 13,
+        }
+    }
 }
 
-/// Choreographed autonomous micro-behaviors (43 distinct states across 14 moods).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MicroBehavior {
-    CuriousLook,
-    DoubleBlink,
-    HappyBounce,
-    EarWiggle,
-    YawnStretch,
-    WinkGreet,
-    CursorTrack,
-    ExcitedNod,
-    CuriousTilt,
-    RhythmBob,
-    DeepDoze,
-    SleepTwitch,
-    SnorePuff,
-    StartleJump,
-    OrbitGems,
-    IdeaSpark,
-    DeepSquint,
-    MatrixPulse,
-    SonarSweep,
-    SignalLock,
-    SatelliteTrack,
-    VisorLaser,
-    DualTargetScan,
-    DataStream,
-    WeldSparks,
-    TurboBoost,
-    CheckPulse,
-    DiffCraft,
-    PrecisionStitch,
-    SaveFlash,
-    CheckJump,
-    PlanNod,
-    AlertPulse,
-    CautiousGlance,
-    ReadyHover,
-    DataRain,
-    UpgradeCharge,
-    FireworksHop,
-    SpinCheer,
-    DoubleJumpStar,
-    GlitchShudder,
-    DizzySpiral,
-    SweatDrop,
+/// Smooth ease-in / expressive middle / ease-out envelope so behavior offsets glide organically.
+fn envelope(elapsed: f32, dur: f32) -> f32 {
+    if dur <= 0.0 {
+        return 0.0;
+    }
+    let p = (elapsed / dur).clamp(0.0, 1.0);
+    let rise = (p / 0.22).clamp(0.0, 1.0);
+    let fall = ((1.0 - p) / 0.26).clamp(0.0, 1.0);
+    let smooth = |x: f32| x * x * (3.0 - 2.0 * x);
+    smooth(rise) * smooth(fall)
 }
 
 #[derive(Debug, Clone)]
@@ -155,6 +146,9 @@ pub struct VexEngine {
     pub behavior: MicroBehavior,
     behavior_elapsed: f32,
     behavior_dur: f32,
+    recent_behaviors: [Option<MicroBehavior>; 6],
+    recent_cursor: usize,
+
     typing_combo: u8,
     last_input_time: Option<f32>,
     wake_until: f32,
@@ -177,10 +171,12 @@ pub struct VexEngine {
     gaze_y: Spring,
     antenna_x: Spring,
     antenna_y: Spring,
-    paw_l: Spring,
-    paw_r: Spring,
     shake_x: Spring,
     head_tilt: Spring,
+    paw_l_x: Spring,
+    paw_l_y: Spring,
+    paw_r_x: Spring,
+    paw_r_y: Spring,
 
     ring_cooldown: f32,
     spark_cooldown: f32,
@@ -191,6 +187,11 @@ pub struct VexEngine {
     smoke_cooldown: f32,
 
     particles: ParticleSystem,
+    skill_stage: Option<SkillStage>,
+    skill_queue: VecDeque<(String, u8, bool)>,
+    skill_loaded_pending: bool,
+    skill_variant_counters: [u8; 10],
+    skill_variants_seen: [u64; 10],
     rng: Rng,
     canvas: SubpixelCanvas,
 }
@@ -206,9 +207,11 @@ impl VexEngine {
         Self {
             time: 0.0,
             mood: MascotMood::Idle,
-            behavior: MicroBehavior::CuriousLook,
+            behavior: MicroBehavior::CuriousLookLeft,
             behavior_elapsed: 0.0,
-            behavior_dur: 1.85,
+            behavior_dur: 2.1,
+            recent_behaviors: [None; 6],
+            recent_cursor: 0,
             typing_combo: 0,
             last_input_time: None,
             wake_until: 0.0,
@@ -219,20 +222,23 @@ impl VexEngine {
             double_blink: false,
             ear_timer: 1.4,
             look_timer: 0.7,
-            look_target: (0.55, 0.0),
+            look_target: (0.45, 0.0),
             typing_side: false,
-            body_y: Spring::new(0.0, 160.0, 18.0),
+            body_y: Spring::new(0.0, 165.0, 18.0),
             squash: Spring::new(0.0, 210.0, 17.0),
-            ear_l: Spring::new(0.0, 260.0, 15.0),
-            ear_r: Spring::new(0.0, 260.0, 15.0),
-            gaze_x: Spring::new(0.0, 190.0, 21.0),
-            gaze_y: Spring::new(0.0, 190.0, 21.0),
+            ear_l: Spring::new(0.0, 245.0, 15.5),
+            ear_r: Spring::new(0.0, 245.0, 15.5),
+            gaze_x: Spring::new(0.0, 130.0, 19.0),
+            gaze_y: Spring::new(0.0, 130.0, 19.0),
             antenna_x: Spring::new(0.0, 155.0, 14.0),
             antenna_y: Spring::new(0.0, 155.0, 14.0),
-            paw_l: Spring::new(0.0, 200.0, 16.0),
-            paw_r: Spring::new(0.0, 200.0, 16.0),
             shake_x: Spring::new(0.0, 420.0, 20.0),
-            head_tilt: Spring::new(0.0, 190.0, 16.0),
+            head_tilt: Spring::new(0.0, 150.0, 16.0),
+            // 4 independent 2D paw springs: fluid, weighted, non-looping movement
+            paw_l_x: Spring::new(0.0, 145.0, 17.5),
+            paw_l_y: Spring::new(0.0, 145.0, 17.5),
+            paw_r_x: Spring::new(0.0, 145.0, 17.5),
+            paw_r_y: Spring::new(0.0, 145.0, 17.5),
             ring_cooldown: 0.2,
             spark_cooldown: 0.0,
             wisp_cooldown: 0.35,
@@ -241,9 +247,112 @@ impl VexEngine {
             star_cooldown: 0.0,
             smoke_cooldown: 0.0,
             particles: ParticleSystem::new(),
-            rng: Rng::new(0x56_45_58_33),
+            skill_stage: None,
+            skill_queue: VecDeque::new(),
+            skill_loaded_pending: false,
+            skill_variant_counters: [0; 10],
+            skill_variants_seen: [0; 10],
+            rng: Rng::new(0x56_45_58_34),
             canvas: SubpixelCanvas::new(FULL_CANVAS_COLS, FULL_CANVAS_ROWS * 2),
         }
+    }
+
+    fn next_skill_variant(&mut self, kind: SkillKind) -> u8 {
+        let idx = kind.index();
+        let v = self.skill_variant_counters[idx] % skill_fx::SKILL_VARIANTS;
+        self.skill_variant_counters[idx] =
+            (self.skill_variant_counters[idx] + 1) % skill_fx::SKILL_VARIANTS;
+        self.skill_variants_seen[idx] |= 1u64 << v;
+        v
+    }
+
+    pub fn trigger_skill_loading(&mut self, name: &str, pal: FxPalette) {
+        let clean = name.trim().trim_start_matches('@');
+        if clean.is_empty() {
+            return;
+        }
+        if let Some(ref active) = self.skill_stage {
+            if active.name.eq_ignore_ascii_case(clean) && active.phase == SkillPhase::Loading {
+                return;
+            }
+            if active.name.eq_ignore_ascii_case(clean) && active.phase == SkillPhase::Loaded {
+                return;
+            }
+        }
+        let kind = SkillKind::from_slug(clean);
+        let variant = self.next_skill_variant(kind);
+        if self.skill_stage.is_none() {
+            let stops = accent_stops(kind, pal);
+            self.skill_stage = Some(SkillStage::new_loading(clean, variant));
+            self.skill_loaded_pending = false;
+            self.body_y.impulse(-9.5);
+            self.squash.impulse(0.26);
+            self.particles
+                .spawn_ring(16.0, 11.0, 13.0, 0.8, 0.52, stops[0]);
+            self.particles
+                .spawn_pixel_star(&mut self.rng, 24.5, 4.2, stops[1], 0.9);
+        } else {
+            let already = self
+                .skill_queue
+                .iter()
+                .any(|(n, _, loaded)| n.eq_ignore_ascii_case(clean) && !*loaded);
+            if !already {
+                self.skill_queue
+                    .push_back((clean.to_string(), variant, false));
+            }
+        }
+    }
+
+    pub fn trigger_skill_loaded(&mut self, name: &str, pal: FxPalette) {
+        let clean = name.trim().trim_start_matches('@');
+        if clean.is_empty() {
+            return;
+        }
+        if let Some(ref active) = self.skill_stage
+            && active.name.eq_ignore_ascii_case(clean)
+        {
+            self.skill_loaded_pending = true;
+            return;
+        }
+        if let Some((qn, _, loaded)) = self
+            .skill_queue
+            .iter_mut()
+            .find(|(n, _, _)| n.eq_ignore_ascii_case(clean))
+        {
+            *loaded = true;
+            let _ = qn;
+            return;
+        }
+        let kind = SkillKind::from_slug(clean);
+        let variant = self.next_skill_variant(kind);
+        if self.skill_stage.is_none() {
+            let stops = accent_stops(kind, pal);
+            let mut stage = SkillStage::new_loading(clean, variant);
+            stage.loading_dur = 0.85;
+            self.skill_stage = Some(stage);
+            self.skill_loaded_pending = true;
+            self.body_y.impulse(-8.0);
+            self.particles
+                .spawn_ring(16.0, 11.0, 13.0, 0.8, 0.52, stops[0]);
+        } else {
+            self.skill_queue
+                .push_back((clean.to_string(), variant, true));
+        }
+    }
+
+    pub fn active_skill_caption(&self, pal: FxPalette) -> Option<(String, [Rgba; 3])> {
+        let st = self.skill_stage.as_ref()?;
+        let stops = accent_stops(st.kind, pal);
+        let text = match st.phase {
+            SkillPhase::Loading => format!("loading @{}", st.name),
+            SkillPhase::Loaded => format!("✓ @{} ready", st.name),
+        };
+        Some((text, stops))
+    }
+
+    #[cfg(test)]
+    pub fn skill_variants_mask(&self, kind: SkillKind) -> u64 {
+        self.skill_variants_seen[kind.index()]
     }
 
     pub fn keystroke_glow(&self) -> f32 {
@@ -259,26 +368,17 @@ impl VexEngine {
         self.keystroke_glow = 1.0;
         if was_sleepy {
             self.wake_until = self.time + WAKE_PERK_SECS;
-            self.activate_behavior(MicroBehavior::StartleJump, FxPalette::dark());
+            self.activate_behavior(MicroBehavior::StartleJump, FxPalette::dark(), false);
         }
         self.typing_combo = self.typing_combo.saturating_add(1);
         if self.time >= self.wake_until && self.typing_combo == 6 {
-            // Trigger an excited nod burst inside typing
-            self.behavior = MicroBehavior::ExcitedNod;
-            self.behavior_elapsed = 0.0;
-            self.behavior_dur = 0.9;
-            self.squash.impulse(0.45);
-            self.body_y.impulse(-9.0);
+            self.activate_behavior(MicroBehavior::ComboCelebrate, FxPalette::dark(), false);
         }
         self.typing_side = cursor_ratio >= 0.5;
     }
 
     pub fn notify_todo(&mut self) {
         self.todo_flash_until = self.time + TODO_FLASH_SECS;
-        self.body_y.impulse(-15.0);
-        self.squash.impulse(0.45);
-        self.ear_l.impulse(-13.0);
-        self.ear_r.impulse(-13.0);
         let pal = FxPalette::dark();
         self.particles
             .spawn_ring(16.0, 11.0, 13.0, 0.8, 0.55, pal.success);
@@ -293,8 +393,6 @@ impl VexEngine {
                 speed: 11.5,
             },
         );
-        self.particles
-            .spawn_text_tag(&mut self.rng, 24.5, 2.0, "✓", pal.success);
     }
 
     pub fn compute_input_mood(&self, cursor_ratio: f32) -> MascotMood {
@@ -331,258 +429,23 @@ impl VexEngine {
         }
         match running_tool {
             Some(ToolBadge::Web) => MascotMood::WebSearch,
-            Some(ToolBadge::Find | ToolBadge::Ctx | ToolBadge::Logs) => MascotMood::SysSearch,
-            Some(ToolBadge::Bash) => MascotMood::RunningBash,
+            Some(ToolBadge::Find | ToolBadge::Ctx | ToolBadge::Logs | ToolBadge::Gui) => {
+                MascotMood::SysSearch
+            }
+            Some(ToolBadge::Bash | ToolBadge::Code) => MascotMood::RunningBash,
             Some(ToolBadge::File) => MascotMood::EditingFile,
-            Some(ToolBadge::Todo) => MascotMood::TodoPlan,
+            Some(ToolBadge::Todo | ToolBadge::Skill) => MascotMood::TodoPlan,
             Some(ToolBadge::Finish) => MascotMood::Celebrate,
             None => MascotMood::Thinking,
         }
     }
 
-    fn behaviors_for_mood(mood: MascotMood) -> &'static [MicroBehavior] {
-        use MicroBehavior::*;
-        match mood {
-            MascotMood::Idle => &[
-                CuriousLook,
-                DoubleBlink,
-                HappyBounce,
-                EarWiggle,
-                YawnStretch,
-                WinkGreet,
-            ],
-            MascotMood::Typing { .. } => &[CursorTrack, ExcitedNod, CuriousTilt, RhythmBob],
-            MascotMood::WakePerk => &[StartleJump],
-            MascotMood::Sleepy => &[DeepDoze, SleepTwitch, SnorePuff],
-            MascotMood::Thinking => &[OrbitGems, IdeaSpark, DeepSquint, MatrixPulse],
-            MascotMood::WebSearch => &[SonarSweep, SignalLock, SatelliteTrack],
-            MascotMood::SysSearch => &[VisorLaser, DualTargetScan, DataStream],
-            MascotMood::RunningBash => &[WeldSparks, TurboBoost, CheckPulse],
-            MascotMood::EditingFile => &[DiffCraft, PrecisionStitch, SaveFlash],
-            MascotMood::TodoPlan => &[CheckJump, PlanNod],
-            MascotMood::Confirm => &[AlertPulse, CautiousGlance, ReadyHover],
-            MascotMood::Updating => &[DataRain, UpgradeCharge],
-            MascotMood::Celebrate => &[FireworksHop, SpinCheer, DoubleJumpStar],
-            MascotMood::Error => &[GlitchShudder, DizzySpiral, SweatDrop],
-        }
+    pub fn behaviors_for_mood(mood: MascotMood) -> &'static [MicroBehavior] {
+        MicroBehavior::behaviors_for_mood_index(mood.index())
     }
 
-    fn behavior_duration(behavior: MicroBehavior) -> f32 {
-        use MicroBehavior::*;
-        match behavior {
-            IdeaSpark => 1.45,
-            DeepSquint => 1.85,
-            MatrixPulse => 1.55,
-            SignalLock => 1.35,
-            DualTargetScan => 1.5,
-            TurboBoost => 1.25,
-            SpinCheer => 1.2,
-            DoubleJumpStar => 1.15,
-            SweatDrop => 1.65,
-            DizzySpiral => 1.45,
-            WinkGreet => 1.2,
-            YawnStretch => 1.75,
-            SnorePuff => 1.65,
-            SaveFlash => 1.25,
-            _ => 1.75,
-        }
-    }
-
-    fn trigger_behavior_effect(&mut self, behavior: MicroBehavior, pal: FxPalette) {
-        use MicroBehavior::*;
-        let mc = mood_color(self.mood, pal);
-        match behavior {
-            HappyBounce | CheckJump => {
-                self.body_y.impulse(-12.0);
-                self.squash.impulse(0.35);
-            }
-            EarWiggle | CuriousTilt | PlanNod => {}
-            DoubleBlink => {
-                self.blink_phase = 0.11;
-                self.double_blink = true;
-            }
-            YawnStretch => {
-                self.squash.impulse(-0.38);
-                self.body_y.impulse(-7.0);
-                self.particles
-                    .spawn_smoke(&mut self.rng, 22.0, 8.5, pal.muted.with_alpha(0.65));
-                self.particles
-                    .spawn_text_tag(&mut self.rng, 23.0, 3.0, "z", pal.muted);
-            }
-            WinkGreet => {
-                self.ear_l.impulse(-14.0);
-                self.body_y.impulse(-8.0);
-                self.particles
-                    .spawn_pixel_star(&mut self.rng, 24.5, 6.0, pal.accent, 0.85);
-            }
-            ExcitedNod => {
-                self.squash.impulse(0.4);
-                self.body_y.impulse(-8.0);
-                self.particles
-                    .spawn_pixel_star(&mut self.rng, 6.5, 5.5, pal.warning, 0.75);
-            }
-            SnorePuff => {
-                self.particles
-                    .spawn_smoke(&mut self.rng, 23.0, 12.0, pal.muted.with_alpha(0.65));
-            }
-            StartleJump => {
-                self.body_y.impulse(-20.0);
-                self.squash.impulse(0.5);
-                self.ear_l.impulse(-15.0);
-                self.ear_r.impulse(-15.0);
-                self.particles
-                    .spawn_ring(16.0, 11.0, 12.0, 0.8, 0.48, pal.warning);
-                self.particles
-                    .spawn_text_tag(&mut self.rng, 24.0, 1.5, "!", pal.warning);
-            }
-            OrbitGems => {
-                self.body_y.impulse(-5.0);
-            }
-            IdeaSpark => {
-                self.body_y.impulse(-16.0);
-                self.squash.impulse(0.45);
-                self.ear_l.impulse(-16.0);
-                self.ear_r.impulse(-16.0);
-                self.particles
-                    .spawn_pixel_star(&mut self.rng, 16.0, 2.0, pal.warning, 1.05);
-                self.particles
-                    .spawn_pixel_star(&mut self.rng, 23.5, 5.0, pal.accent, 0.9);
-                self.particles
-                    .spawn_ring(16.0, 11.0, 12.0, 0.8, 0.45, pal.warning);
-            }
-            DeepSquint => {
-                self.head_tilt.impulse(8.0);
-            }
-            MatrixPulse => {
-                self.ring_cooldown = 0.0;
-            }
-            SonarSweep => {
-                self.particles
-                    .spawn_ring(16.0, 11.0, 13.0, 0.8, 0.65, pal.web);
-            }
-            SignalLock => {
-                self.body_y.impulse(-6.0);
-                self.particles
-                    .spawn_pixel_star(&mut self.rng, 25.0, 6.0, pal.web, 0.9);
-            }
-            SatelliteTrack => {
-                self.antenna_x.impulse(10.0);
-            }
-            VisorLaser => {
-                self.ear_l.impulse(-8.0);
-            }
-            DualTargetScan => {
-                self.antenna_y.impulse(-7.0);
-            }
-            DataStream => {
-                self.particles
-                    .spawn_ring(16.0, 11.0, 12.0, 0.8, 0.55, pal.find);
-            }
-            WeldSparks | TurboBoost | PrecisionStitch => {
-                self.squash.impulse(0.35);
-                self.spark_cooldown = 0.0;
-            }
-            CheckPulse => {
-                self.body_y.impulse(-10.0);
-                self.particles
-                    .spawn_pixel_star(&mut self.rng, 24.5, 6.0, pal.success, 0.85);
-            }
-            DiffCraft => {
-                self.spark_cooldown = 0.0;
-            }
-            SaveFlash => {
-                self.body_y.impulse(-8.0);
-                self.particles
-                    .spawn_text_tag(&mut self.rng, 24.5, 4.0, "✓", pal.success);
-                self.particles
-                    .spawn_pixel_star(&mut self.rng, 24.5, 5.0, pal.success, 0.85);
-            }
-            AlertPulse => {
-                self.body_y.impulse(-9.0);
-                self.ear_l.impulse(-12.0);
-                self.ear_r.impulse(-12.0);
-                self.particles
-                    .spawn_ring(16.0, 11.0, 12.0, 0.8, 0.45, pal.warning);
-                self.particles
-                    .spawn_text_tag(&mut self.rng, 24.0, 2.0, "!", pal.warning);
-            }
-            CautiousGlance => {
-                self.head_tilt.impulse(-6.0);
-            }
-            ReadyHover => {
-                self.body_y.impulse(-6.0);
-            }
-            UpgradeCharge => {
-                self.particles
-                    .spawn_ring(16.0, 11.0, 13.0, 0.8, 0.55, pal.accent);
-            }
-            FireworksHop => {
-                self.body_y.impulse(-18.0);
-                self.squash.impulse(0.55);
-                self.ear_l.impulse(-15.0);
-                self.ear_r.impulse(-15.0);
-                self.particles
-                    .spawn_ring(16.0, 11.0, 13.0, 0.85, 0.55, pal.success);
-                self.particles.spawn_fireworks(
-                    &mut self.rng,
-                    16.0,
-                    10.5,
-                    18.5,
-                    [pal.success, pal.warning, pal.coral, pal.accent],
-                    14,
-                );
-            }
-            SpinCheer => {
-                self.body_y.impulse(-12.0);
-                self.particles
-                    .spawn_ring(16.0, 11.0, 13.0, 0.85, 0.55, pal.accent);
-                self.particles.spawn_fireworks(
-                    &mut self.rng,
-                    16.0,
-                    10.5,
-                    18.5,
-                    [pal.accent, pal.success, pal.warning, pal.cheek],
-                    12,
-                );
-            }
-            DoubleJumpStar => {
-                self.body_y.impulse(-22.0);
-                self.squash.impulse(0.62);
-                self.particles
-                    .spawn_pixel_star(&mut self.rng, 7.0, 4.0, pal.warning, 0.95);
-                self.particles
-                    .spawn_pixel_star(&mut self.rng, 25.0, 4.0, pal.success, 0.95);
-                self.particles.spawn_fireworks(
-                    &mut self.rng,
-                    16.0,
-                    10.0,
-                    18.5,
-                    [pal.success, pal.warning, pal.coral, pal.accent],
-                    14,
-                );
-            }
-            GlitchShudder | DizzySpiral => {
-                self.shake_x.impulse(22.0);
-                self.body_y.impulse(7.0);
-                self.ear_l.impulse(12.0);
-                self.ear_r.impulse(12.0);
-                for _ in 0..4 {
-                    let x = 16.0 + self.rng.range(-4.5, 4.5);
-                    let life = self.rng.range(0.55, 0.95);
-                    self.particles
-                        .spawn_wisp(&mut self.rng, x, 6.0, pal.error, life);
-                }
-            }
-            SweatDrop => {
-                self.body_y.impulse(5.0);
-                self.head_tilt.impulse(-7.0);
-                self.particles
-                    .spawn_smoke(&mut self.rng, 23.0, 15.0, pal.muted.with_alpha(0.55));
-            }
-            _ => {
-                let _ = mc;
-            }
-        }
+    pub fn force_behavior(&mut self, behavior: MicroBehavior, pal: FxPalette) {
+        self.activate_behavior(behavior, pal, true);
     }
 
     pub fn set_mood(&mut self, next: MascotMood, pal: FxPalette) {
@@ -590,10 +453,21 @@ impl VexEngine {
             self.mood = next;
             return;
         }
+        let prev_mood = self.mood;
         self.mood = next;
         self.typing_combo = 0;
-        let first = Self::behaviors_for_mood(next)[0];
-        self.activate_behavior(first, pal);
+        if prev_mood.index() != next.index() {
+            self.recent_behaviors = [None; 6];
+            self.recent_cursor = 0;
+        }
+        let list = Self::behaviors_for_mood(next);
+        let first = if list.len() > 2 {
+            let idx = self.rng.range(0.0, list.len() as f32) as usize;
+            list[idx.min(list.len() - 1)]
+        } else {
+            list[0]
+        };
+        self.activate_behavior(first, pal, true);
     }
 
     pub fn steer_mood(&mut self, next: MascotMood, pal: FxPalette) {
@@ -604,29 +478,134 @@ impl VexEngine {
         }
     }
 
-    fn activate_behavior(&mut self, behavior: MicroBehavior, pal: FxPalette) {
+    fn activate_behavior(&mut self, behavior: MicroBehavior, pal: FxPalette, allow_override: bool) {
+        if behavior == self.behavior && self.behavior_elapsed > 0.05 && !allow_override {
+            return;
+        }
+        let spec = behavior_spec(behavior);
         self.behavior = behavior;
         self.behavior_elapsed = 0.0;
-        self.behavior_dur = Self::behavior_duration(behavior);
-        self.trigger_behavior_effect(behavior, pal);
+        self.behavior_dur = (spec.base_dur * self.rng.range(1.1, 1.6)).clamp(2.2, 5.4);
+        self.remember_behavior(behavior);
+        self.trigger_entry(spec.entry, pal);
+    }
+
+    fn remember_behavior(&mut self, b: MicroBehavior) {
+        self.recent_behaviors[self.recent_cursor] = Some(b);
+        self.recent_cursor = (self.recent_cursor + 1) % self.recent_behaviors.len();
+    }
+
+    fn is_recent(&self, b: MicroBehavior) -> bool {
+        self.recent_behaviors.contains(&Some(b))
     }
 
     fn pick_next_behavior(&mut self, pal: FxPalette) {
         let list = Self::behaviors_for_mood(self.mood);
         if list.len() <= 1 {
-            self.activate_behavior(list[0], pal);
+            self.activate_behavior(list[0], pal, true);
             return;
         }
-        let idx_raw = self.rng.range(0.0, list.len() as f32) as usize;
-        let mut idx = idx_raw.min(list.len() - 1);
-        if list[idx] == self.behavior {
-            idx = (idx + 1) % list.len();
+        // Shuffle-bag selection avoiding recent history so animations never feel like a short loop.
+        let mut candidates: Vec<MicroBehavior> = list
+            .iter()
+            .copied()
+            .filter(|&b| b != self.behavior && !self.is_recent(b))
+            .collect();
+        if candidates.is_empty() {
+            candidates = list
+                .iter()
+                .copied()
+                .filter(|&b| b != self.behavior)
+                .collect();
         }
-        self.activate_behavior(list[idx], pal);
+        if candidates.is_empty() {
+            candidates = list.to_vec();
+        }
+        let idx = (self.rng.range(0.0, candidates.len() as f32) as usize).min(candidates.len() - 1);
+        self.activate_behavior(candidates[idx], pal, true);
     }
 
     fn mood_is_same_variant(&self, next: MascotMood) -> bool {
         std::mem::discriminant(&self.mood) == std::mem::discriminant(&next)
+    }
+
+    fn trigger_entry(&mut self, entry: EntryBurst, pal: FxPalette) {
+        match entry {
+            EntryBurst::None => {}
+            EntryBurst::HopImpulse => {
+                self.body_y.impulse(-11.0);
+                self.squash.impulse(0.34);
+            }
+            EntryBurst::StarBurst => {
+                self.body_y.impulse(-14.0);
+                self.squash.impulse(0.42);
+                self.ear_l.impulse(-12.0);
+                self.ear_r.impulse(-12.0);
+                self.particles
+                    .spawn_pixel_star(&mut self.rng, 16.0, 2.5, pal.warning, 0.95);
+                self.particles
+                    .spawn_pixel_star(&mut self.rng, 22.5, 5.5, pal.accent, 0.85);
+            }
+            EntryBurst::RingPulse => {
+                self.particles
+                    .spawn_ring(16.0, 11.0, 12.5, 0.8, 0.58, mood_color(self.mood, pal));
+            }
+            EntryBurst::ErrorShudder => {
+                self.shake_x.impulse(20.0);
+                self.body_y.impulse(7.0);
+                self.ear_l.impulse(11.0);
+                self.ear_r.impulse(11.0);
+            }
+            EntryBurst::GemsBurst => {
+                self.body_y.impulse(-5.0);
+                self.particles
+                    .spawn_ring(16.0, 11.0, 13.0, 0.8, 0.55, pal.accent);
+            }
+            EntryBurst::AlertRing => {
+                self.body_y.impulse(-12.0);
+                self.ear_l.impulse(-13.0);
+                self.ear_r.impulse(-13.0);
+                self.particles
+                    .spawn_ring(16.0, 11.0, 12.5, 0.8, 0.48, pal.warning);
+                self.particles
+                    .spawn_text_tag(&mut self.rng, 25.5, 1.8, "!", pal.warning);
+            }
+            EntryBurst::SaveSpark => {
+                self.body_y.impulse(-8.0);
+                self.particles
+                    .spawn_text_tag(&mut self.rng, 25.5, 3.2, "✓", pal.success);
+                self.particles
+                    .spawn_pixel_star(&mut self.rng, 6.5, 5.5, pal.success, 0.8);
+            }
+            EntryBurst::FireworksBurst => {
+                self.body_y.impulse(-18.0);
+                self.squash.impulse(0.52);
+                self.ear_l.impulse(-15.0);
+                self.ear_r.impulse(-15.0);
+                self.particles
+                    .spawn_ring(16.0, 11.0, 13.5, 0.85, 0.55, pal.success);
+                self.particles.spawn_fireworks(
+                    &mut self.rng,
+                    16.0,
+                    10.5,
+                    18.6,
+                    [pal.success, pal.warning, pal.coral, pal.accent],
+                    14,
+                );
+            }
+            EntryBurst::ConfettiBurst => {
+                self.body_y.impulse(-13.0);
+                self.squash.impulse(0.42);
+                self.particles.spawn_fireworks(
+                    &mut self.rng,
+                    16.0,
+                    10.0,
+                    18.6,
+                    [pal.accent, pal.success, pal.warning, pal.cheek],
+                    12,
+                );
+            }
+        }
     }
 
     pub fn step(&mut self, dt: f32, palette: FxPalette) {
@@ -641,6 +620,14 @@ impl VexEngine {
         if self.behavior_elapsed >= self.behavior_dur {
             self.pick_next_behavior(palette);
         }
+
+        let spec = behavior_spec(self.behavior);
+        let env = envelope(self.behavior_elapsed, self.behavior_dur);
+        let prog = if self.behavior_dur > 0.0 {
+            (self.behavior_elapsed / self.behavior_dur).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
 
         // Natural blink timer
         if self.blink_phase > 0.0 {
@@ -659,14 +646,14 @@ impl VexEngine {
                 if self.rng.bool_with(0.25) {
                     self.double_blink = true;
                 }
-                self.blink_timer = self.rng.range(2.4, 4.8);
+                self.blink_timer = self.rng.range(2.6, 5.2);
             }
         }
 
-        // Independent ear flicks & gaze targets
+        // Independent ear flicks & smooth gaze targets
         self.ear_timer -= d;
         if self.ear_timer <= 0.0 {
-            self.ear_timer = self.rng.range(1.0, 2.4);
+            self.ear_timer = self.rng.range(1.1, 2.6);
             if self.rng.bool_with(0.5) {
                 self.ear_l.impulse(-11.0);
             } else {
@@ -675,127 +662,285 @@ impl VexEngine {
         }
         self.look_timer -= d;
         if self.look_timer <= 0.0 {
-            self.look_timer = self.rng.range(1.1, 2.2);
+            self.look_timer = self.rng.range(1.4, 3.0);
             self.look_target = match &self.mood {
                 MascotMood::Idle | MascotMood::Sleepy => {
                     let r = self.rng.range(0.0, 1.0);
-                    if r < 0.35 {
+                    if r < 0.32 {
                         (-1.0, 0.0)
-                    } else if r < 0.70 {
+                    } else if r < 0.64 {
                         (1.0, 0.0)
-                    } else if r < 0.85 {
+                    } else if r < 0.82 {
                         (0.0, -1.0)
                     } else {
                         (0.0, 1.0)
                     }
                 }
                 MascotMood::Typing { cursor_ratio, .. } => {
-                    let gx = (*cursor_ratio * 2.0 - 1.0).clamp(-1.0, 1.0) * 1.0;
+                    let gx = (*cursor_ratio * 2.0 - 1.0).clamp(-1.0, 1.0);
                     (
                         gx,
-                        if self.behavior == MicroBehavior::CuriousTilt {
-                            -1.0
-                        } else {
-                            1.0
+                        match spec.head {
+                            HeadMotion::LookUp | HeadMotion::LookDown => -1.0,
+                            _ => 0.5,
                         },
                     )
                 }
                 MascotMood::Thinking => {
-                    let a = self.time * 2.1;
-                    (a.cos() * 1.0, a.sin() * 0.7 - 0.3)
+                    let a = self.time * 1.85;
+                    (a.cos(), a.sin() * 0.65 - 0.25)
                 }
                 MascotMood::WebSearch => {
-                    let a = self.time * 3.0;
-                    (a.cos() * 1.0, a.sin() * 0.5)
+                    let a = self.time * 2.6;
+                    (a.cos(), a.sin() * 0.45)
                 }
-                MascotMood::SysSearch => ((self.time * 4.4).sin() * 1.0, 0.0),
-                MascotMood::RunningBash => (0.4, 1.0),
-                MascotMood::EditingFile => ((self.time * 2.8).sin() * 0.8, 0.7),
-                MascotMood::TodoPlan | MascotMood::Celebrate => (0.0, -0.4),
+                MascotMood::SysSearch => match spec.head {
+                    HeadMotion::LookLeft | HeadMotion::TiltLeft => (-1.0, 0.0),
+                    HeadMotion::LookRight | HeadMotion::TiltRight => (1.0, 0.0),
+                    _ => ((self.time * 3.8).sin() * 0.9, 0.0),
+                },
+                MascotMood::RunningBash => (0.8, 0.6),
+                MascotMood::EditingFile => match spec.head {
+                    HeadMotion::LookLeft | HeadMotion::TiltLeft => (-1.0, 0.5),
+                    HeadMotion::LookRight | HeadMotion::TiltRight => (1.0, 0.5),
+                    _ => ((self.time * 2.4).sin() * 0.75, 0.75),
+                },
+                MascotMood::TodoPlan | MascotMood::Celebrate => (0.0, -0.25),
                 MascotMood::Confirm | MascotMood::WakePerk => (0.0, 0.0),
-                MascotMood::Updating => (0.0, 1.0),
-                MascotMood::Error => (self.rng.range(-1.0, 1.0), 0.5),
+                MascotMood::Updating => match spec.head {
+                    HeadMotion::LookDown => (0.0, 1.0),
+                    _ => (0.0, -0.5),
+                },
+                MascotMood::Error => (self.rng.range(-0.9, 0.9), 0.4),
             };
         }
 
-        // Behavior-specific motion targets
-        let (ear_target, bob_target, tilt_target) = match (self.mood, self.behavior) {
-            (MascotMood::Sleepy, _) | (_, MicroBehavior::DeepDoze) => (1.0, 1.45, 5.0),
-            (_, MicroBehavior::SleepTwitch) => (0.45, 1.0, -4.0),
-            (_, MicroBehavior::SnorePuff) => (1.0, 1.05 + 0.25 * (self.time * 2.2).sin(), 3.0),
-            (MascotMood::Idle, MicroBehavior::HappyBounce) => {
-                (-0.7, -(self.time * 6.0).sin().abs() * 1.25, 0.0)
+        // Compose head & body motion from spec + smooth envelope
+        let (mut ear_target, mut bob_target, mut tilt_target) = (0.0f32, 0.0f32, 0.0f32);
+        let mut squash_target = 0.0f32;
+
+        match spec.head {
+            HeadMotion::CalmDrift => {
+                bob_target = (self.time * 2.1).sin() * 0.35 * (0.4 + 0.6 * env);
+                tilt_target = (self.time * 1.3).cos() * 2.0 * env;
             }
-            (MascotMood::Idle, MicroBehavior::YawnStretch) => (-1.0, -0.4, 0.0),
-            (MascotMood::Idle, MicroBehavior::CuriousTilt) => (-0.6, -0.3, -6.0),
-            (MascotMood::Idle, MicroBehavior::WinkGreet) => {
-                (-0.9, -(self.time * 5.2).sin().abs() * 0.8, -4.0)
+            HeadMotion::LookLeft => {
+                tilt_target = -4.5 * env;
+                bob_target = -0.25 * env;
+                ear_target = -0.35 * env;
             }
-            (MascotMood::Thinking, MicroBehavior::IdeaSpark) => {
-                (-1.0, -1.4 + (self.time * 9.0).sin() * 0.35, -5.0)
+            HeadMotion::LookRight => {
+                tilt_target = 4.5 * env;
+                bob_target = -0.25 * env;
+                ear_target = -0.35 * env;
             }
-            (MascotMood::Thinking, MicroBehavior::DeepSquint) => (0.25, 0.2, 6.0),
-            (MascotMood::Thinking, MicroBehavior::MatrixPulse) => (-0.4, -0.4, 0.0),
-            (MascotMood::WebSearch, _) => (-0.5, (self.time * 5.0).sin() * 0.65, 0.0),
-            (MascotMood::RunningBash, MicroBehavior::TurboBoost) => {
-                (-0.8, -0.8 + (self.time * 18.0).sin() * 0.35, 0.0)
+            HeadMotion::LookUp => {
+                tilt_target = -2.0 * env;
+                bob_target = -1.15 * env;
+                ear_target = -0.75 * env;
             }
-            (MascotMood::RunningBash, _) => (-0.35, (self.time * 15.0).sin() * 0.25, 0.0),
-            (MascotMood::EditingFile, MicroBehavior::PrecisionStitch) => (-0.5, 0.1, -5.0),
-            (MascotMood::TodoPlan | MascotMood::Celebrate, MicroBehavior::SpinCheer) => {
-                (-0.9, -(self.time * 8.5).sin().abs() * 1.5, 4.0)
+            HeadMotion::LookDown => {
+                tilt_target = 2.0 * env;
+                bob_target = 0.65 * env;
+                ear_target = 0.4 * env;
             }
-            (MascotMood::TodoPlan | MascotMood::Celebrate, MicroBehavior::DoubleJumpStar) => {
-                (-0.9, -(self.time * 7.8).sin().abs() * 1.7, -3.0)
+            HeadMotion::TiltLeft => {
+                tilt_target = -6.5 * env;
+                bob_target = -0.3 * env;
+                ear_target = -0.55 * env;
             }
-            (MascotMood::TodoPlan | MascotMood::Celebrate, _) => {
-                (-0.7, -(self.time * 6.5).sin().abs() * 1.25, 0.0)
+            HeadMotion::TiltRight => {
+                tilt_target = 6.5 * env;
+                bob_target = -0.3 * env;
+                ear_target = -0.55 * env;
             }
-            (MascotMood::Confirm | MascotMood::WakePerk, _) => {
-                (-0.8, (self.time * 5.0).sin() * 0.7, 0.0)
+            HeadMotion::GentleNod => {
+                tilt_target = 2.8 * (prog * std::f32::consts::TAU).sin() * env;
+                bob_target = 0.6 * env;
             }
-            (MascotMood::Error, MicroBehavior::SweatDrop) => (0.35, 0.75, -4.0),
-            (MascotMood::Error, _) => (0.85, 0.85, (self.time * 17.0).sin() * 4.5),
-            (MascotMood::Typing { .. }, MicroBehavior::CuriousTilt) => (-0.4, -0.2, -5.0),
-            (MascotMood::Typing { .. }, _) => (0.0, 0.0, 0.0),
-            _ => (0.0, (self.time * 2.2).sin() * 0.45, 0.0),
-        };
+            HeadMotion::EagerBounce => {
+                bob_target = -(self.time * 6.5).sin().abs() * 1.25 * env;
+                ear_target = -0.8 * env;
+            }
+            HeadMotion::Hop => {
+                bob_target = -(prog * std::f32::consts::PI).sin() * 1.85;
+                ear_target = -0.85 * env;
+                squash_target = 0.22 * (prog * std::f32::consts::TAU).cos() * env;
+            }
+            HeadMotion::DoubleJump => {
+                let h = (prog * 2.0 * std::f32::consts::PI).sin();
+                bob_target = -h.abs() * 1.95;
+                ear_target = -0.95;
+                squash_target = 0.28 * (prog * 2.0 * std::f32::consts::TAU).cos();
+            }
+            HeadMotion::SpinBounce => {
+                bob_target = -(self.time * 7.8).sin().abs() * 1.45 * env;
+                tilt_target = (self.time * 5.2).sin() * 5.5 * env;
+                ear_target = -0.9 * env;
+            }
+            HeadMotion::YawnStretch => {
+                bob_target = -0.5 * env;
+                tilt_target = -1.5 * (prog * std::f32::consts::PI).sin();
+                ear_target = -env;
+                squash_target = -0.26 * env;
+            }
+            HeadMotion::TurboVibrate => {
+                bob_target = (self.time * 16.0).sin() * 0.28;
+                ear_target = -0.45;
+            }
+            HeadMotion::Shudder => {
+                bob_target = 0.65 * env;
+                tilt_target = (self.time * 19.0).sin() * 4.8 * env;
+                ear_target = 0.2 * env;
+            }
+            HeadMotion::HeadShake => {
+                tilt_target = (prog * 3.0 * std::f32::consts::PI).sin() * 5.5 * env;
+                ear_target = -0.2;
+            }
+            HeadMotion::LeanForward => {
+                bob_target = -0.45 * env;
+                tilt_target = 2.5 * env;
+                ear_target = -0.4 * env;
+            }
+            HeadMotion::LeanBack => {
+                bob_target = 0.85 * env;
+                tilt_target = -4.0 * env;
+                ear_target = 0.85 * env;
+            }
+            HeadMotion::Ascend => {
+                bob_target = -1.25 * (prog * std::f32::consts::PI).sin();
+                ear_target = -0.8 * env;
+            }
+            HeadMotion::Descend => {
+                bob_target = 0.85 * env;
+                ear_target = 0.45 * env;
+            }
+            HeadMotion::TuckDrowsy => {
+                bob_target = 1.15 + 0.22 * (self.time * 1.9).sin();
+                tilt_target = 3.8 * env;
+                ear_target = 0.95;
+                squash_target = 0.14 + 0.03 * (self.time * 1.4).sin();
+            }
+            HeadMotion::SquintHunch => {
+                bob_target = 0.25 * env;
+                tilt_target = 5.5 * env;
+                ear_target = 0.2;
+            }
+            HeadMotion::SaluteBow => {
+                bob_target = 0.5 * env;
+                tilt_target = -4.2 * env;
+                ear_target = -0.6 * env;
+            }
+            HeadMotion::MarchRight => {
+                bob_target = -(self.time * 5.2).sin().abs() * 0.95 * env;
+                tilt_target = 3.8 * env;
+                ear_target = -0.45 * env;
+            }
+            HeadMotion::MarchLeft => {
+                bob_target = -(self.time * 5.2).sin().abs() * 0.95 * env;
+                tilt_target = -3.8 * env;
+                ear_target = -0.45 * env;
+            }
+            HeadMotion::HighPeak => {
+                bob_target = -(prog * std::f32::consts::PI).sin() * 2.05;
+                ear_target = -env;
+                squash_target = -0.12 * env;
+            }
+            HeadMotion::SlowTwirl => {
+                bob_target = -(self.time * 6.2).sin().abs() * 1.35 * env;
+                tilt_target = (self.time * 4.2).sin() * 6.2 * env;
+                ear_target = -0.95 * env;
+            }
+        }
+
+        if self.mood == MascotMood::Sleepy && spec.head != HeadMotion::TuckDrowsy {
+            ear_target = ear_target.max(0.85);
+            bob_target = 1.05 + 0.22 * (self.time * 2.0).sin();
+        }
+        if self.mood == MascotMood::Error && spec.head != HeadMotion::Shudder {
+            ear_target = 0.65;
+            tilt_target += (self.time * 17.0).sin() * 3.5 * env;
+        }
+
         self.ear_l.target = ear_target;
         self.ear_r.target = ear_target;
         self.body_y.target = bob_target;
         self.head_tilt.target = tilt_target;
-
-        self.squash.target = match (self.mood, self.behavior) {
-            (_, MicroBehavior::YawnStretch) => -0.22,
-            (MascotMood::Typing { .. }, _) if self.keystroke_glow > 0.4 => 0.16,
-            (MascotMood::Sleepy, _) => 0.14 + (self.time * 1.4).sin() * 0.04,
-            _ => 0.0,
-        };
+        if squash_target == 0.0
+            && matches!(self.mood, MascotMood::Typing { .. })
+            && self.keystroke_glow > 0.4
+        {
+            squash_target = 0.14;
+        }
+        self.squash.target = squash_target;
 
         self.gaze_x.target = self.look_target.0;
         self.gaze_y.target = self.look_target.1;
-        self.antenna_x.target = ((self.time * 3.2).sin() * 0.6) - self.body_y.vel * 0.04;
-        self.antenna_y.target = ((self.time * 2.4).cos() * 0.4) - self.body_y.vel * 0.03;
+        self.antenna_x.target = ((self.time * 3.1).sin() * 0.55) - self.body_y.vel * 0.035;
+        self.antenna_y.target = ((self.time * 2.3).cos() * 0.35) - self.body_y.vel * 0.03;
 
-        let (p_l, p_r) = match self.mood {
-            MascotMood::Celebrate | MascotMood::TodoPlan => {
-                let w = (self.time * 11.0).sin() * 1.0;
-                (-2.5 + w, -2.5 - w)
-            }
-            MascotMood::Sleepy => (1.4, 1.4),
-            MascotMood::Error => (1.6, 1.6),
-            MascotMood::RunningBash => {
-                let tap = (self.time * 18.0).sin() * 0.6;
-                (-0.9 + tap, -0.9 - tap)
-            }
-            _ => {
-                let w = (self.time * 2.5).sin() * 0.35;
-                (w, -w)
-            }
-        };
-        self.paw_l.target = p_l;
-        self.paw_r.target = p_r;
+        // Articulated 2-paw choreography targets
+        let (mut plx, mut ply, mut prx, mut pry) =
+            self.compute_paw_targets(spec.paws, self.behavior_elapsed, prog, env);
+        if let Some(ref st) = self.skill_stage {
+            let (slx, sly, srx, sry) = skill_fx::paw_offsets(st);
+            plx += slx;
+            ply += sly;
+            prx += srx;
+            pry += sry;
+        }
+        self.paw_l_x.target = plx;
+        self.paw_l_y.target = ply;
+        self.paw_r_x.target = prx;
+        self.paw_r_y.target = pry;
         self.shake_x.target = 0.0;
+
+        // Advance active per-skill animation stage (loading -> loaded -> queue)
+        if let Some(mut st) = self.skill_stage.take() {
+            st.elapsed += d;
+            if st.phase == SkillPhase::Loading {
+                let max_wait = if self.skill_loaded_pending {
+                    st.loading_dur
+                } else {
+                    2.4
+                };
+                if st.elapsed >= max_wait {
+                    st.phase = SkillPhase::Loaded;
+                    st.elapsed = 0.0;
+                    st.transitioned_loaded = true;
+                    self.skill_loaded_pending = false;
+                    self.body_y.impulse(-12.0);
+                    self.squash.impulse(0.38);
+                    let stops = accent_stops(st.kind, palette);
+                    self.particles
+                        .spawn_ring(16.0, 11.0, 13.5, 0.8, 0.55, stops[0]);
+                    self.particles
+                        .spawn_pixel_star(&mut self.rng, 23.0, 3.2, stops[1], 0.95);
+                    self.particles
+                        .spawn_pixel_star(&mut self.rng, 9.0, 3.2, stops[2], 0.9);
+                }
+                self.skill_stage = Some(st);
+            } else if st.is_finished() {
+                if let Some((next_name, next_variant, auto_loaded)) = self.skill_queue.pop_front() {
+                    let k = SkillKind::from_slug(&next_name);
+                    self.skill_variants_seen[k.index()] |= 1u64 << (next_variant % 3);
+                    let mut next_st = SkillStage::new_loading(&next_name, next_variant);
+                    if auto_loaded {
+                        next_st.loading_dur = 0.85;
+                    }
+                    self.skill_loaded_pending = auto_loaded;
+                    self.body_y.impulse(-8.5);
+                    let stops = accent_stops(k, palette);
+                    self.particles
+                        .spawn_ring(16.0, 11.0, 12.5, 0.8, 0.5, stops[0]);
+                    self.skill_stage = Some(next_st);
+                } else {
+                    self.skill_stage = None;
+                }
+            } else {
+                self.skill_stage = Some(st);
+            }
+        }
 
         // Step all springs
         self.body_y.step(d);
@@ -806,10 +951,12 @@ impl VexEngine {
         self.gaze_y.step(d);
         self.antenna_x.step(d);
         self.antenna_y.step(d);
-        self.paw_l.step(d);
-        self.paw_r.step(d);
         self.shake_x.step(d);
         self.head_tilt.step(d);
+        self.paw_l_x.step(d);
+        self.paw_l_y.step(d);
+        self.paw_r_x.step(d);
+        self.paw_r_y.step(d);
 
         // Continuous mood + behavior particle emitters
         self.ring_cooldown -= d;
@@ -823,69 +970,71 @@ impl VexEngine {
         match self.mood {
             MascotMood::WebSearch => {
                 if self.ring_cooldown <= 0.0 {
-                    self.ring_cooldown = 0.72;
+                    self.ring_cooldown = 0.85;
                     self.particles
-                        .spawn_ring(16.0, 11.0, 13.0, 0.8, 0.68, palette.web);
+                        .spawn_ring(16.0, 11.0, 13.0, 0.8, 0.66, palette.web);
                 }
             }
             MascotMood::SysSearch => {
-                if self.ring_cooldown <= 0.0 && self.behavior == MicroBehavior::DataStream {
-                    self.ring_cooldown = 0.45;
+                if self.ring_cooldown <= 0.0
+                    && matches!(spec.visor, VisorFx::DataScroll | VisorFx::PingRings)
+                {
+                    self.ring_cooldown = 0.52;
                     self.particles
                         .spawn_ring(16.0, 11.0, 12.5, 0.8, 0.55, palette.find);
                 }
             }
             MascotMood::Confirm => {
                 if self.ring_cooldown <= 0.0 {
-                    self.ring_cooldown = 0.85;
+                    self.ring_cooldown = 0.95;
                     self.particles
-                        .spawn_ring(16.0, 11.0, 12.0, 0.8, 0.62, palette.warning);
+                        .spawn_ring(16.0, 11.0, 12.0, 0.8, 0.58, palette.warning);
                 }
             }
             MascotMood::RunningBash => {
-                let cd = if self.behavior == MicroBehavior::TurboBoost {
-                    0.05
+                let cd = if spec.head == HeadMotion::TurboVibrate {
+                    0.06
                 } else {
-                    0.12
+                    0.14
                 };
                 if self.spark_cooldown <= 0.0 {
                     self.spark_cooldown = cd;
                     self.particles.spawn_sparks(
                         &mut self.rng,
                         SparkBurst {
-                            origin: (19.5, 15.2),
-                            floor_y: 18.6,
+                            origin: (26.2, 14.2),
+                            floor_y: 18.8,
                             count: 2,
                             color: palette.warning,
-                            spread: 1.1,
-                            speed: 12.5,
+                            spread: 1.0,
+                            speed: 11.5,
                         },
                     );
                 }
             }
             MascotMood::EditingFile => {
                 if self.spark_cooldown <= 0.0 {
-                    self.spark_cooldown = 0.14;
+                    self.spark_cooldown = 0.16;
                     self.particles.spawn_sparks(
                         &mut self.rng,
                         SparkBurst {
-                            origin: (24.0, 11.0),
-                            floor_y: 18.4,
+                            origin: (26.8, 12.6),
+                            floor_y: 18.6,
                             count: 2,
-                            color: if self.behavior == MicroBehavior::SaveFlash {
+                            color: if matches!(spec.sky, SkyProp::SaveCheck) {
                                 palette.success
                             } else {
                                 palette.file
                             },
-                            spread: 0.9,
-                            speed: 8.0,
+                            spread: 0.85,
+                            speed: 7.5,
                         },
                     );
                 }
             }
             MascotMood::Updating => {
                 if self.rain_cooldown <= 0.0 {
-                    self.rain_cooldown = 0.08;
+                    self.rain_cooldown = 0.09;
                     let x = self.rng.range(1.5, 29.5);
                     self.particles
                         .spawn_rain(&mut self.rng, x, -0.5, palette.accent);
@@ -893,57 +1042,377 @@ impl VexEngine {
             }
             MascotMood::Sleepy => {
                 if self.zwisp_cooldown <= 0.0 {
-                    self.zwisp_cooldown = 0.85;
+                    self.zwisp_cooldown = 1.05;
                     let glyph = if self.rng.bool_with(0.5) { "z" } else { "Z" };
-                    let zx = 24.0 + self.rng.range(-0.6, 0.6);
+                    let zx = 24.5 + self.rng.range(-0.5, 0.5);
                     self.particles
-                        .spawn_text_tag(&mut self.rng, zx, 4.0, glyph, palette.muted);
+                        .spawn_text_tag(&mut self.rng, zx, 3.6, glyph, palette.muted);
                 }
             }
             MascotMood::Thinking => {
-                if self.behavior == MicroBehavior::MatrixPulse && self.ring_cooldown <= 0.0 {
-                    self.ring_cooldown = 0.35;
+                if matches!(spec.visor, VisorFx::MatrixRain | VisorFx::PingRings)
+                    && self.ring_cooldown <= 0.0
+                {
+                    self.ring_cooldown = 0.44;
                     self.particles
                         .spawn_ring(16.0, 11.0, 12.0, 0.8, 0.5, palette.find);
                 }
             }
             MascotMood::Error => {
                 if self.spark_cooldown <= 0.0 {
-                    self.spark_cooldown = 0.22;
-                    let wx = 16.0 + self.rng.range(-5.0, 5.0);
+                    self.spark_cooldown = 0.26;
+                    let wx = 16.0 + self.rng.range(-4.5, 4.5);
                     self.particles
-                        .spawn_wisp(&mut self.rng, wx, 6.5, palette.error, 0.8);
+                        .spawn_wisp(&mut self.rng, wx, 6.0, palette.error, 0.75);
                 }
             }
             MascotMood::Idle | MascotMood::Typing { .. } | MascotMood::WakePerk
                 if self.wisp_cooldown <= 0.0 =>
             {
-                self.wisp_cooldown = self.rng.range(0.55, 0.95);
+                self.wisp_cooldown = self.rng.range(0.65, 1.15);
                 let x = self.rng.range(3.5, 28.0);
                 self.particles
-                    .spawn_wisp(&mut self.rng, x, 18.0, palette.accent, 1.0);
+                    .spawn_wisp(&mut self.rng, x, 18.2, palette.accent, 0.95);
             }
             _ => {}
         }
 
-        if self.behavior == MicroBehavior::SnorePuff && self.smoke_cooldown <= 0.0 {
-            self.smoke_cooldown = 0.55;
+        if matches!(spec.sky, SkyProp::SleepPuffs) && self.smoke_cooldown <= 0.0 {
+            self.smoke_cooldown = 0.62;
             self.particles
-                .spawn_smoke(&mut self.rng, 22.5, 11.5, palette.muted.with_alpha(0.65));
+                .spawn_smoke(&mut self.rng, 22.5, 11.8, palette.muted.with_alpha(0.6));
         }
-        if self.behavior == MicroBehavior::IdeaSpark && self.star_cooldown <= 0.0 {
-            self.star_cooldown = 0.42;
+        if matches!(spec.sky, SkyProp::EurekaStar | SkyProp::DoubleEureka)
+            && self.star_cooldown <= 0.0
+        {
+            self.star_cooldown = 0.52;
             let sx = 16.0 + self.rng.range(-1.5, 1.5);
             self.particles
                 .spawn_pixel_star(&mut self.rng, sx, 2.5, palette.warning, 0.75);
         }
-        if self.behavior == MicroBehavior::WinkGreet && self.star_cooldown <= 0.0 {
-            self.star_cooldown = 0.48;
+        if matches!(spec.sky, SkyProp::GlintSpark) && self.star_cooldown <= 0.0 {
+            self.star_cooldown = 0.55;
             self.particles
-                .spawn_pixel_star(&mut self.rng, 24.0, 5.5, palette.accent, 0.7);
+                .spawn_pixel_star(&mut self.rng, 24.5, 5.2, palette.accent, 0.65);
         }
 
         self.particles.step(d, 20.0);
+    }
+
+    /// Returns `(paw_l_dx, paw_l_dy, paw_r_dx, paw_r_dy)` in subpixels.
+    fn compute_paw_targets(
+        &self,
+        paws: PawChoreo,
+        elapsed: f32,
+        prog: f32,
+        env: f32,
+    ) -> (f32, f32, f32, f32) {
+        let t = self.time;
+        let gentle_l = (t * 2.1).sin() * 0.25;
+        let gentle_r = -(t * 2.1).sin() * 0.25;
+        match paws {
+            PawChoreo::RestFloat => (gentle_l, -0.15 * env, gentle_r, -0.15 * env),
+            PawChoreo::WaveRight => {
+                let w = (elapsed * 5.5).sin() * env;
+                let lift = ((elapsed * 1.8).min(1.0)) * env;
+                (gentle_l, 0.0, 2.0 * lift + w * 1.35, -5.2 * lift - w * 0.7)
+            }
+            PawChoreo::WaveLeft => {
+                let w = (elapsed * 5.5).sin() * env;
+                let lift = ((elapsed * 1.8).min(1.0)) * env;
+                (-2.0 * lift - w * 1.35, -5.2 * lift - w * 0.7, gentle_r, 0.0)
+            }
+            PawChoreo::DoubleWave => {
+                let w = (elapsed * 5.0).sin() * env;
+                let lift = ((elapsed * 2.0).min(1.0)) * env;
+                (
+                    -1.4 * lift - w * 1.25,
+                    -4.8 * lift + w * 0.45,
+                    1.4 * lift + w * 1.25,
+                    -4.8 * lift - w * 0.45,
+                )
+            }
+            PawChoreo::CheerPump => {
+                let p = (t * 5.2).sin() * env;
+                (
+                    -1.2 * env + p * 0.75,
+                    -5.2 * env - p * 1.35,
+                    1.2 * env + p * 0.75,
+                    -5.2 * env - p * 1.35,
+                )
+            }
+            PawChoreo::ClapBurst => {
+                let c = ((t * 6.5).sin().abs()) * env;
+                let meet_l = 4.2 + (1.0 - c) * 1.4;
+                let meet_r = -4.2 - (1.0 - c) * 1.4;
+                (meet_l, -4.2 * env - c * 0.6, meet_r, -4.2 * env - c * 0.6)
+            }
+            PawChoreo::ChinRest => {
+                let n = (t * 2.0).sin() * 0.2 * env;
+                (4.2 * env, -2.6 * env + n, gentle_r, 0.0)
+            }
+            PawChoreo::TypeAlternate => {
+                let a = (t * 5.8).sin() * env;
+                let b = (t * 5.8 + 1.5).sin() * env;
+                (
+                    2.2 * env,
+                    1.8 * env + a * 1.35,
+                    -2.2 * env,
+                    1.8 * env + b * 1.35,
+                )
+            }
+            PawChoreo::TypeLeftTap => {
+                let a = (t * 6.0).sin() * env;
+                (2.2 * env, 1.8 * env + a * 1.45, gentle_r, 0.0)
+            }
+            PawChoreo::TypeRightTap => {
+                let b = (t * 6.2 + 1.2).sin() * env;
+                (gentle_l, 0.0, -2.2 * env, 1.8 * env + b * 1.45)
+            }
+            PawChoreo::StretchOut => {
+                let w = (t * 3.2).sin() * 0.4 * env;
+                (-2.0 * env, -2.6 * env + w, 2.0 * env, -2.6 * env - w)
+            }
+            PawChoreo::PeekabooShy => {
+                let w = (t * 5.0).sin() * 0.4 * env;
+                (3.8 * env, -2.2 * env + w, -2.4 * env, -0.6 * env)
+            }
+            PawChoreo::SleepTuck => {
+                let breath = (t * 1.6).sin() * 0.25;
+                (
+                    2.2 * env,
+                    2.2 * env + breath,
+                    -2.2 * env,
+                    2.2 * env + breath,
+                )
+            }
+            PawChoreo::DroopLeft => {
+                let breath = (t * 1.5).sin() * 0.3;
+                (0.4, 2.4 * env + breath, 0.0, 0.0)
+            }
+            PawChoreo::DroopRight => {
+                let breath = (t * 1.5).sin() * 0.3;
+                (0.0, 0.0, -0.4, 2.4 * env + breath)
+            }
+            PawChoreo::SaluteRight => {
+                let snap = (env * 1.2).min(1.0);
+                (gentle_l, 0.0, -5.0 * snap, -4.2 * snap)
+            }
+            PawChoreo::HoldStop => {
+                let w = (t * 4.5).sin() * 0.25 * env;
+                (gentle_l, -1.2 * env + w, 2.4 * env, -2.6 * env)
+            }
+            PawChoreo::HoldStopBoth => {
+                let w = (t * 4.5).sin() * 0.25 * env;
+                (-1.8 * env, -2.6 * env + w, 1.8 * env, -2.6 * env - w)
+            }
+            PawChoreo::Shrug => {
+                let s = (prog * std::f32::consts::PI).sin();
+                (-0.6 * s, -2.2 * s, 0.6 * s, -2.2 * s)
+            }
+            PawChoreo::BinocularPeer => {
+                let w = (t * 2.8).sin() * 0.25 * env;
+                (3.2 * env, -3.4 * env + w, -3.2 * env, -3.4 * env + w)
+            }
+            PawChoreo::ReachRadar => {
+                let w = (t * 6.0).sin() * 0.75 * env;
+                (-2.2 * env, -4.6 * env + w, 2.6 * env, -4.2 * env - w)
+            }
+            PawChoreo::PointRight => {
+                let p = ((elapsed * 3.0).min(1.0)) * env;
+                (gentle_l, 0.0, 3.2 * p, -1.8 * p)
+            }
+            PawChoreo::PointLeft => {
+                let p = ((elapsed * 3.0).min(1.0)) * env;
+                (-3.2 * p, -1.8 * p, gentle_r, 0.0)
+            }
+            PawChoreo::HoldMagnifier => {
+                let w = (t * 3.5).sin() * 0.25 * env;
+                (gentle_l, 0.0, 3.2 * env, -2.2 * env + w)
+            }
+            PawChoreo::HammerWork => {
+                let hit = (t * 7.8).sin() * env;
+                (gentle_l, -0.3 * env, 3.2 * env, -2.6 * env + hit * 1.45)
+            }
+            PawChoreo::DoubleHammer => {
+                let hit = (t * 7.8).sin() * env;
+                (
+                    2.6 * env,
+                    -2.6 * env + hit * 1.35,
+                    -2.6 * env,
+                    -2.6 * env - hit * 1.35,
+                )
+            }
+            PawChoreo::StylusCraft => {
+                let stroke = (t * 4.2).sin() * env;
+                (
+                    gentle_l,
+                    0.0,
+                    3.0 * env + stroke * 0.6,
+                    -1.4 * env + (t * 5.5).cos() * 1.1 * env,
+                )
+            }
+            PawChoreo::TwinPatch => {
+                let a = (t * 8.5).sin() * env;
+                let b = (t * 8.5 + 2.0).sin() * env;
+                (
+                    2.8 * env,
+                    -2.4 * env + a * 0.9,
+                    -2.8 * env,
+                    -2.4 * env + b * 0.9,
+                )
+            }
+            PawChoreo::SaveStamp => {
+                let down = (prog * std::f32::consts::PI).sin();
+                (2.4 * env, -2.0 * env, -2.4 * env, -2.0 * env + down * 2.2)
+            }
+            PawChoreo::TickRight => {
+                let chk = (t * 9.0).sin() * env;
+                (gentle_l, 0.0, 2.8 * env, -3.2 * env + chk * 0.9)
+            }
+            PawChoreo::TickLeft => {
+                let chk = (t * 9.0).sin() * env;
+                (-2.8 * env, -3.2 * env + chk * 0.9, gentle_r, 0.0)
+            }
+            PawChoreo::ListHold => {
+                let w = (t * 2.4).sin() * 0.25 * env;
+                (1.8 * env, -1.2 * env + w, -1.8 * env, -1.2 * env + w)
+            }
+            PawChoreo::CatchStream => {
+                let a = (t * 7.5).sin() * env;
+                let b = (t * 7.5 + 1.8).sin() * env;
+                (
+                    -1.6 * env,
+                    -3.8 * env + a * 0.75,
+                    1.6 * env,
+                    -3.8 * env + b * 0.75,
+                )
+            }
+            PawChoreo::TwinCollect => {
+                let a = (t * 6.8).sin() * env;
+                (
+                    -2.0 * env,
+                    -2.8 * env + a * 0.75,
+                    2.0 * env,
+                    -2.8 * env - a * 0.75,
+                )
+            }
+            PawChoreo::CheerBoth => {
+                let w = (t * 10.0).sin() * env;
+                (
+                    -1.8 * env + w * 0.75,
+                    -5.6 * env,
+                    1.8 * env - w * 0.75,
+                    -5.6 * env,
+                )
+            }
+            PawChoreo::HighFiveLeft => {
+                let hi = (prog * std::f32::consts::PI).sin();
+                (-2.6 * hi, -5.4 * hi, gentle_r, 0.0)
+            }
+            PawChoreo::HighFiveRight => {
+                let hi = (prog * std::f32::consts::PI).sin();
+                (gentle_l, 0.0, 2.6 * hi, -5.4 * hi)
+            }
+            PawChoreo::VictoryWaveRight => {
+                let w = (t * 5.2).sin() * env;
+                (gentle_l, 0.0, 2.2 * env + w * 1.4, -5.0 * env)
+            }
+            PawChoreo::VictoryWaveLeft => {
+                let w = (t * 5.2).sin() * env;
+                (-2.2 * env - w * 1.4, -5.0 * env, gentle_r, 0.0)
+            }
+            PawChoreo::FacepalmRight => {
+                let d = ((elapsed * 3.5).min(1.0)) * env;
+                (gentle_l, 0.0, -5.0 * d, -3.4 * d)
+            }
+            PawChoreo::FacepalmLeft => {
+                let d = ((elapsed * 3.5).min(1.0)) * env;
+                (5.0 * d, -3.4 * d, gentle_r, 0.0)
+            }
+            PawChoreo::FlailPanic => {
+                let fast = (t * 9.0).sin() * env;
+                (
+                    -1.4 * env,
+                    -4.8 * env + fast * 1.55,
+                    1.4 * env,
+                    -4.8 * env - fast * 1.55,
+                )
+            }
+            PawChoreo::HoldHeadLeft => {
+                let d = ((elapsed * 3.2).min(1.0)) * env;
+                (5.2 * d, -3.6 * d, gentle_r, 0.0)
+            }
+            PawChoreo::HoldHeadRight => {
+                let d = ((elapsed * 3.2).min(1.0)) * env;
+                (gentle_l, 0.0, -5.2 * d, -3.6 * d)
+            }
+            PawChoreo::WipeBrow => {
+                let swipe = (t * 6.5).sin() * env;
+                (3.6 * env + swipe * 1.0, -4.6 * env, gentle_r, 0.0)
+            }
+            PawChoreo::ShrugConfused => {
+                let s = (prog * std::f32::consts::PI).sin();
+                (-s, -2.4 * s, s, -2.4 * s)
+            }
+            PawChoreo::CatchTop => {
+                let c = (t * 7.0).sin() * env;
+                (
+                    -0.8 * env,
+                    -5.4 * env + c * 1.1,
+                    1.4 * env,
+                    -5.2 * env - c * 1.1,
+                )
+            }
+            PawChoreo::CatchBottom => {
+                let c = (t * 6.5).sin() * env;
+                (
+                    -0.8 * env,
+                    1.6 * env + c * 0.9,
+                    1.4 * env,
+                    1.4 * env - c * 0.9,
+                )
+            }
+            PawChoreo::WipeSweatPaw => {
+                let w = (t * 7.0).sin() * env;
+                (gentle_l, 0.0, -3.2 * env + w * 0.7, -4.8 * env + w * 0.6)
+            }
+            PawChoreo::LeanBack => {
+                let b = (prog * std::f32::consts::PI).sin();
+                (-1.4 * b, -b, 1.4 * b, -b)
+            }
+            PawChoreo::SteadyHold => (gentle_l * 0.6, -0.3 * env, gentle_r * 0.6, -0.3 * env),
+            PawChoreo::QuestionPoint => {
+                let w = (t * 4.5).sin() * 0.25 * env;
+                (gentle_l, 0.0, 1.6 * env, -3.8 * env + w)
+            }
+            PawChoreo::KnuckleCrack => {
+                let c = ((t * 7.0).sin().abs()) * env;
+                (
+                    3.6 * env,
+                    -1.6 * env + c * 0.9,
+                    -3.6 * env,
+                    -1.6 * env + c * 0.9,
+                )
+            }
+            PawChoreo::ConductorBeat => {
+                let b = (t * 8.5).sin() * env;
+                (
+                    -env - b * 0.9,
+                    -3.2 * env + b * 0.8,
+                    1.2 * env + b * 0.7,
+                    -3.0 * env - b * 0.8,
+                )
+            }
+            PawChoreo::HeldChecklist => {
+                let w = (t * 2.8).sin() * 0.25 * env;
+                (2.4 * env, -2.2 * env + w, -2.4 * env, -1.2 * env)
+            }
+            PawChoreo::PointWarning => {
+                let w = (t * 6.0).sin() * 0.4 * env;
+                (gentle_l, 0.0, 2.4 * env, -3.6 * env + w)
+            }
+        }
     }
 
     pub fn render(&mut self, stage: Rect, buf: &mut Buffer, tier: MascotTier, palette: FxPalette) {
@@ -989,18 +1458,26 @@ impl VexEngine {
         self.canvas.blit_to_buffer(blit_rect, buf);
         self.particles.render_text_tags(blit_rect, buf);
 
-        // Row stage.y + 10 is guaranteed blank breathing gap when stage.height >= 12.
+        // Row stage.y + 10 stays clean blank breathing gap when stage.height >= 12.
         if caption_space {
-            let cap = self.mood.caption();
-            let cap_w = cap.chars().count() as u16;
+            let (cap_owned, stops) =
+                if let Some((cap, skill_stops)) = self.active_skill_caption(palette) {
+                    (cap, skill_stops)
+                } else {
+                    (
+                        self.mood.caption().to_string(),
+                        mood_aurora(self.mood, palette),
+                    )
+                };
+            let cap_w = (cap_owned.chars().count() as u16).min(stage.width);
             let cap_x = stage.x + stage.width.saturating_sub(cap_w) / 2;
             let cap_y = stage.y + 11;
             aurora_text(
                 buf,
                 (cap_x, cap_y),
-                cap,
+                &cap_owned,
                 cap_w as usize,
-                mood_aurora(self.mood, palette),
+                stops,
                 self.time,
                 true,
             );
@@ -1053,11 +1530,15 @@ impl VexEngine {
     }
 
     fn paint_vex_full(&mut self, pal: FxPalette) {
+        let spec = behavior_spec(self.behavior);
         let (shell_hi, shell_mid, shell_lo, ear_inner, eye_col, _) =
             self.current_palette_colors(pal);
         let gx = 16 + self.shake_x.pos.round().clamp(-1.0, 1.0) as i32;
         let gy = 10 + self.body_y.pos.round().clamp(-2.0, 1.0) as i32;
-        let par_x = self.gaze_x.pos.round().clamp(-1.0, 1.0) as i32;
+        let tilt = self.head_tilt.pos.round().clamp(-1.0, 1.0) as i32;
+        let par_x = (self.gaze_x.pos + tilt as f32 * 0.45)
+            .round()
+            .clamp(-1.0, 1.0) as i32;
         let par_y = self.gaze_y.pos.round().clamp(-1.0, 1.0) as i32;
         let pulse = 0.5 + 0.5 * (self.time * 4.8).sin();
 
@@ -1075,13 +1556,9 @@ impl VexEngine {
         self.canvas
             .set_px(gx + 2, 19, pal.rail_dim.lerp(eye_col, 0.24));
 
-        // 2) Back-side orbiting crystals in Thinking::OrbitGems or MatrixPulse
-        if self.mood == MascotMood::Thinking
-            && matches!(
-                self.behavior,
-                MicroBehavior::OrbitGems | MicroBehavior::MatrixPulse
-            )
-        {
+        // 2) Back-side orbiting crystals when spec requests gems
+        let has_gems = matches!(spec.sky, SkyProp::OrbitGems);
+        if has_gems {
             self.draw_orbiting_gems(gx, 9, true, pal);
         }
 
@@ -1092,39 +1569,42 @@ impl VexEngine {
         self.draw_ceramic_head_pixel(gx, gy, shell_hi, shell_mid, shell_lo);
 
         // 5) Detached titanium hover pod + plasma flame
-        self.draw_hover_pod_pixel(gx, gy, pal, pulse);
+        self.draw_hover_pod_pixel(gx, gy, pal, pulse, spec.head == HeadMotion::TurboVibrate);
 
         // 6) Pitch-black OLED visor (14 x 7) with 1px parallax shift
         let vx0 = gx - 7 + par_x;
         let vy0 = gy - 3;
         self.draw_oled_visor(vx0, vy0, 14, 7, pal, true);
 
-        // 7) Giant razor-sharp symmetric 3x4 pixel OLED eyes inside visor
+        // 7) Giant razor-sharp symmetric 3x4 pixel OLED eyes + micro-mouth
         let lx0 = vx0 + 3;
         let rx0 = vx0 + 10;
         let ey0 = gy + par_y.clamp(-1, 0);
-        self.draw_pixel_eyes_full(lx0, rx0, ey0, eye_col, pal, vx0);
+        self.draw_pixel_eyes_full(lx0, rx0, ey0, spec, eye_col, pal, vx0);
 
-        // 8) Visor overlays (scanner lasers, dual brackets, data pulses, sonar)
-        self.draw_visor_fx_full(vx0, vy0, gx, gy, eye_col, pal);
+        // 8) Visor overlays (KITT laser, matrix rain, crosshairs, scans, waveforms)
+        self.draw_visor_fx_full(vx0, vy0, eye_col, spec.visor, pal);
 
-        // 9) Outer-sky crisp foreground effects & icons
-        if self.mood == MascotMood::Thinking
-            && matches!(
-                self.behavior,
-                MicroBehavior::OrbitGems | MicroBehavior::MatrixPulse
-            )
-        {
+        // 9) Two articulated floating ceramic paws outside the head silhouette
+        self.draw_paws_full(
+            gx, gy, shell_hi, shell_mid, shell_lo, ear_inner, eye_col, spec.paws, pal,
+        );
+
+        // 10) Outer-sky crisp foreground effects & icons (strictly outside head & paws)
+        if has_gems {
             self.draw_orbiting_gems(gx, 9, false, pal);
         }
-        self.draw_outer_sky_icons(gx, gy, eye_col, pal);
+        self.draw_outer_sky_icons(gx, gy, eye_col, spec.sky, pal);
 
-        // 10) Front crisp pixel particles
+        // 11) Per-skill stage overlay + front crisp pixel particles
+        if let Some(ref st) = self.skill_stage {
+            skill_fx::paint_overlay(&mut self.canvas, st, gx, gy, pal, false);
+        }
         self.particles.render_front_canvas(&mut self.canvas);
     }
 
     fn paint_vex_full_scaled(&mut self, pal: FxPalette, _rows: usize) {
-        // Fallback when Full width is available but terminal height < 12.
+        let spec = behavior_spec(self.behavior);
         let (shell_hi, shell_mid, shell_lo, ear_inner, eye_col, _) =
             self.current_palette_colors(pal);
         let gx = 16 + self.shake_x.pos.round().clamp(-1.0, 1.0) as i32;
@@ -1133,17 +1613,18 @@ impl VexEngine {
         self.particles.render_back(&mut self.canvas);
         self.draw_fox_ears_pixel(gx, gy, shell_hi, shell_mid, pal.shell_rim, ear_inner, pal);
         self.draw_ceramic_head_pixel(gx, gy, shell_hi, shell_mid, shell_lo);
-        self.draw_hover_pod_pixel(gx, gy, pal, pulse);
+        self.draw_hover_pod_pixel(gx, gy, pal, pulse, spec.head == HeadMotion::TurboVibrate);
         let vx0 = gx - 7;
         let vy0 = gy - 3;
         self.draw_oled_visor(vx0, vy0, 14, 7, pal, false);
-        self.draw_pixel_eyes_full(vx0 + 3, vx0 + 10, gy, eye_col, pal, vx0);
-        self.draw_visor_fx_full(vx0, vy0, gx, gy, eye_col, pal);
+        self.draw_pixel_eyes_full(vx0 + 3, vx0 + 10, gy, spec, eye_col, pal, vx0);
+        self.draw_visor_fx_full(vx0, vy0, eye_col, spec.visor, pal);
         self.particles.render_front_canvas(&mut self.canvas);
     }
 
     fn paint_vex_compact(&mut self, pal: FxPalette) {
-        let (shell_hi, shell_mid, shell_lo, ear_inner, eye_col, _) =
+        let spec = behavior_spec(self.behavior);
+        let (shell_hi, shell_mid, shell_lo, _ear_inner, eye_col, _) =
             self.current_palette_colors(pal);
         let gx = 10 + self.shake_x.pos.round().clamp(-1.0, 1.0) as i32;
         let gy = 6 + self.body_y.pos.round().clamp(-1.0, 1.0) as i32;
@@ -1156,24 +1637,22 @@ impl VexEngine {
         self.canvas
             .set_px(gx + 1, 11, pal.rail_dim.lerp(eye_col, 0.5));
 
-        // Crisp fox ears (10x12): tips at gy - 4 (y=2)
+        // Crisp fox ears (10x12): tips at gy - 4
         let ear_dy = (self.ear_l.pos * 0.6).round().clamp(-1.0, 1.0) as i32;
-        // Left ear (mirrored center gx - 0.5)
         self.canvas.set_px(gx - 4, gy - 4 + ear_dy, pal.shell_rim);
         self.canvas.set_px(gx - 4, gy - 3, shell_hi);
         self.canvas.set_px(gx - 5, gy - 3, pal.shell_rim);
-        self.canvas.set_px(gx - 3, gy - 3, ear_inner);
+        self.canvas.set_px(gx - 3, gy - 3, pal.coral);
         self.canvas.set_px(gx - 4, gy - 2, shell_mid);
-        self.canvas.set_px(gx - 3, gy - 2, ear_inner);
-        // Right ear
+        self.canvas.set_px(gx - 3, gy - 2, pal.coral);
         self.canvas.set_px(gx + 3, gy - 4 + ear_dy, pal.shell_rim);
         self.canvas.set_px(gx + 3, gy - 3, shell_hi);
         self.canvas.set_px(gx + 4, gy - 3, pal.shell_rim);
-        self.canvas.set_px(gx + 2, gy - 3, ear_inner);
+        self.canvas.set_px(gx + 2, gy - 3, pal.coral);
         self.canvas.set_px(gx + 3, gy - 2, shell_mid);
-        self.canvas.set_px(gx + 2, gy - 2, ear_inner);
+        self.canvas.set_px(gx + 2, gy - 2, pal.coral);
 
-        // Pearl ceramic head 10 x 5 (x = gx - 5 .. gx + 4, y = gy - 2 .. gy + 2)
+        // Pearl ceramic head 10 x 5
         self.canvas
             .fill_chamfer_rect(gx - 5, gy - 2, 10, 5, shell_mid);
         self.canvas.fill_rect(gx - 4, gy - 2, 7, 1, shell_hi);
@@ -1182,7 +1661,7 @@ impl VexEngine {
         self.canvas.set_px(gx + 4, gy - 1, shell_lo);
         self.canvas.set_px(gx + 4, gy, shell_lo);
 
-        // Pitch-black OLED visor 8 x 3 (x = gx - 4 .. gx + 3, y = gy - 1 .. gy + 1)
+        // Pitch-black OLED visor 8 x 3
         self.canvas
             .fill_chamfer_rect(gx - 4, gy - 1, 8, 3, pal.visor_bg);
         self.canvas.set_px(gx - 3, gy - 1, pal.visor_gloss);
@@ -1193,16 +1672,13 @@ impl VexEngine {
         let ex2 = gx + 1 + par;
         let ey = gy - 1;
         let happy = matches!(
-            (self.mood, self.behavior),
-            (MascotMood::TodoPlan | MascotMood::Celebrate, _)
-                | (
-                    MascotMood::Idle,
-                    MicroBehavior::HappyBounce | MicroBehavior::WinkGreet
-                )
-        );
+            spec.eyes,
+            EyeExpr::Happy | EyeExpr::HeartJoy | EyeExpr::StarSparkle
+        ) && self.mood != MascotMood::Error;
         let closed = self.mood == MascotMood::Sleepy
+            || matches!(spec.eyes, EyeExpr::Closed | EyeExpr::DoubleBlink)
             || (self.blink_phase > 0.0 && self.mood != MascotMood::Error);
-        if self.mood == MascotMood::Error {
+        if self.mood == MascotMood::Error || spec.eyes == EyeExpr::ErrorX {
             self.canvas.set_px(ex, ey, eye_col);
             self.canvas.set_px(ex + 1, ey + 1, eye_col);
             self.canvas.set_px(ex + 1, ey, eye_col);
@@ -1231,6 +1707,17 @@ impl VexEngine {
             self.canvas.set_px(ex2 + 1, ey, Rgba::WHITE);
         }
 
+        // Compact floating mini-paws (2x1 each)
+        let pl_dy = self.paw_l_y.pos.round().clamp(-2.0, 1.0) as i32;
+        let pr_dy = self.paw_r_y.pos.round().clamp(-2.0, 1.0) as i32;
+        let pr_dx = self.paw_r_x.pos.round().clamp(0.0, 2.0) as i32;
+        let lpy = (gy + 1 + pl_dy).clamp(1, 9);
+        let rpy = (gy + 1 + pr_dy).clamp(1, 9);
+        self.canvas.set_px(gx - 7, lpy, shell_hi);
+        self.canvas.set_px(gx - 6, lpy, pal.coral);
+        self.canvas.set_px(gx + 5 + pr_dx, rpy, shell_hi);
+        self.canvas.set_px(gx + 6 + pr_dx, rpy, pal.coral);
+
         // Floating gap at gy + 3, hover pod at gy + 4, plasma flame at gy + 5
         let pod_y = gy + 4;
         self.canvas.fill_rect(gx - 2, pod_y, 4, 1, pal.shell_rim);
@@ -1249,6 +1736,95 @@ impl VexEngine {
             self.canvas
                 .set_px(gx + 1, flame_y, eye_col.with_alpha(0.85));
         }
+        if let Some(ref st) = self.skill_stage {
+            skill_fx::paint_overlay(&mut self.canvas, st, gx, gy, pal, true);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_paws_full(
+        &mut self,
+        gx: i32,
+        gy: i32,
+        shell_hi: Rgba,
+        shell_mid: Rgba,
+        shell_lo: Rgba,
+        ear_inner: Rgba,
+        eye_col: Rgba,
+        paw_choreo: PawChoreo,
+        pal: FxPalette,
+    ) {
+        let lx = (gx - 13 + self.paw_l_x.pos.round().clamp(-2.0, 5.0) as i32).clamp(0, 29);
+        let ly = (gy + 3 + self.paw_l_y.pos.round().clamp(-7.0, 3.0) as i32).clamp(1, 16);
+        let rx = (gx + 10 + self.paw_r_x.pos.round().clamp(-5.0, 2.0) as i32).clamp(0, 29);
+        let ry = (gy + 3 + self.paw_r_y.pos.round().clamp(-7.0, 3.0) as i32).clamp(1, 16);
+
+        let stop_pose = matches!(paw_choreo, PawChoreo::HoldStop | PawChoreo::HoldStopBoth);
+        let active_pad = matches!(
+            paw_choreo,
+            PawChoreo::WaveRight
+                | PawChoreo::WaveLeft
+                | PawChoreo::DoubleWave
+                | PawChoreo::CheerPump
+                | PawChoreo::CheerBoth
+                | PawChoreo::HighFiveLeft
+                | PawChoreo::HighFiveRight
+                | PawChoreo::VictoryWaveRight
+                | PawChoreo::VictoryWaveLeft
+                | PawChoreo::PointRight
+                | PawChoreo::PointLeft
+                | PawChoreo::TickRight
+                | PawChoreo::TickLeft
+                | PawChoreo::SaveStamp
+                | PawChoreo::SaluteRight
+                | PawChoreo::ClapBurst
+        );
+        let pad_col = if stop_pose { pal.warning } else { ear_inner };
+
+        // Crisp 3x2 pearl ceramic paw helper
+        let draw_paw = |cv: &mut SubpixelCanvas, x: i32, y: i32, pad_x_off: i32| {
+            let x0 = x.clamp(0, 29);
+            let y0 = y.clamp(0, 17);
+            if stop_pose {
+                // Raised palm-bar stop paw
+                cv.set_px(x0, y0, pal.warning);
+                cv.set_px(x0 + 1, y0, Rgba::WHITE);
+                cv.set_px(x0 + 2, y0, pal.warning);
+                cv.set_px(x0, y0 + 1, shell_mid);
+                cv.set_px(x0 + 1, y0 + 1, pad_col);
+                cv.set_px(x0 + 2, y0 + 1, shell_lo);
+            } else {
+                // Pearl ceramic 3x2 rounded mini-paw: snow top highlight, warm coral/mood pad
+                cv.set_px(x0, y0, shell_hi);
+                cv.set_px(x0 + 1, y0, Rgba::WHITE.lerp(shell_hi, 0.35));
+                cv.set_px(x0 + 2, y0, shell_mid);
+                cv.set_px(x0, y0 + 1, shell_mid);
+                let pad = if active_pad { pad_col } else { shell_lo };
+                cv.set_px(x0 + 1 + pad_x_off.clamp(0, 0), y0 + 1, pad);
+                cv.set_px(x0 + 2, y0 + 1, shell_lo);
+            }
+            // Tiny bright motion tick during active waves/cheers/claps
+            if matches!(
+                paw_choreo,
+                PawChoreo::WaveRight
+                    | PawChoreo::WaveLeft
+                    | PawChoreo::CheerBoth
+                    | PawChoreo::ClapBurst
+                    | PawChoreo::HighFiveRight
+                    | PawChoreo::HighFiveLeft
+                    | PawChoreo::VictoryWaveRight
+                    | PawChoreo::VictoryWaveLeft
+            ) && ((self.time * 11.0) as u32).is_multiple_of(2)
+            {
+                let sx = if pad_x_off >= 0 { x0 + 2 } else { x0 - 1 };
+                if sx >= 0 && sx < cv.width() as i32 {
+                    cv.set_px(sx, y0 - 1, eye_col.lerp(Rgba::WHITE, 0.4));
+                }
+            }
+        };
+
+        draw_paw(&mut self.canvas, lx, ly, -1);
+        draw_paw(&mut self.canvas, rx, ry, 1);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1266,25 +1842,20 @@ impl VexEngine {
         let l_perk = (self.ear_l.pos.round() as i32).clamp(-1, 1);
         let r_perk = (self.ear_r.pos.round() as i32).clamp(-1, 1);
 
-        // Left ear (crisp pointed triangle ~4px wide, meets head top gy - 4 cleanly)
         let lt_y = gy - 7 + l_perk + if sleepy { 1 } else { 0 };
         let lt_x = gx - 7 - if sleepy { 1 } else { 0 };
-        // Outer dark tip
         self.canvas.set_px(lt_x, lt_y, shell_rim);
         self.canvas.set_px(lt_x - 1, lt_y + 1, shell_rim);
         self.canvas.set_px(lt_x + 1, lt_y + 1, shell_rim);
-        // Ceramic outer edges
         self.canvas.set_px(lt_x - 1, lt_y + 2, shell_hi);
         self.canvas.set_px(lt_x, lt_y + 2, shell_hi);
         self.canvas.set_px(lt_x - 2, lt_y + 2, shell_rim);
         self.canvas.set_px(lt_x - 2, lt_y + 3, shell_rim);
-        // Vibrant coral inner ear
         self.canvas.set_px(lt_x + 1, lt_y + 2, ear_inner);
         self.canvas.set_px(lt_x, lt_y + 3, ear_inner);
         self.canvas.set_px(lt_x + 1, lt_y + 3, ear_inner);
         self.canvas.set_px(lt_x - 1, lt_y + 3, shell_mid);
 
-        // Right ear (exact pixel mirror around gx - 0.5)
         let rt_y = gy - 7 + r_perk + if sleepy { 1 } else { 0 };
         let rt_x = gx + 6 + if sleepy { 1 } else { 0 };
         self.canvas.set_px(rt_x, rt_y, shell_rim);
@@ -1310,32 +1881,23 @@ impl VexEngine {
         shell_mid: Rgba,
         shell_lo: Rgba,
     ) {
-        // 18 x 9 chamfered pearl capsule (x = gx - 9 .. gx + 8, y = gy - 4 .. gy + 4)
         let x0 = gx - 9;
         let y0 = gy - 4;
         self.canvas.fill_chamfer_rect(x0, y0, 18, 9, shell_mid);
-        // Crisp snow-white top bevel
         self.canvas.fill_rect(x0 + 1, y0, 16, 1, shell_hi);
         self.canvas.fill_rect(x0 + 2, y0, 6, 1, Rgba::WHITE);
-        // Left rim snow highlight
         self.canvas.fill_rect(x0, y0 + 1, 2, 5, shell_hi);
-        // Right rim cool shadow
         self.canvas.fill_rect(x0 + 16, y0 + 1, 2, 5, shell_lo);
-        // Bottom cel-shaded chin rim
         self.canvas.fill_rect(x0 + 1, y0 + 8, 16, 1, shell_lo);
-        // Subtle center pearl chin accent
         self.canvas.fill_rect(gx - 1, y0 + 8, 2, 1, shell_mid);
     }
 
-    fn draw_hover_pod_pixel(&mut self, gx: i32, gy: i32, pal: FxPalette, pulse: f32) {
+    fn draw_hover_pod_pixel(&mut self, gx: i32, gy: i32, pal: FxPalette, pulse: f32, boost: bool) {
         let mc = mood_color(self.mood, pal);
-        // Crisp 1px black floating gap at gy + 5 (y = 15 when gy = 10)
-        // Pod sits at y = gy + 6 (16), flame at gy + 7..gy + 8 (17..18)
         let py = gy + 6;
         if py < 0 || py >= self.canvas.height() as i32 {
             return;
         }
-        let boost = self.behavior == MicroBehavior::TurboBoost;
         let sleepy = self.mood == MascotMood::Sleepy;
         let pod_w = if boost { 8 } else { 6 };
         let px0 = gx - pod_w / 2;
@@ -1348,7 +1910,6 @@ impl VexEngine {
             self.canvas.set_px(px0 + pod_w - 1, py, mc);
         }
 
-        // Crisp 2-tone plasma thruster flame
         let fy = py + 1;
         let (flame_col_1, flame_col_2) = if sleepy {
             (pal.muted.with_alpha(0.55), pal.muted.with_alpha(0.3))
@@ -1396,11 +1957,9 @@ impl VexEngine {
     ) {
         self.canvas.fill_chamfer_rect(vx0, vy0, w, h, pal.visor_bg);
         if with_gleam {
-            // Tiny crisp top-left glass glint
             self.canvas.set_px(vx0 + 1, vy0, pal.visor_gloss);
             self.canvas
                 .set_px(vx0 + 2, vy0, pal.visor_gloss.scale_rgb(0.75));
-            // Subtle inner edge line at bottom-right
             self.canvas.set_px(vx0 + w - 2, vy0 + h - 1, pal.visor_rim);
         }
     }
@@ -1411,6 +1970,7 @@ impl VexEngine {
         lx: i32,
         rx: i32,
         ey: i32,
+        spec: BehaviorSpec,
         col: Rgba,
         pal: FxPalette,
         vx0: i32,
@@ -1423,16 +1983,15 @@ impl VexEngine {
                 MascotMood::Idle | MascotMood::Typing { .. } | MascotMood::Thinking
             )
             && !matches!(
-                self.behavior,
-                MicroBehavior::WinkGreet | MicroBehavior::IdeaSpark | MicroBehavior::DoubleBlink
+                spec.eyes,
+                EyeExpr::WinkLeft
+                    | EyeExpr::WinkRight
+                    | EyeExpr::DoubleBlink
+                    | EyeExpr::StarSparkle
+                    | EyeExpr::HeartJoy
             );
 
         let draw_normal = |cv: &mut SubpixelCanvas, x: i32, y: i32| {
-            // Bold 3 x 4 iconic glowing OLED pill:
-            // ###
-            // #W#
-            // ###
-            // .#.
             cv.fill_rect(x - 1, y - 2, 3, 3, col);
             cv.set_px(x, y - 2, bright);
             cv.set_px(x, y - 1, hot);
@@ -1440,26 +1999,20 @@ impl VexEngine {
             cv.set_px(x, y, bright);
             cv.set_px(x, y + 1, col);
         };
-
         let draw_happy = |cv: &mut SubpixelCanvas, x: i32, y: i32| {
-            // Crisp ^ arch
             cv.set_px(x, y - 2, bright);
             cv.set_px(x - 1, y - 1, hot);
             cv.set_px(x + 1, y - 1, hot);
             cv.set_px(x - 1, y, col);
             cv.set_px(x + 1, y, col);
         };
-
         let draw_squint = |cv: &mut SubpixelCanvas, x: i32, y: i32| {
-            // Narrowed horizontal eye bar
             cv.set_px(x - 1, y - 1, col);
             cv.set_px(x, y - 1, bright);
             cv.set_px(x + 1, y - 1, col);
             cv.set_px(x, y, col);
         };
-
         let draw_wide = |cv: &mut SubpixelCanvas, x: i32, y: i32| {
-            // 3 x 4 alert bright ring eye
             cv.set_px(x, y - 2, bright);
             cv.set_px(x - 1, y - 1, col);
             cv.set_px(x, y - 1, hot);
@@ -1470,140 +2023,156 @@ impl VexEngine {
             cv.set_px(x - 1, y + 1, col);
             cv.set_px(x + 1, y + 1, col);
         };
+        let draw_fierce = |cv: &mut SubpixelCanvas, x: i32, y: i32, left: bool| {
+            let s = if left { 1 } else { -1 };
+            cv.set_px(x - s, y - 2, hot);
+            cv.set_px(x, y - 2, bright);
+            cv.set_px(x - s, y - 1, col);
+            cv.set_px(x, y - 1, col);
+            cv.set_px(x + s, y - 1, bright);
+            cv.set_px(x - s, y, col);
+            cv.set_px(x, y, bright);
+            cv.set_px(x + s, y, col);
+            cv.set_px(x, y + 1, col);
+        };
+        let draw_wink_r = |cv: &mut SubpixelCanvas, x: i32, y: i32| {
+            cv.set_px(x + 1, y - 2, hot);
+            cv.set_px(x, y - 1, hot);
+            cv.set_px(x - 1, y, bright);
+            cv.set_px(x, y + 1, hot);
+            cv.set_px(x + 1, y + 2, hot);
+        };
+        let draw_wink_l = |cv: &mut SubpixelCanvas, x: i32, y: i32| {
+            cv.set_px(x - 1, y - 2, hot);
+            cv.set_px(x, y - 1, hot);
+            cv.set_px(x + 1, y, bright);
+            cv.set_px(x, y + 1, hot);
+            cv.set_px(x - 1, y + 2, hot);
+        };
 
-        match (self.mood, self.behavior) {
-            (MascotMood::TodoPlan | MascotMood::Celebrate, _) => {
-                draw_happy(&mut self.canvas, lx, ey);
-                draw_happy(&mut self.canvas, rx, ey);
-                self.draw_cheeks(lx, rx, ey, pal.cheek);
+        if spec.eyes == EyeExpr::Dizzy {
+            let shift = ((self.time * 8.0).sin() * 1.4).round() as i32;
+            draw_normal(&mut self.canvas, lx + shift, ey);
+            draw_squint(&mut self.canvas, rx - shift, ey + 1);
+        } else if spec.eyes == EyeExpr::ErrorX
+            || self.mood == MascotMood::Error
+                && spec.eyes != EyeExpr::Dizzy
+                && spec.eyes != EyeExpr::SweatWince
+                && spec.eyes != EyeExpr::DoubleBlink
+                && spec.eyes != EyeExpr::Wide
+        {
+            for &x in &[lx, rx] {
+                self.canvas.set_px(x - 1, ey - 2, hot);
+                self.canvas.set_px(x + 1, ey - 2, hot);
+                self.canvas.set_px(x, ey - 1, col);
+                self.canvas.set_px(x, ey, col);
+                self.canvas.set_px(x - 1, ey + 1, hot);
+                self.canvas.set_px(x + 1, ey + 1, hot);
             }
-            (MascotMood::Error, MicroBehavior::DizzySpiral) => {
-                // Spiral/dizzy mismatched sizes
-                let shift = ((self.time * 8.0).sin() * 1.4).round() as i32;
-                draw_normal(&mut self.canvas, lx + shift, ey);
-                draw_squint(&mut self.canvas, rx - shift, ey + 1);
-            }
-            (MascotMood::Error, _) | (_, MicroBehavior::GlitchShudder) => {
-                // Sharp crimson X X
-                for &x in &[lx, rx] {
-                    self.canvas.set_px(x - 1, ey - 2, hot);
-                    self.canvas.set_px(x + 1, ey - 2, hot);
-                    self.canvas.set_px(x, ey - 1, col);
-                    self.canvas.set_px(x, ey, col);
-                    self.canvas.set_px(x - 1, ey + 1, hot);
-                    self.canvas.set_px(x + 1, ey + 1, hot);
+        } else {
+            match spec.eyes {
+                EyeExpr::Happy => {
+                    draw_happy(&mut self.canvas, lx, ey);
+                    draw_happy(&mut self.canvas, rx, ey);
+                    self.draw_cheeks(lx, rx, ey, pal.cheek);
                 }
-            }
-            (MascotMood::Confirm | MascotMood::WakePerk, _)
-            | (_, MicroBehavior::AlertPulse | MicroBehavior::StartleJump) => {
-                draw_wide(&mut self.canvas, lx, ey);
-                draw_wide(&mut self.canvas, rx, ey);
-            }
-            (MascotMood::Sleepy, _) | (_, MicroBehavior::DeepDoze) => {
-                // Peaceful closed - - with subtle breathing
-                self.canvas.fill_rect(lx - 1, ey, 3, 1, bright);
-                self.canvas.fill_rect(rx - 1, ey, 3, 1, bright);
-                if self.behavior == MicroBehavior::SleepTwitch {
+                EyeExpr::WinkRight => {
+                    draw_normal(&mut self.canvas, lx, ey);
+                    draw_wink_r(&mut self.canvas, rx, ey);
+                    self.draw_cheeks(lx, rx, ey, pal.cheek);
+                }
+                EyeExpr::WinkLeft => {
+                    draw_wink_l(&mut self.canvas, lx, ey);
+                    draw_normal(&mut self.canvas, rx, ey);
+                    self.draw_cheeks(lx, rx, ey, pal.cheek);
+                }
+                EyeExpr::Wide | EyeExpr::AlertWide => {
+                    draw_wide(&mut self.canvas, lx, ey);
+                    draw_wide(&mut self.canvas, rx, ey);
+                }
+                EyeExpr::Closed => {
+                    self.canvas.fill_rect(lx - 1, ey, 3, 1, bright);
+                    self.canvas.fill_rect(rx - 1, ey, 3, 1, bright);
+                }
+                EyeExpr::SleepTwitch => {
+                    self.canvas.fill_rect(lx - 1, ey, 3, 1, bright);
+                    self.canvas.fill_rect(rx - 1, ey, 3, 1, bright);
                     self.canvas.set_px(lx, ey - 1, col);
                     self.canvas.set_px(rx, ey + 1, col);
                 }
-            }
-            (_, MicroBehavior::WinkGreet) => {
-                draw_normal(&mut self.canvas, lx, ey);
-                // Right eye happy wink >
-                self.canvas.set_px(rx + 1, ey - 2, hot);
-                self.canvas.set_px(rx, ey - 1, hot);
-                self.canvas.set_px(rx - 1, ey, bright);
-                self.canvas.set_px(rx, ey + 1, hot);
-                self.canvas.set_px(rx + 1, ey + 2, hot);
-                self.draw_cheeks(lx, rx, ey, pal.cheek);
-            }
-            (_, MicroBehavior::HappyBounce | MicroBehavior::CheckJump | MicroBehavior::PlanNod)
-                if self.mood == MascotMood::Idle || self.mood == MascotMood::TodoPlan =>
-            {
-                draw_happy(&mut self.canvas, lx, ey);
-                draw_happy(&mut self.canvas, rx, ey);
-                self.draw_cheeks(lx, rx, ey, pal.cheek);
-            }
-            (_, MicroBehavior::YawnStretch) => {
-                // > < squeezed cute yawn eyes
-                self.canvas.set_px(lx - 1, ey - 1, bright);
-                self.canvas.set_px(lx, ey, bright);
-                self.canvas.set_px(lx - 1, ey + 1, bright);
-                self.canvas.set_px(rx + 1, ey - 1, bright);
-                self.canvas.set_px(rx, ey, bright);
-                self.canvas.set_px(rx + 1, ey + 1, bright);
-            }
-            (_, MicroBehavior::IdeaSpark) => {
-                draw_wide(&mut self.canvas, lx, ey);
-                draw_wide(&mut self.canvas, rx, ey);
-                self.draw_cheeks(lx, rx, ey, pal.warning);
-            }
-            (_, MicroBehavior::DeepSquint | MicroBehavior::CautiousGlance)
-                if self.mood == MascotMood::Thinking || self.mood == MascotMood::Confirm =>
-            {
-                // Asymmetric curious squint O -
-                draw_normal(&mut self.canvas, lx, ey);
-                draw_squint(&mut self.canvas, rx, ey);
-            }
-            (_, MicroBehavior::SweatDrop) | (_, MicroBehavior::CuriousTilt)
-                if matches!(
-                    self.mood,
-                    MascotMood::Error | MascotMood::Idle | MascotMood::Typing { .. }
-                ) =>
-            {
-                draw_normal(&mut self.canvas, lx, ey);
-                draw_squint(&mut self.canvas, rx, ey);
-            }
-            (MascotMood::RunningBash, _) | (_, MicroBehavior::TurboBoost)
-                if self.mood == MascotMood::RunningBash =>
-            {
-                // Fierce determined slanted brows \ /
-                self.canvas.set_px(lx - 1, ey - 2, hot);
-                self.canvas.set_px(lx, ey - 2, bright);
-                self.canvas.set_px(lx - 1, ey - 1, col);
-                self.canvas.set_px(lx, ey - 1, col);
-                self.canvas.set_px(lx + 1, ey - 1, bright);
-                self.canvas.set_px(lx - 1, ey, col);
-                self.canvas.set_px(lx, ey, bright);
-                self.canvas.set_px(lx + 1, ey, col);
-                self.canvas.set_px(lx, ey + 1, col);
-
-                self.canvas.set_px(rx + 1, ey - 2, hot);
-                self.canvas.set_px(rx, ey - 2, bright);
-                self.canvas.set_px(rx - 1, ey - 1, bright);
-                self.canvas.set_px(rx, ey - 1, col);
-                self.canvas.set_px(rx + 1, ey - 1, col);
-                self.canvas.set_px(rx - 1, ey, col);
-                self.canvas.set_px(rx, ey, col);
-                self.canvas.set_px(rx + 1, ey, col);
-                self.canvas.set_px(rx, ey + 1, col);
-            }
-            (MascotMood::EditingFile, _) => {
-                draw_normal(&mut self.canvas, lx, ey);
-                // Periodic crisp wink on right eye
-                if ((self.time / 0.55).max(0.0) as u32).is_multiple_of(2) {
-                    self.canvas.set_px(rx + 1, ey - 2, hot);
+                EyeExpr::PeekHalf => {
+                    self.canvas.fill_rect(lx - 1, ey - 1, 3, 2, col);
+                    self.canvas.set_px(lx, ey - 1, hot);
+                    self.canvas.fill_rect(rx - 1, ey - 1, 3, 2, col);
                     self.canvas.set_px(rx, ey - 1, hot);
-                    self.canvas.set_px(rx - 1, ey, bright);
-                    self.canvas.set_px(rx, ey + 1, hot);
-                    self.canvas.set_px(rx + 1, ey + 2, hot);
-                    self.draw_cheeks(lx, rx, ey, pal.cheek);
-                } else {
-                    draw_normal(&mut self.canvas, rx, ey);
                 }
-            }
-            (_, MicroBehavior::DoubleBlink) => {
-                self.canvas.fill_rect(lx - 1, ey, 3, 1, bright);
-                self.canvas.fill_rect(rx - 1, ey, 3, 1, bright);
-            }
-            _ => {
-                if blink_closed {
-                    self.canvas.fill_rect(lx - 1, ey, 3, 1, col);
-                    self.canvas.fill_rect(rx - 1, ey, 3, 1, col);
-                } else {
+                EyeExpr::YawnSqueeze => {
+                    self.canvas.set_px(lx - 1, ey - 1, bright);
+                    self.canvas.set_px(lx, ey, bright);
+                    self.canvas.set_px(lx - 1, ey + 1, bright);
+                    self.canvas.set_px(rx + 1, ey - 1, bright);
+                    self.canvas.set_px(rx, ey, bright);
+                    self.canvas.set_px(rx + 1, ey + 1, bright);
+                }
+                EyeExpr::StarSparkle => {
                     draw_normal(&mut self.canvas, lx, ey);
                     draw_normal(&mut self.canvas, rx, ey);
+                    self.canvas.set_px(lx, ey - 1, hot);
+                    self.canvas.set_px(rx, ey - 1, hot);
+                    let tw = ((self.time * 8.0) as u32).is_multiple_of(2);
+                    if tw {
+                        self.canvas.set_px(lx + 1, ey - 2, pal.warning);
+                        self.canvas.set_px(rx - 1, ey - 2, pal.warning);
+                    }
+                    self.draw_cheeks(lx, rx, ey, pal.warning);
+                }
+                EyeExpr::HeartJoy => {
+                    draw_happy(&mut self.canvas, lx, ey);
+                    draw_happy(&mut self.canvas, rx, ey);
+                    self.draw_cheeks(lx, rx, ey, pal.cheek);
+                }
+                EyeExpr::Fierce => {
+                    draw_fierce(&mut self.canvas, lx, ey, true);
+                    draw_fierce(&mut self.canvas, rx, ey, false);
+                }
+                EyeExpr::Squint => {
+                    draw_squint(&mut self.canvas, lx, ey);
+                    draw_squint(&mut self.canvas, rx, ey);
+                }
+                EyeExpr::FocusDots => {
+                    self.canvas.fill_rect(lx - 1, ey - 1, 2, 2, col);
+                    self.canvas.set_px(lx - 1, ey - 1, hot);
+                    self.canvas.fill_rect(rx, ey - 1, 2, 2, col);
+                    self.canvas.set_px(rx + 1, ey - 1, hot);
+                }
+                EyeExpr::ScanFocus => {
+                    draw_normal(&mut self.canvas, lx, ey);
+                    draw_normal(&mut self.canvas, rx, ey);
+                }
+                EyeExpr::SideGlanceLeft => {
+                    draw_squint(&mut self.canvas, lx - 1, ey);
+                    draw_squint(&mut self.canvas, rx - 1, ey);
+                }
+                EyeExpr::SideGlanceRight => {
+                    draw_squint(&mut self.canvas, lx + 1, ey);
+                    draw_squint(&mut self.canvas, rx + 1, ey);
+                }
+                EyeExpr::CuriousAsym | EyeExpr::SweatWince => {
+                    draw_normal(&mut self.canvas, lx, ey);
+                    draw_squint(&mut self.canvas, rx, ey);
+                }
+                EyeExpr::DoubleBlink => {
+                    self.canvas.fill_rect(lx - 1, ey, 3, 1, bright);
+                    self.canvas.fill_rect(rx - 1, ey, 3, 1, bright);
+                }
+                _ => {
+                    if blink_closed {
+                        self.canvas.fill_rect(lx - 1, ey, 3, 1, col);
+                        self.canvas.fill_rect(rx - 1, ey, 3, 1, col);
+                    } else {
+                        draw_normal(&mut self.canvas, lx, ey);
+                        draw_normal(&mut self.canvas, rx, ey);
+                    }
                 }
             }
         }
@@ -1611,28 +2180,42 @@ impl VexEngine {
         // Crisp micro-mouth inside bottom of OLED visor (pure eyes at rest)
         let mx = vx0 + 6;
         let my = ey + 1;
-        match (self.mood, self.behavior) {
-            (MascotMood::TodoPlan | MascotMood::Celebrate, _)
-            | (MascotMood::Idle, MicroBehavior::HappyBounce | MicroBehavior::WinkGreet) => {
-                // Cute 4px smile
+        match spec.mouth {
+            MouthExpr::None => {}
+            MouthExpr::Smile => {
                 self.canvas.set_px(mx, my + 1, bright);
                 self.canvas.set_px(mx + 1, my + 1, hot);
                 self.canvas.set_px(mx - 1, my, bright);
                 self.canvas.set_px(mx + 2, my, bright);
             }
-            (_, MicroBehavior::YawnStretch) => {
-                // Round sleepy yawn 'o'
+            MouthExpr::BigGrin => {
+                self.canvas.set_px(mx - 1, my, bright);
+                self.canvas.set_px(mx, my + 1, hot);
+                self.canvas.set_px(mx + 1, my + 1, hot);
+                self.canvas.set_px(mx + 2, my, bright);
+            }
+            MouthExpr::YawnO => {
                 self.canvas.fill_rect(mx, my, 2, 2, col);
                 self.canvas.set_px(mx, my, hot);
             }
-            (MascotMood::Error, _) | (_, MicroBehavior::GlitchShudder) => {
-                // Downturned wince
+            MouthExpr::Wince => {
                 self.canvas.set_px(mx - 1, my + 1, col);
                 self.canvas.set_px(mx, my, col);
                 self.canvas.set_px(mx + 1, my, col);
                 self.canvas.set_px(mx + 2, my + 1, col);
             }
-            _ => {}
+            MouthExpr::SurprisedDot => {
+                self.canvas.fill_rect(mx, my, 2, 2, bright);
+            }
+            MouthExpr::Whistle => {
+                self.canvas.set_px(mx, my + 1, bright);
+                self.canvas.set_px(mx + 1, my + 1, col);
+            }
+            MouthExpr::ConfidentSmirk => {
+                self.canvas.set_px(mx, my + 1, bright);
+                self.canvas.set_px(mx + 1, my + 1, bright);
+                self.canvas.set_px(mx + 2, my, hot);
+            }
         }
     }
 
@@ -1648,43 +2231,38 @@ impl VexEngine {
         &mut self,
         vx0: i32,
         vy0: i32,
-        gx: i32,
-        gy: i32,
-        eye_col: Rgba,
+        _eye_col: Rgba,
+        fx: VisorFx,
         pal: FxPalette,
     ) {
         let vw = 14;
         let vh = 7;
-        match (self.mood, self.behavior) {
-            (MascotMood::Thinking, MicroBehavior::MatrixPulse) => {
-                // Crisp falling binary pixel columns inside visor + green pulse bar
-                for i in 0..4 {
-                    let col_x = vx0 + 2 + (i * 3) % 10;
-                    let fall = ((self.time * 7.5 + i as f32 * 0.47) % 1.0) * (vh as f32 - 1.0);
-                    let y = vy0 + 1 + fall.round() as i32;
-                    self.canvas.set_px(col_x, y, pal.find);
-                    self.canvas.set_px(col_x, y - 1, pal.find.with_alpha(0.55));
-                }
-            }
-            (MascotMood::SysSearch, MicroBehavior::VisorLaser) => {
-                // Sleek 1px neon-mint KITT/EVE scanner sweeping STRICTLY inside visor
-                let phase = ((self.time * 1.45) % 2.0).min(1.0);
+        match fx {
+            VisorFx::None => {}
+            VisorFx::KittLeftToRight | VisorFx::KittRightToLeft => {
+                let phase = ((self.time * 0.75) % 2.0).min(1.0);
                 let tri = 1.0 - (phase * 2.0 - 1.0).abs();
-                let x = vx0 + 1 + (tri * (vw - 3) as f32).round() as i32;
+                let x = if fx == VisorFx::KittLeftToRight {
+                    vx0 + 1 + (tri * (vw - 3) as f32).round() as i32
+                } else {
+                    vx0 + vw - 2 - (tri * (vw - 3) as f32).round() as i32
+                };
                 for y in vy0 + 1..vy0 + vh - 1 {
                     let c = if y == vy0 + 3 { Rgba::WHITE } else { pal.find };
                     self.canvas.set_px(x, y, c);
                 }
-                // Subtle dim trail
-                let dir = if phase < 1.0 { 1 } else { -1 };
+                let dir = if (phase < 1.0) == (fx == VisorFx::KittLeftToRight) {
+                    1
+                } else {
+                    -1
+                };
                 self.canvas
                     .set_px(x - dir, vy0 + 3, pal.find.with_alpha(0.55));
                 self.canvas
                     .set_px(x - dir * 2, vy0 + 3, pal.find.with_alpha(0.3));
             }
-            (MascotMood::SysSearch, MicroBehavior::DualTargetScan) => {
-                // Vertical sweeps on both left & right edges of visor
-                let o = 1 + (((self.time * 3.2).sin() * 0.5 + 0.5) * 3.0).round() as i32;
+            VisorFx::DualBrackets => {
+                let o = 1 + (((self.time * 1.8).sin() * 0.5 + 0.5) * 3.0).round() as i32;
                 for y in vy0 + 1..vy0 + vh - 1 {
                     if y >= vy0 + o - 1 && y <= vy0 + o + 1 {
                         self.canvas.set_px(vx0 + 1, y, pal.success);
@@ -1692,15 +2270,22 @@ impl VexEngine {
                     }
                 }
             }
-            (MascotMood::SysSearch, MicroBehavior::DataStream) => {
-                // Horizontal fast scanlines scrolling down
-                let y = vy0 + 1 + ((self.time * 6.5) as i32).rem_euclid(vh - 2);
+            VisorFx::DataScroll => {
+                let y = vy0 + 1 + ((self.time * 3.0) as i32).rem_euclid(vh - 2);
                 for x in vx0 + 2..vx0 + vw - 2 {
                     self.canvas.set_px(x, y, pal.find.with_alpha(0.65));
                 }
             }
-            (MascotMood::WebSearch, MicroBehavior::SignalLock) => {
-                // Subtle blue corner lock ticks inside visor corners
+            VisorFx::MatrixRain => {
+                for i in 0..4 {
+                    let col_x = vx0 + 2 + (i * 3) % 10;
+                    let fall = ((self.time * 3.4 + i as f32 * 0.47) % 1.0) * (vh as f32 - 1.0);
+                    let y = vy0 + 1 + fall.round() as i32;
+                    self.canvas.set_px(col_x, y, pal.find);
+                    self.canvas.set_px(col_x, y - 1, pal.find.with_alpha(0.55));
+                }
+            }
+            VisorFx::SignalCorners => {
                 self.canvas.set_px(vx0 + 1, vy0 + 1, pal.web);
                 self.canvas.set_px(vx0 + 2, vy0 + 1, pal.web);
                 self.canvas.set_px(vx0 + 1, vy0 + 2, pal.web);
@@ -1708,90 +2293,169 @@ impl VexEngine {
                 self.canvas.set_px(vx0 + vw - 3, vy0 + 1, pal.web);
                 self.canvas.set_px(vx0 + vw - 2, vy0 + 2, pal.web);
             }
-            _ => {}
+            VisorFx::Crosshair => {
+                let x = vx0 + 3 + ((self.time * 1.8).sin() * 0.5 + 0.5).round() as i32 * 5;
+                self.canvas.set_px(x, vy0 + 1, pal.find);
+                self.canvas.set_px(x, vy0 + 5, pal.find);
+                self.canvas.set_px(x - 1, vy0 + 3, pal.find.with_alpha(0.5));
+                self.canvas.set_px(x + 1, vy0 + 3, pal.find.with_alpha(0.5));
+            }
+            VisorFx::Waveform => {
+                for i in 0..10 {
+                    let bx = vx0 + 2 + i;
+                    let h = (self.time * 4.2 + i as f32 * 0.7).sin() * 0.5 + 0.5;
+                    if h > 0.35 {
+                        self.canvas.set_px(bx, vy0 + vh - 2, pal.find);
+                    }
+                    if h > 0.72 {
+                        self.canvas.set_px(bx, vy0 + vh - 3, pal.warning);
+                    }
+                }
+            }
+            VisorFx::ProgressBar => {
+                let fill = 1 + (((self.time * 0.85) % 1.0) * 10.0) as i32;
+                for i in 0..fill.min(10) {
+                    self.canvas.set_px(vx0 + 2 + i, vy0 + vh - 2, pal.find);
+                }
+            }
+            VisorFx::StaticGlitch => {
+                if ((self.time * 9.0) as u32).is_multiple_of(3) {
+                    let gy = vy0 + 2 + ((self.time * 6.5) as i32).rem_euclid(3);
+                    for x in vx0 + 2..vx0 + vw - 2 {
+                        self.canvas.set_px(x, gy, pal.error.with_alpha(0.65));
+                    }
+                }
+            }
+            VisorFx::AuroraGlow => {
+                let c = 0.55 + 0.3 * (self.time * 2.2).sin().abs();
+                self.canvas
+                    .set_px(vx0 + 1, vy0 + 1, pal.accent.with_alpha(c));
+                self.canvas
+                    .set_px(vx0 + 1, vy0 + vh - 2, pal.file.with_alpha(c));
+                self.canvas
+                    .set_px(vx0 + vw - 2, vy0 + 1, pal.file.with_alpha(c));
+                self.canvas
+                    .set_px(vx0 + vw - 2, vy0 + vh - 2, pal.accent.with_alpha(c));
+            }
+            VisorFx::PingRings => {
+                let p = (self.time * 1.2).fract();
+                let off = (p * 3.0).round() as i32;
+                let col = pal.find.with_alpha((1.0 - p).clamp(0.25, 0.85));
+                self.canvas.set_px(vx0 + 1 + off, vy0 + 1 + off, col);
+                self.canvas.set_px(vx0 + vw - 2 - off, vy0 + 1 + off, col);
+                self.canvas.set_px(vx0 + 1 + off, vy0 + vh - 2 - off, col);
+                self.canvas
+                    .set_px(vx0 + vw - 2 - off, vy0 + vh - 2 - off, col);
+            }
+            VisorFx::UpLinkBars => {
+                let fill = 1 + (((self.time * 0.95) % 1.0) * 3.5) as i32;
+                for dy in 0..fill.min(4) {
+                    let col = if dy >= 3 { Rgba::WHITE } else { pal.accent };
+                    self.canvas.set_px(vx0 + vw - 2, vy0 + vh - 2 - dy, col);
+                }
+            }
         }
-        let _ = (gx, gy, eye_col);
     }
 
-    fn draw_outer_sky_icons(&mut self, gx: i32, gy: i32, eye_col: Rgba, pal: FxPalette) {
-        match (self.mood, self.behavior) {
-            (MascotMood::RunningBash, _) => {
-                // Crisp >_ prompt floating in right sky
-                let bx = gx + 10;
+    fn draw_outer_sky_icons(
+        &mut self,
+        gx: i32,
+        gy: i32,
+        eye_col: Rgba,
+        sky: SkyProp,
+        pal: FxPalette,
+    ) {
+        let bx_r = gx + 12; // x = 28..31, cleanly outside right paw (25..27)
+        let bx_l = gx - 14; // x = 2..5, cleanly outside left paw (4..6)
+        match sky {
+            SkyProp::None => {}
+            SkyProp::EurekaStar | SkyProp::DoubleEureka => {
+                let sx = gx;
+                let sy =
+                    (gy - 9 + ((self.time * 9.0).sin().abs() * 1.2).round() as i32).clamp(1, 3);
+                self.canvas.set_px(sx, sy, Rgba::WHITE);
+                self.canvas.set_px(sx - 1, sy, pal.warning);
+                self.canvas.set_px(sx + 1, sy, pal.warning);
+                self.canvas.set_px(sx, sy - 1, pal.warning);
+                self.canvas.set_px(sx, sy + 1, pal.warning);
+                self.canvas.set_px(sx - 2, sy, pal.warning.with_alpha(0.6));
+                self.canvas.set_px(sx + 2, sy, pal.warning.with_alpha(0.6));
+                if sky == SkyProp::DoubleEureka {
+                    let dx = gx + 10;
+                    let dy = (gy - 7).clamp(1, 4);
+                    self.canvas.set_px(dx, dy, Rgba::WHITE);
+                    self.canvas.set_px(dx - 1, dy, pal.accent);
+                    self.canvas.set_px(dx + 1, dy, pal.accent);
+                    self.canvas.set_px(dx, dy - 1, pal.accent);
+                    self.canvas.set_px(dx, dy + 1, pal.accent);
+                }
+            }
+            SkyProp::PromptChevron => {
                 let by = gy - 2;
-                let blink_cursor = ((self.time * 5.0).max(0.0) as u32).is_multiple_of(2);
-                self.canvas.set_px(bx, by, pal.warning);
-                self.canvas.set_px(bx + 1, by + 1, pal.warning);
-                self.canvas.set_px(bx, by + 2, pal.warning);
-                if blink_cursor {
-                    self.canvas.set_px(bx + 2, by + 2, pal.warning);
-                    self.canvas.set_px(bx + 3, by + 2, pal.warning);
-                }
-                if self.behavior == MicroBehavior::CheckPulse {
-                    let chk_x = gx + 10;
-                    let chk_y = gy - 4;
-                    self.canvas.set_px(chk_x, chk_y + 1, pal.success);
-                    self.canvas.set_px(chk_x + 1, chk_y + 2, pal.success);
-                    self.canvas.set_px(chk_x + 2, chk_y + 1, pal.success);
-                    self.canvas.set_px(chk_x + 3, chk_y, pal.success);
+                let blink = ((self.time * 5.0).max(0.0) as u32).is_multiple_of(2);
+                self.canvas.set_px(bx_r, by, pal.warning);
+                self.canvas.set_px(bx_r + 1, by + 1, pal.warning);
+                self.canvas.set_px(bx_r, by + 2, pal.warning);
+                if blink {
+                    self.canvas.set_px(bx_r + 2, by + 2, pal.warning);
+                    self.canvas.set_px(bx_r + 3, by + 2, pal.warning);
                 }
             }
-            (MascotMood::EditingFile, _) => {
-                // Crisp + (add) and - (remove) floating in sky beside head
-                let bx = gx + 10;
+            SkyProp::CheckMark | SkyProp::SaveCheck => {
+                let col = if eye_col == pal.warning {
+                    pal.success
+                } else {
+                    eye_col.lerp(pal.success, 0.65)
+                };
+                let cy =
+                    (gy - 5 + ((self.time * 5.0).sin().abs() * 0.8).round() as i32).clamp(1, 5);
+                self.canvas.set_px(bx_r, cy + 1, col);
+                self.canvas.set_px(bx_r + 1, cy + 2, col);
+                self.canvas.set_px(bx_r + 2, cy + 1, col);
+                self.canvas.set_px(bx_r + 3, cy, col);
+            }
+            SkyProp::DiffPlusMinus => {
                 let by = gy - 2;
-                // + sign
-                self.canvas.set_px(bx, by, pal.success);
-                self.canvas.set_px(bx + 1, by, pal.success);
-                self.canvas.set_px(bx + 2, by, pal.success);
-                self.canvas.set_px(bx + 1, by - 1, pal.success);
-                self.canvas.set_px(bx + 1, by + 1, pal.success);
-                // - sign
-                self.canvas.set_px(bx, by + 3, pal.coral);
-                self.canvas.set_px(bx + 1, by + 3, pal.coral);
-                self.canvas.set_px(bx + 2, by + 3, pal.coral);
-                if self.behavior == MicroBehavior::SaveFlash && self.behavior_elapsed < 0.7 {
-                    self.canvas.set_px(gx + 9, gy - 5, Rgba::WHITE);
-                    self.canvas.set_px(gx + 10, gy - 5, pal.success);
-                    self.canvas.set_px(gx + 11, gy - 5, Rgba::WHITE);
-                }
+                let px = bx_r - 1;
+                self.canvas.set_px(px, by, pal.success);
+                self.canvas.set_px(px + 1, by, pal.success);
+                self.canvas.set_px(px + 2, by, pal.success);
+                self.canvas.set_px(px + 1, by - 1, pal.success);
+                self.canvas.set_px(px + 1, by + 1, pal.success);
+                self.canvas.set_px(px, by + 3, pal.coral);
+                self.canvas.set_px(px + 1, by + 3, pal.coral);
+                self.canvas.set_px(px + 2, by + 3, pal.coral);
             }
-            (MascotMood::Confirm, MicroBehavior::CautiousGlance) => {
-                // Question mark / warning ticks
-                let bx = gx + 10;
-                let by = gy - 3;
-                self.canvas.set_px(bx, by, pal.warning);
-                self.canvas.set_px(bx + 1, by, pal.warning);
-                self.canvas.set_px(bx + 1, by + 1, pal.warning);
-                self.canvas.set_px(bx, by + 2, pal.warning);
-                self.canvas.set_px(bx, by + 4, pal.warning);
-            }
-            (MascotMood::Confirm | MascotMood::WakePerk, _) => {
-                // Crisp golden ! in right sky
-                let bx = gx + 10;
+            SkyProp::AlertBang | SkyProp::AlertDoubleBang => {
                 let by = gy - 4 + ((self.time * 10.0).sin().abs() * 1.2).round() as i32;
                 for dy in 0..4 {
-                    self.canvas.set_px(bx, by + dy, pal.warning);
+                    self.canvas.set_px(bx_r, by + dy, pal.warning);
                 }
-                self.canvas.set_px(bx, by + 5, pal.warning);
+                self.canvas.set_px(bx_r, by + 5, pal.warning);
+                if sky == SkyProp::AlertDoubleBang {
+                    self.canvas.set_px(bx_l, by + 1, pal.error);
+                    self.canvas.set_px(bx_l, by + 2, pal.error);
+                    self.canvas.set_px(bx_l, by + 3, pal.error);
+                    self.canvas.set_px(bx_l, by + 5, pal.error);
+                }
             }
-            (MascotMood::WebSearch, _) => {
-                // Crisp radar scanning reticle corner brackets around satellite sky
-                self.draw_corner_bracket(gx - 13, 2, 1, 1, pal.web);
-                self.draw_corner_bracket(gx + 12, 2, -1, 1, pal.web);
-                let sweep_y = 3 + ((self.time * 4.0).sin().abs() * 6.0).round() as i32;
-                self.canvas.set_px(gx + 11, sweep_y, pal.web);
-                self.canvas.set_px(gx + 12, sweep_y, Rgba::WHITE);
+            SkyProp::QuestionMark => {
+                let by = (gy - 3).clamp(1, 6);
+                self.canvas.set_px(bx_r, by, pal.warning);
+                self.canvas.set_px(bx_r + 1, by, pal.warning);
+                self.canvas.set_px(bx_r + 1, by + 1, pal.warning);
+                self.canvas.set_px(bx_r, by + 2, pal.warning);
+                self.canvas.set_px(bx_r, by + 4, pal.warning);
             }
-            (MascotMood::SysSearch, MicroBehavior::DualTargetScan) => {
-                // Target brackets on left & right edges
-                self.draw_corner_bracket(gx - 14, 4, 1, 1, pal.find);
-                self.draw_corner_bracket(gx + 12, 4, -1, 1, pal.find);
+            SkyProp::RadarBrackets => {
+                self.draw_corner_bracket(gx - 14, 1, 1, 1, pal.web);
+                self.draw_corner_bracket(gx + 13, 1, -1, 1, pal.web);
+                let sweep_y = 2 + ((self.time * 4.0).sin().abs() * 5.0).round() as i32;
+                self.canvas.set_px(bx_r + 1, sweep_y, Rgba::WHITE);
             }
-            (MascotMood::Error, MicroBehavior::SweatDrop) => {
-                // Crisp cyan anime sweat drop sliding down right temple
+            SkyProp::SweatDrop => {
                 let drop_y = gy - 4 + ((self.behavior_elapsed * 8.0) % 5.0).round() as i32;
-                let dx = gx + 10;
+                let dx = bx_r;
                 self.canvas.set_px(dx, drop_y, pal.accent);
                 self.canvas
                     .set_px(dx, drop_y + 1, Rgba::WHITE.lerp(pal.accent, 0.35));
@@ -1801,13 +2465,12 @@ impl VexEngine {
                 self.canvas
                     .set_px(dx, drop_y + 3, pal.accent.with_alpha(0.65));
             }
-            (MascotMood::Error, MicroBehavior::DizzySpiral) => {
-                // Two tiny swirling stars orbiting head
+            SkyProp::DizzyStars => {
                 let a = self.time * 7.0;
-                let sx1 = gx - 6 + (a.cos() * 8.0).round() as i32;
-                let sy1 = (gy - 7 + (a.sin() * 2.0).round() as i32).clamp(1, 5);
-                let sx2 = gx + 6 + ((-a).cos() * 8.0).round() as i32;
-                let sy2 = (gy - 7 + ((-a).sin() * 2.0).round() as i32).clamp(1, 5);
+                let sx1 = gx - 5 + (a.cos() * 7.5).round() as i32;
+                let sy1 = (gy - 7 + (a.sin() * 1.8).round() as i32).clamp(1, 4);
+                let sx2 = gx + 5 + ((-a).cos() * 7.5).round() as i32;
+                let sy2 = (gy - 7 + ((-a).sin() * 1.8).round() as i32).clamp(1, 4);
                 self.canvas.set_px(sx1, sy1, pal.warning);
                 self.canvas
                     .set_px(sx1 - 1, sy1, pal.warning.with_alpha(0.7));
@@ -1819,31 +2482,85 @@ impl VexEngine {
                 self.canvas
                     .set_px(sx2 + 1, sy2, pal.warning.with_alpha(0.7));
             }
-            (MascotMood::Error, _) => {
-                // Crisp red ! in right sky
-                let bx = gx + 10;
-                let by = gy - 4;
-                for dy in 0..4 {
-                    self.canvas.set_px(bx, by + dy, pal.error);
+            SkyProp::FloatingHeart => {
+                let hx = bx_r - 1;
+                let hy =
+                    (gy - 5 + ((self.time * 4.5).sin().abs() * 1.0).round() as i32).clamp(1, 5);
+                self.canvas.set_px(hx, hy, pal.cheek);
+                self.canvas.set_px(hx + 2, hy, pal.cheek);
+                self.canvas.set_px(hx, hy + 1, pal.coral);
+                self.canvas.set_px(hx + 1, hy + 1, Rgba::WHITE);
+                self.canvas.set_px(hx + 2, hy + 1, pal.coral);
+                self.canvas.set_px(hx + 1, hy + 2, pal.coral);
+            }
+            SkyProp::ConfettiBurst => {
+                if ((self.time * 6.0) as u32).is_multiple_of(2) {
+                    self.canvas
+                        .set_px(bx_r + 1, (gy - 6).clamp(1, 4), pal.success);
+                    self.canvas
+                        .set_px(bx_l + 1, (gy - 5).clamp(1, 4), pal.warning);
+                    self.canvas.set_px(gx + 10, (gy - 7).clamp(1, 3), pal.coral);
+                } else {
+                    self.canvas
+                        .set_px(bx_r + 2, (gy - 4).clamp(1, 5), pal.accent);
+                    self.canvas
+                        .set_px(bx_l + 2, (gy - 7).clamp(1, 3), pal.cheek);
                 }
-                self.canvas.set_px(bx, by + 5, pal.error);
             }
-            (MascotMood::Thinking, MicroBehavior::IdeaSpark) => {
-                // Big crisp golden 4-point pixel star hovering above ears
-                let sx = gx;
-                let sy = gy - 9 + ((self.time * 9.0).sin().abs() * 1.2).round() as i32;
-                let sy = sy.clamp(1, 3);
-                self.canvas.set_px(sx, sy, Rgba::WHITE);
-                self.canvas.set_px(sx - 1, sy, pal.warning);
-                self.canvas.set_px(sx + 1, sy, pal.warning);
-                self.canvas.set_px(sx, sy - 1, pal.warning);
-                self.canvas.set_px(sx, sy + 1, pal.warning);
-                self.canvas.set_px(sx - 2, sy, pal.warning.with_alpha(0.6));
-                self.canvas.set_px(sx + 2, sy, pal.warning.with_alpha(0.6));
+            SkyProp::SleepPuffs => {}
+            SkyProp::EchoRing => {
+                let p = (self.time * 1.8).fract();
+                let col = eye_col.with_alpha((1.0 - p).clamp(0.2, 0.8));
+                self.canvas.set_px(bx_r + 1, gy - 1, col);
+                self.canvas.set_px(bx_l, gy - 1, col);
             }
-            _ => {}
+            SkyProp::GlintSpark => {
+                let tw = ((self.behavior_elapsed * 6.5) as u32).is_multiple_of(2);
+                if tw {
+                    let gx_s = bx_r;
+                    let gy_s = (gy - 5).clamp(1, 5);
+                    self.canvas.set_px(gx_s, gy_s, Rgba::WHITE);
+                    self.canvas.set_px(gx_s - 1, gy_s, pal.warning);
+                    self.canvas.set_px(gx_s + 1, gy_s, pal.warning);
+                    self.canvas.set_px(gx_s, gy_s - 1, pal.warning);
+                    self.canvas.set_px(gx_s, gy_s + 1, pal.warning);
+                }
+            }
+            SkyProp::ShieldGlint => {
+                let by = (gy - 5).clamp(1, 5);
+                self.canvas.set_px(bx_r, by, pal.find);
+                self.canvas.set_px(bx_r + 1, by, pal.find);
+                self.canvas.set_px(bx_r + 2, by, pal.find);
+                self.canvas.set_px(bx_r, by + 1, pal.find.with_alpha(0.8));
+                self.canvas
+                    .set_px(bx_r + 2, by + 1, pal.find.with_alpha(0.8));
+                self.canvas.set_px(bx_r + 1, by + 2, pal.find);
+            }
+            SkyProp::ThoughtDots => {
+                let n = ((self.time * 2.2) as usize % 3) + 1;
+                let by = (gy - 6).clamp(1, 5);
+                for i in 0..n {
+                    self.canvas
+                        .set_px(gx + 10 + i as i32 * 2, by - i as i32, pal.accent);
+                }
+            }
+            SkyProp::LightbulbTicks => {
+                let by = (gy - 8).clamp(1, 3);
+                self.canvas.set_px(gx - 1, by, pal.warning);
+                self.canvas.set_px(gx, by, Rgba::WHITE);
+                self.canvas.set_px(gx + 1, by, pal.warning);
+            }
+            SkyProp::WarningShield => {
+                let by = (gy - 5).clamp(1, 5);
+                self.canvas.set_px(bx_r, by, pal.warning);
+                self.canvas.set_px(bx_r + 2, by, pal.warning);
+                self.canvas.set_px(bx_r, by + 1, pal.warning);
+                self.canvas.set_px(bx_r + 1, by + 1, Rgba::WHITE);
+                self.canvas.set_px(bx_r + 2, by + 1, pal.warning);
+                self.canvas.set_px(bx_r + 1, by + 2, pal.warning);
+            }
+            SkyProp::OrbitGems => {}
         }
-        let _ = eye_col;
     }
 
     fn draw_corner_bracket(&mut self, x: i32, y: i32, dx: i32, dy: i32, col: Rgba) {
@@ -1856,32 +2573,28 @@ impl VexEngine {
     fn draw_orbiting_gems(&mut self, gx: i32, gy: i32, back: bool, pal: FxPalette) {
         let cols = [pal.accent, pal.web, pal.warning, pal.coral];
         for (i, &c) in cols.iter().enumerate() {
-            let angle = self.time * 2.4 + i as f32 * (std::f32::consts::TAU / 4.0);
+            let angle = self.time * 2.1 + i as f32 * (std::f32::consts::TAU / 4.0);
             let oz = angle.sin();
             if (oz < 0.0) != back {
                 continue;
             }
-            let mut ox = angle.cos() * 12.8;
-            let mut oy = oz * 4.4 + (self.time * 2.2 + i as f32).sin() * 0.5;
-            // Never overlap the central ceramic head / visor / thruster corridor
-            if ox.abs() < 10.6 {
+            let mut ox = angle.cos() * 12.6;
+            let mut oy = oz * 4.4 + (self.time * 2.0 + i as f32).sin() * 0.45;
+            if ox.abs() < 10.8 {
                 let dir = if oy >= 0.0 { 1.0 } else { -1.0 };
-                oy = dir * oy.abs().max(5.6);
-                ox = ox.signum() * ox.abs().max(4.2);
+                oy = dir * oy.abs().max(5.8);
+                ox = ox.signum() * ox.abs().max(4.5);
             }
             let x = gx + ox.round() as i32;
             let y = gy + oy.round() as i32;
-            let alpha = if back { 0.55 } else { 1.0 };
-            let col = c.with_alpha(alpha);
             if back {
-                self.canvas.set_px(x, y, col);
+                self.canvas.set_px(x, y, c.with_alpha(0.55));
             } else {
-                // Crisp 3x3 pixel diamond gem
-                self.canvas.set_px(x, y - 1, col.lerp(Rgba::WHITE, 0.4));
-                self.canvas.set_px(x - 1, y, col);
+                self.canvas.set_px(x, y - 1, c.lerp(Rgba::WHITE, 0.4));
+                self.canvas.set_px(x - 1, y, c);
                 self.canvas.set_px(x, y, Rgba::WHITE);
-                self.canvas.set_px(x + 1, y, col);
-                self.canvas.set_px(x, y + 1, col.lerp(Rgba::WHITE, 0.25));
+                self.canvas.set_px(x + 1, y, c);
+                self.canvas.set_px(x, y + 1, c.lerp(Rgba::WHITE, 0.25));
             }
         }
     }
@@ -1927,6 +2640,23 @@ mod tests {
     }
 
     #[test]
+    fn behavior_decks_have_190_grounded_entries_across_all_moods() {
+        assert_eq!(MicroBehavior::TOTAL_COUNT, 190);
+        let total: usize = (0..14)
+            .map(|i| MicroBehavior::behaviors_for_mood_index(i).len())
+            .sum();
+        assert_eq!(total, 190);
+        for &mood in ALL_MOODS {
+            let list = VexEngine::behaviors_for_mood(mood);
+            assert!(
+                list.len() >= 6,
+                "mood {mood:?} has too few behaviors: {}",
+                list.len()
+            );
+        }
+    }
+
+    #[test]
     fn engine_cycles_idle_to_sleepy_to_wake_perk_and_typing() {
         let pal = FxPalette::dark();
         let mut vex = VexEngine::new();
@@ -1954,19 +2684,56 @@ mod tests {
     }
 
     #[test]
-    fn engine_autonomously_rotates_micro_behaviors_within_same_mood() {
+    fn engine_rotates_wide_non_repeating_behaviors_without_short_loops() {
         let pal = FxPalette::dark();
         let mut vex = VexEngine::new();
         vex.set_mood(MascotMood::Thinking, pal);
         let mut seen = std::collections::BTreeSet::new();
-        for _ in 0..240 {
+        let mut transitions = Vec::new();
+        let mut last = vex.behavior;
+        let mut repeats_back_to_back = 0;
+        for _ in 0..1200 {
             vex.step(0.05, pal);
+            if vex.behavior != last {
+                if vex.behavior == last {
+                    repeats_back_to_back += 1;
+                }
+                transitions.push(vex.behavior);
+                last = vex.behavior;
+            }
             seen.insert(format!("{:?}", vex.behavior));
         }
+        assert_eq!(repeats_back_to_back, 0);
         assert!(
-            seen.len() >= 3,
-            "expected Thinking to cycle across 3+ distinct micro-behaviors, got {seen:?}"
+            seen.len() >= 10,
+            "expected Thinking to explore 10+ distinct behaviors, got {}",
+            seen.len()
         );
+        // Ensure next transitions never immediately repeat the prior item
+        for w in transitions.windows(2) {
+            assert_ne!(w[0], w[1], "back-to-back repeat detected: {:?}", w[0]);
+        }
+    }
+
+    #[test]
+    fn paws_reach_active_motion_and_stay_within_canvas() {
+        let pal = FxPalette::dark();
+        let mut vex = VexEngine::new();
+        vex.set_mood(MascotMood::Idle, pal);
+        vex.force_behavior(MicroBehavior::WinkGreetRight, pal);
+        for _ in 0..24 {
+            vex.step(0.04, pal);
+        }
+        assert!(
+            vex.paw_r_y.pos < -1.5,
+            "expected right paw to lift during WaveRight, got {:?}",
+            vex.paw_r_y.pos
+        );
+        vex.force_behavior(MicroBehavior::PawHoldStopBoth, pal);
+        for _ in 0..20 {
+            vex.step(0.04, pal);
+        }
+        assert!(vex.paw_l_y.pos < -1.0 && vex.paw_r_y.pos < -1.0);
     }
 
     #[test]
@@ -1976,7 +2743,7 @@ mod tests {
         for &mood in ALL_MOODS {
             let mut vex = VexEngine::new();
             vex.set_mood(mood, pal);
-            for tick in 0..12 {
+            for tick in 0..16 {
                 vex.step(0.033, pal);
                 let mut term = Terminal::new(TestBackend::new(80, 13)).unwrap();
                 term.draw(|f| {
@@ -2042,6 +2809,87 @@ mod tests {
                 }
             }
             assert!(ink, "compact stage had no half-block ink for {mood:?}");
+        }
+    }
+
+    #[test]
+    fn skill_animations_rotate_variants_and_preserve_clean_stage() {
+        let pal = FxPalette::dark();
+        let stage = Rect::new(46, 0, 32, 12);
+        let kinds = [
+            ("pptx", SkillKind::Pptx),
+            ("docx", SkillKind::Docx),
+            ("pdf", SkillKind::Pdf),
+            ("media", SkillKind::Media),
+            ("systemd-ops", SkillKind::SystemdOps),
+            ("net-debug", SkillKind::NetDebug),
+            ("data", SkillKind::Data),
+            ("linux-rescue", SkillKind::LinuxRescue),
+            ("sec-audit", SkillKind::SecAudit),
+            ("demo-skill", SkillKind::Custom),
+        ];
+        for &(slug, kind) in &kinds {
+            assert_eq!(kind.variant_count(), 3);
+            let mut vex = VexEngine::new();
+            vex.set_mood(MascotMood::Thinking, pal);
+            for cycle in 0..3 {
+                vex.trigger_skill_loading(slug, pal);
+                assert!(
+                    (vex.skill_variants_mask(kind) >> (cycle as u64)) & 1 == 1,
+                    "expected variant {cycle} for {kind:?}"
+                );
+                assert!(
+                    vex.active_skill_caption(pal)
+                        .is_some_and(|(c, _)| c.contains("loading @")),
+                    "expected loading caption"
+                );
+                for _ in 0..16 {
+                    vex.step(0.05, pal);
+                }
+                vex.trigger_skill_loaded(slug, pal);
+                for _ in 0..30 {
+                    vex.step(0.05, pal);
+                }
+                assert!(
+                    vex.active_skill_caption(pal)
+                        .is_some_and(|(c, _)| c.contains("✓ @")),
+                    "expected loaded caption for {kind:?}"
+                );
+                for _ in 0..28 {
+                    vex.step(0.05, pal);
+                }
+                assert!(vex.active_skill_caption(pal).is_none());
+            }
+            assert_eq!(vex.skill_variants_mask(kind), 0b111);
+        }
+
+        // Rendering a skill stage preserves blank breathing row 10 and zero braille.
+        let mut vex = VexEngine::new();
+        vex.trigger_skill_loading("pptx", pal);
+        for tick in 0..20 {
+            vex.step(0.05, pal);
+            let mut term = Terminal::new(TestBackend::new(80, 13)).unwrap();
+            term.draw(|f| {
+                vex.render(stage, f.buffer_mut(), MascotTier::Full, pal);
+            })
+            .unwrap();
+            let buf = term.backend().buffer();
+            for y in 0..10u16 {
+                for x in stage.x..stage.x + stage.width {
+                    let sym = buf[(x, y)].symbol();
+                    assert!(
+                        !sym.chars().any(|c| ('\u{2800}'..='\u{28FF}').contains(&c)),
+                        "braille leaked at tick {tick}"
+                    );
+                }
+            }
+            for x in stage.x..stage.x + stage.width {
+                assert_eq!(
+                    buf[(x, stage.y + 10)].symbol(),
+                    " ",
+                    "skill stage polluted breathing row 10 at tick {tick} x={x}"
+                );
+            }
         }
     }
 }

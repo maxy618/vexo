@@ -23,6 +23,8 @@ pub struct Config {
     pub search_provider: Option<String>,
     pub search_api_key: Option<String>,
     pub searxng_url: Option<String>,
+    pub escalation_model: Option<String>,
+    pub vision_mode: String,
 }
 
 impl Default for Config {
@@ -33,11 +35,13 @@ impl Default for Config {
             api_key: None,
             api_key_env: DEFAULT_API_KEY_ENV.to_string(),
             auto_update_check: true,
-            max_steps: 14,
+            max_steps: 24,
             confirm_mode: ConfirmMode::Auto,
             search_provider: None,
             search_api_key: None,
             searxng_url: None,
+            escalation_model: None,
+            vision_mode: "auto".to_string(),
         }
     }
 }
@@ -111,6 +115,32 @@ impl Config {
 
     pub fn has_required_credentials(&self) -> bool {
         self.is_local_endpoint() || self.resolve_api_key().is_some()
+    }
+
+    pub fn supports_vision(&self, active_model: &str) -> bool {
+        match self.vision_mode.trim().to_ascii_lowercase().as_str() {
+            "on" | "true" | "1" | "yes" => return true,
+            "off" | "false" | "0" | "no" => return false,
+            _ => {}
+        }
+        let lower = active_model.to_ascii_lowercase();
+        let cues = [
+            "-vl",
+            "vision",
+            "gpt-4o",
+            "gpt-4.1",
+            "gpt-5",
+            "claude-3",
+            "claude-4",
+            "gemini",
+            "pixtral",
+            "llava",
+            "qwen2.5-vl",
+            "qwen3-vl",
+            "gemma-3",
+            "llama-4",
+        ];
+        cues.iter().any(|c| lower.contains(c))
     }
 
     pub fn resolve_search_api_key(&self) -> Option<String> {
@@ -190,6 +220,20 @@ impl Config {
                     Some(value.to_string())
                 };
             }
+            "escalation_model" => {
+                self.escalation_model = if value.is_empty() {
+                    None
+                } else {
+                    Some(value.to_string())
+                };
+            }
+            "vision_mode" => {
+                let norm = value.to_ascii_lowercase();
+                if !matches!(norm.as_str(), "auto" | "on" | "off") {
+                    anyhow::bail!("vision_mode must be auto, on, or off");
+                }
+                self.vision_mode = norm;
+            }
             _ => anyhow::bail!("unknown config key: {key}"),
         }
         Ok(())
@@ -258,6 +302,20 @@ mod tests {
             ..Default::default()
         };
         assert!(cfg.has_required_credentials());
+    }
+
+    #[test]
+    fn vision_mode_and_escalation_model_work() {
+        let mut cfg = Config::default();
+        assert!(cfg.supports_vision("nvidia/nemotron-3.5-super-vl:free"));
+        assert!(!cfg.supports_vision("qwen2.5:7b"));
+        cfg.apply_kv("vision_mode=on").unwrap();
+        assert!(cfg.supports_vision("qwen2.5:7b"));
+        cfg.apply_kv("vision_mode=off").unwrap();
+        assert!(!cfg.supports_vision("nvidia/nemotron-3.5-super-vl:free"));
+        cfg.apply_kv("escalation_model=openai/gpt-4o-mini").unwrap();
+        assert_eq!(cfg.escalation_model.as_deref(), Some("openai/gpt-4o-mini"));
+        assert!(cfg.apply_kv("vision_mode=bogus").is_err());
     }
 
     #[test]

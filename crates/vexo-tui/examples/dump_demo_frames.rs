@@ -7,13 +7,13 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 use serde_json::{Value, json};
-use vexo_fx::{MascotMood, MascotTier, VexEngine};
+use vexo_fx::{MascotMood, MascotTier, MicroBehavior, VexEngine};
 use vexo_protocol::{RiskLevel, SummaryCard, TodoItem, TodoStatus, ToolBadge, UpdateInfo};
-use vexo_tui::text::short_model_name;
+use vexo_tui::text::{clean_inline_markdown, short_model_name};
 use vexo_tui::theme::Theme;
 use vexo_tui::ui::{
-    ConfirmView, InputView, StepStatus, StepView, UpdatePromptView, UpdateView, WorkingView,
-    render_confirm, render_input, render_update, render_working,
+    AtPopupState, ConfirmView, InputView, StepStatus, StepView, UpdatePromptView, UpdateView,
+    WorkingView, render_confirm, render_input, render_update, render_working,
 };
 
 fn demo_dir() -> PathBuf {
@@ -71,43 +71,80 @@ where
 fn parse_tool_badge(tool: &str) -> ToolBadge {
     match tool {
         "bash" => ToolBadge::Bash,
+        "code" => ToolBadge::Code,
         "logs" => ToolBadge::Logs,
         "file" => ToolBadge::File,
         "find" => ToolBadge::Find,
         "web" => ToolBadge::Web,
         "ctx" => ToolBadge::Ctx,
         "todo" => ToolBadge::Todo,
+        "skil" | "skill" => ToolBadge::Skill,
+        "gui" | "desktop" => ToolBadge::Gui,
         "done" => ToolBadge::Finish,
         _ => ToolBadge::Bash,
     }
 }
 
-fn build_hero_demo() -> Value {
+fn build_banner_demo() -> Value {
     let theme = Theme::dark();
+    let pal = theme.fx_palette();
+    let stage = Rect::new(0, 0, 32, 10);
+    let mut vex = VexEngine::new();
+    vex.set_mood(MascotMood::Idle, pal);
+    vex.force_behavior(MicroBehavior::PawWaveHello, pal);
+    let mut frames = Vec::new();
+    let mut durations = Vec::new();
+
+    for idx in 0..64usize {
+        if idx == 24 {
+            vex.force_behavior(MicroBehavior::DoubleBlinkCalm, pal);
+        } else if idx == 34 {
+            vex.force_behavior(MicroBehavior::WinkGreetRight, pal);
+        } else if idx == 48 {
+            vex.force_behavior(MicroBehavior::CuriousTiltLeft, pal);
+        }
+        vex.step(0.075, pal);
+        let snap = render_into_snapshot(32, 10, |_area, buf| {
+            vex.render(stage, buf, MascotTier::Full, pal);
+        });
+        frames.push(snap);
+        durations.push(110);
+    }
+
+    json!({
+        "frames": frames,
+        "durations": durations,
+    })
+}
+
+fn build_inline_fix_demo() -> Value {
+    let theme = Theme::dark();
+    let pal = theme.fx_palette();
     let w = 100u16;
     let h = 12u16;
     let mut frames = Vec::new();
     let mut durations = Vec::new();
 
-    // 1) Composer idle + typing (slow readable pacing: 70ms per frame)
+    // 1) Composer idle + typing
     let mut vex = VexEngine::new();
-    let pal = theme.fx_palette();
-    let prompt = "check the error above and fix nginx";
-    for _ in 0..12 {
+    let prompt = "check the systemd error above and harden worker.service";
+    for _ in 0..10 {
         vex.step(0.07, pal);
         let view = InputView {
             text: String::new(),
             cursor: 0,
             model_label: short_model_name("nvidia/nemotron-3.5-super-vl:free"),
-            tick: (vex.time / 0.07) as u64,
+            tick: (vex.time / 0.32) as u64,
             time: vex.time,
             keystroke_glow: 0.0,
+            popup: AtPopupState::default(),
+            known_mentions: Vec::new(),
         };
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_input(area, buf, &view, &mut vex, theme);
         });
         frames.push(json!({"phase": "composer", "buf": snap}));
-        durations.push(70);
+        durations.push(75);
     }
     let chars: Vec<char> = prompt.chars().collect();
     for step in (2..=chars.len()).step_by(2) {
@@ -124,25 +161,28 @@ fn build_hero_demo() -> Value {
                 text: sub.clone(),
                 cursor,
                 model_label: short_model_name("nvidia/nemotron-3.5-super-vl:free"),
-                tick: (vex.time / 0.07) as u64,
+                tick: (vex.time / 0.32) as u64,
                 time: vex.time,
                 keystroke_glow: vex.keystroke_glow(),
+                popup: AtPopupState::default(),
+                known_mentions: Vec::new(),
             };
             let snap = render_into_snapshot(w, h, |area, buf| {
                 render_input(area, buf, &view, &mut vex, theme);
             });
             frames.push(json!({"phase": "typing", "buf": snap}));
-            durations.push(70);
+            durations.push(75);
         }
     }
 
-    // 2) Thinking (28 frames = 1.96s)
+    // 2) Thinking
     let mut vex = VexEngine::new();
     vex.set_mood(MascotMood::Thinking, pal);
     let mut working = WorkingView::new(prompt.to_string());
-    working.thinking = "Reading nginx error and checking server_name directive...".to_string();
+    working.thinking =
+        "Inspecting systemd unit errors and ArchWiki sandboxing rules...".to_string();
     working.mascot_mood = MascotMood::Thinking;
-    for f in 0..28 {
+    for f in 0..26 {
         vex.step(0.07, pal);
         working.tick = (vex.time / 0.07) as u64;
         working.time = vex.time;
@@ -151,29 +191,30 @@ fn build_hero_demo() -> Value {
             render_working(area, buf, &working, &mut vex, theme);
         });
         frames.push(json!({"phase": "thinking", "buf": snap}));
-        durations.push(70);
+        durations.push(75);
     }
 
-    // 3) SysSearch / ctx_search (26 frames = 1.82s)
+    // 3) SysSearch / ctx_search
     working.todos = vec![
         TodoItem {
             id: "1".to_string(),
-            title: "Inspect nginx config".to_string(),
+            title: "Inspect deploy/worker.service errors".to_string(),
             status: TodoStatus::Done,
         },
         TodoItem {
             id: "2".to_string(),
-            title: "Fix syntax in nginx.conf".to_string(),
+            title: "Harden unit directives and sysctl rules".to_string(),
             status: TodoStatus::InProgress,
         },
         TodoItem {
             id: "3".to_string(),
-            title: "Verify nginx config".to_string(),
+            title: "Verify exposure <= 2.0 and timer calendar".to_string(),
             status: TodoStatus::Pending,
         },
     ];
     working.thinking_active = false;
-    working.thinking = "Located stray semicolon at /etc/nginx/nginx.conf:14".to_string();
+    working.thinking =
+        "Found unknown BogusFlag and deprecated PermissionsStartOnly in worker.service".to_string();
     vex.set_mood(MascotMood::SysSearch, pal);
     working.mascot_mood = MascotMood::SysSearch;
     working.steps.push(StepView {
@@ -191,8 +232,8 @@ fn build_hero_demo() -> Value {
     working.steps.push(StepView {
         id: 2,
         tool: ToolBadge::Ctx,
-        intent: "Searching indexed config: server_name".to_string(),
-        command: Some("ctx_search server_name".to_string()),
+        intent: "Searching indexed config: ProtectSystem".to_string(),
+        command: Some("ctx_search ProtectSystem".to_string()),
         status: StepStatus::Running,
         completed_age_ms: None,
         completed_at: None,
@@ -201,15 +242,15 @@ fn build_hero_demo() -> Value {
         vex.step(0.07, pal);
         working.tick = (vex.time / 0.07) as u64;
         working.time = vex.time;
-        working.elapsed_ms = 2760 + f * 70;
+        working.elapsed_ms = 2680 + f * 70;
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
         frames.push(json!({"phase": "scan", "buf": snap}));
-        durations.push(70);
+        durations.push(75);
     }
 
-    // 4) EditingFile (26 frames = 1.82s)
+    // 4) EditingFile
     if let Some(s) = working.steps.iter_mut().find(|s| s.id == 2) {
         s.status = StepStatus::Done {
             ok: true,
@@ -217,14 +258,15 @@ fn build_hero_demo() -> Value {
         };
         s.completed_age_ms = Some(90);
     }
-    working.thinking = "Patching stray semicolon and saving atomic backup...".to_string();
+    working.thinking =
+        "Patching deploy/worker.service with DynamicUser and StateDirectory...".to_string();
     vex.set_mood(MascotMood::EditingFile, pal);
     working.mascot_mood = MascotMood::EditingFile;
     working.steps.push(StepView {
         id: 3,
         tool: ToolBadge::File,
-        intent: "Editing /etc/nginx/nginx.conf".to_string(),
-        command: Some("edit /etc/nginx/nginx.conf".to_string()),
+        intent: "Editing deploy/worker.service".to_string(),
+        command: Some("edit deploy/worker.service".to_string()),
         status: StepStatus::Running,
         completed_age_ms: None,
         completed_at: None,
@@ -233,15 +275,15 @@ fn build_hero_demo() -> Value {
         vex.step(0.07, pal);
         working.tick = (vex.time / 0.07) as u64;
         working.time = vex.time;
-        working.elapsed_ms = 4580 + f * 70;
+        working.elapsed_ms = 4500 + f * 70;
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
         frames.push(json!({"phase": "edit", "buf": snap}));
-        durations.push(70);
+        durations.push(75);
     }
 
-    // 5) Inline diff confirmation (34 frames)
+    // 5) RunningBash verify
     if let Some(s) = working.steps.iter_mut().find(|s| s.id == 3) {
         s.status = StepStatus::Done {
             ok: true,
@@ -250,56 +292,31 @@ fn build_hero_demo() -> Value {
     }
     working.todos[1].status = TodoStatus::Done;
     working.todos[2].status = TodoStatus::InProgress;
-    vex.set_mood(MascotMood::Confirm, pal);
-    let confirm = ConfirmView {
-        intent: "Remove stray semicolon in nginx.conf".to_string(),
-        command: "edit_file /etc/nginx/nginx.conf".to_string(),
-        diff_preview: Some(
-            "- L14: server_name example.local;;\n+ L14: server_name example.local;".to_string(),
-        ),
-        show_command: true,
-        risk: RiskLevel::Mutating,
-        tick: 0,
-        time: 0.0,
-    };
-    for _ in 0..34 {
-        vex.step(0.07, pal);
-        let mut c = confirm.clone();
-        c.tick = (vex.time / 0.07) as u64;
-        c.time = vex.time;
-        let snap = render_into_snapshot(w, h, |area, buf| {
-            render_confirm(area, buf, &c, &mut vex, theme);
-        });
-        frames.push(json!({"phase": "confirm", "buf": snap}));
-        durations.push(70);
-    }
-
-    // 6) RunningBash (28 frames)
+    working.thinking = "Running systemd-analyze security --offline=true...".to_string();
     vex.set_mood(MascotMood::RunningBash, pal);
     working.mascot_mood = MascotMood::RunningBash;
-    working.thinking = "Verifying config syntax before restart...".to_string();
     working.steps.push(StepView {
         id: 4,
         tool: ToolBadge::Bash,
-        intent: "Testing nginx config syntax".to_string(),
-        command: Some("nginx -t".to_string()),
+        intent: "Checking systemd exposure score".to_string(),
+        command: Some("systemd-analyze security --offline=true deploy/worker.service".to_string()),
         status: StepStatus::Running,
         completed_age_ms: None,
         completed_at: None,
     });
-    for f in 0..28 {
+    for f in 0..26 {
         vex.step(0.07, pal);
         working.tick = (vex.time / 0.07) as u64;
         working.time = vex.time;
-        working.elapsed_ms = 7200 + f * 70;
+        working.elapsed_ms = 6360 + f * 70;
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
         frames.push(json!({"phase": "bash", "buf": snap}));
-        durations.push(70);
+        durations.push(75);
     }
 
-    // 7) Celebrate hop & fireworks (22 frames)
+    // 6) Celebrate hop & fireworks
     if let Some(s) = working.steps.iter_mut().find(|s| s.id == 4) {
         s.status = StepStatus::Done {
             ok: true,
@@ -309,14 +326,14 @@ fn build_hero_demo() -> Value {
     }
     working.todos[2].status = TodoStatus::Done;
     working.thinking_active = false;
-    working.thinking = "nginx -t succeeded".to_string();
+    working.thinking = "Offline exposure 1.1 OK, verify clean, timer calendar valid".to_string();
     vex.set_mood(MascotMood::Celebrate, pal);
     working.mascot_mood = MascotMood::Celebrate;
-    for f in 0..22 {
+    for f in 0..24 {
         vex.step(0.07, pal);
         working.tick = (vex.time / 0.07) as u64;
         working.time = vex.time;
-        working.elapsed_ms = 9100 + f * 70;
+        working.elapsed_ms = 8200 + f * 70;
         for s in &mut working.steps {
             if let Some(a) = s.completed_age_ms {
                 s.completed_age_ms = Some(a.saturating_sub(70));
@@ -326,7 +343,7 @@ fn build_hero_demo() -> Value {
             render_working(area, buf, &working, &mut vex, theme);
         });
         frames.push(json!({"phase": "celebrate", "buf": snap}));
-        durations.push(70);
+        durations.push(75);
     }
 
     json!({
@@ -337,200 +354,21 @@ fn build_hero_demo() -> Value {
     })
 }
 
-fn build_todo_web_demo() -> Value {
-    let theme = Theme::dark();
-    let pal = theme.fx_palette();
-    let w = 100u16;
-    let h = 12u16;
-    let mut frames = Vec::new();
-    let mut durations = Vec::new();
-
-    let mut vex = VexEngine::new();
-    vex.set_mood(MascotMood::TodoPlan, pal);
-    let mut working = WorkingView::new("research ratatui and update README".to_string());
-    working.todos = vec![
-        TodoItem {
-            id: "1".to_string(),
-            title: "Search web for Ratatui docs".to_string(),
-            status: TodoStatus::InProgress,
-        },
-        TodoItem {
-            id: "2".to_string(),
-            title: "Fetch and index docs".to_string(),
-            status: TodoStatus::Pending,
-        },
-        TodoItem {
-            id: "3".to_string(),
-            title: "Update README section".to_string(),
-            status: TodoStatus::Pending,
-        },
-        TodoItem {
-            id: "4".to_string(),
-            title: "Verify final diff".to_string(),
-            status: TodoStatus::Pending,
-        },
-    ];
-    working.thinking = "Building search plan for Ratatui docs...".to_string();
-    for f in 0..18 {
-        vex.step(0.07, pal);
-        working.tick = (vex.time / 0.07) as u64;
-        working.time = vex.time;
-        working.elapsed_ms = 500 + f * 70;
-        working.mascot_mood = MascotMood::TodoPlan;
-        let snap = render_into_snapshot(w, h, |area, buf| {
-            render_working(area, buf, &working, &mut vex, theme);
-        });
-        frames.push(json!({"phase": "plan", "buf": snap}));
-        durations.push(70);
-    }
-
-    vex.set_mood(MascotMood::WebSearch, pal);
-    working.thinking_active = false;
-    working.thinking = "Querying docs, GitHub, and wiki sources...".to_string();
-    working.steps.push(StepView {
-        id: 1,
-        tool: ToolBadge::Todo,
-        intent: "Updating task checklist".to_string(),
-        command: None,
-        status: StepStatus::Done {
-            ok: true,
-            preview: String::new(),
-        },
-        completed_age_ms: Some(100),
-        completed_at: None,
-    });
-    working.steps.push(StepView {
-        id: 2,
-        tool: ToolBadge::Web,
-        intent: "Searching web: ratatui inline viewport".to_string(),
-        command: Some("web_search ratatui inline viewport".to_string()),
-        status: StepStatus::Running,
-        completed_age_ms: None,
-        completed_at: None,
-    });
-    for f in 0..30 {
-        vex.step(0.07, pal);
-        working.tick = (vex.time / 0.07) as u64;
-        working.time = vex.time;
-        working.elapsed_ms = 1760 + f * 70;
-        working.mascot_mood = MascotMood::WebSearch;
-        let snap = render_into_snapshot(w, h, |area, buf| {
-            render_working(area, buf, &working, &mut vex, theme);
-        });
-        frames.push(json!({"phase": "web", "buf": snap}));
-        durations.push(70);
-    }
-
-    working.show_details = true;
-    working.todos[0].status = TodoStatus::Done;
-    working.todos[1].status = TodoStatus::InProgress;
-    if let Some(s) = working.steps.iter_mut().find(|s| s.id == 2) {
-        s.status = StepStatus::Done {
-            ok: true,
-            preview: String::new(),
-        };
-    }
-    working.thinking = "Indexed 31 KB docs into ctx_1".to_string();
-    working.steps.push(StepView {
-        id: 3,
-        tool: ToolBadge::Ctx,
-        intent: "Searching indexed docs: inline viewport".to_string(),
-        command: Some("ctx_search inline viewport".to_string()),
-        status: StepStatus::Running,
-        completed_age_ms: None,
-        completed_at: None,
-    });
-    vex.set_mood(MascotMood::SysSearch, pal);
-    for f in 0..28 {
-        vex.step(0.07, pal);
-        working.tick = (vex.time / 0.07) as u64;
-        working.time = vex.time;
-        working.elapsed_ms = 3860 + f * 70;
-        working.mascot_mood = MascotMood::SysSearch;
-        let snap = render_into_snapshot(w, h, |area, buf| {
-            render_working(area, buf, &working, &mut vex, theme);
-        });
-        frames.push(json!({"phase": "ctx", "buf": snap}));
-        durations.push(70);
-    }
-
-    working.todos[1].status = TodoStatus::Done;
-    working.todos[2].status = TodoStatus::InProgress;
-    if let Some(s) = working.steps.iter_mut().find(|s| s.id == 3) {
-        s.status = StepStatus::Done {
-            ok: true,
-            preview: String::new(),
-        };
-    }
-    working.thinking = "Updating README inline companion section...".to_string();
-    working.steps.push(StepView {
-        id: 4,
-        tool: ToolBadge::File,
-        intent: "Editing README.md".to_string(),
-        command: Some("edit README.md".to_string()),
-        status: StepStatus::Running,
-        completed_age_ms: None,
-        completed_at: None,
-    });
-    vex.set_mood(MascotMood::EditingFile, pal);
-    for f in 0..28 {
-        vex.step(0.07, pal);
-        working.tick = (vex.time / 0.07) as u64;
-        working.time = vex.time;
-        working.elapsed_ms = 5820 + f * 70;
-        working.mascot_mood = MascotMood::EditingFile;
-        let snap = render_into_snapshot(w, h, |area, buf| {
-            render_working(area, buf, &working, &mut vex, theme);
-        });
-        frames.push(json!({"phase": "edit", "buf": snap}));
-        durations.push(70);
-    }
-
-    working.todos[2].status = TodoStatus::Done;
-    working.todos[3].status = TodoStatus::Done;
-    if let Some(s) = working.steps.iter_mut().find(|s| s.id == 4) {
-        s.status = StepStatus::Done {
-            ok: true,
-            preview: String::new(),
-        };
-    }
-    vex.set_mood(MascotMood::Celebrate, pal);
-    for f in 0..20 {
-        vex.step(0.07, pal);
-        working.tick = (vex.time / 0.07) as u64;
-        working.time = vex.time;
-        working.elapsed_ms = 7780 + f * 70;
-        working.mascot_mood = MascotMood::Celebrate;
-        let snap = render_into_snapshot(w, h, |area, buf| {
-            render_working(area, buf, &working, &mut vex, theme);
-        });
-        frames.push(json!({"phase": "celebrate", "buf": snap}));
-        durations.push(70);
-    }
-
-    json!({
-        "width": w,
-        "height": h,
-        "frames": frames,
-        "durations": durations,
-    })
-}
-
-fn build_mascot_demo() -> Value {
+fn build_vex_showcase_demo() -> Value {
     let theme = Theme::dark();
     let pal = theme.fx_palette();
     let panel_w = 32u16;
     let panel_h = 12u16;
     let stage = Rect::new(0, 0, 32, 12);
     let panels = [
-        ("idle", "curious -> wink -> bounce"),
-        ("typing", "tracks cursor & combo nod"),
-        ("sleepy", "dozes, snore & wake jump"),
-        ("thinking", "orbit gems -> eureka spark"),
-        ("scanning", "visor laser -> target lock"),
-        ("running", "weld sparks -> turbo boost"),
-        ("celebrate", "hop -> spin dance -> fireworks"),
-        ("oops", "X X shudder -> sweat drop"),
+        ("idle", "look -> wave -> wink"),
+        ("typing", "paw tap -> beat -> nod"),
+        ("sleepy", "doze -> twitch -> puff"),
+        ("thinking", "gems -> eureka -> chin"),
+        ("search", "kitt laser -> crosshair -> scan"),
+        ("running", "weld -> turbo -> check"),
+        ("editing", "craft -> stitch -> save"),
+        ("celebrate", "hop -> cheer -> twirl"),
     ];
 
     let mut engines: Vec<VexEngine> = (0..8).map(|_| VexEngine::new()).collect();
@@ -546,29 +384,59 @@ fn build_mascot_demo() -> Value {
     engines[3].set_mood(MascotMood::Thinking, pal);
     engines[4].set_mood(MascotMood::SysSearch, pal);
     engines[5].set_mood(MascotMood::RunningBash, pal);
-    engines[6].set_mood(MascotMood::Celebrate, pal);
-    engines[7].set_mood(MascotMood::Error, pal);
+    engines[6].set_mood(MascotMood::EditingFile, pal);
+    engines[7].set_mood(MascotMood::Celebrate, pal);
 
-    // Pre-seed sleepy (13.6s idle so zZz is active)
-    for _ in 0..170 {
-        engines[2].step(0.08, pal);
-    }
-
+    // Expose multiple distinct behaviors per panel during a ~9.6s simulated stretch (96 * 0.1s)
     let mut frames = Vec::new();
     let mut durations = Vec::new();
-    for frame_idx in 0..64 {
+    for sim_step in 0..96usize {
         for (i, eng) in engines.iter_mut().enumerate() {
-            if i == 1 && frame_idx % 2 == 0 {
-                eng.on_keystroke(((frame_idx as f32 / 64.0) % 1.0).clamp(0.0, 1.0));
+            if i == 1 && sim_step % 2 == 0 {
+                eng.on_keystroke(((sim_step as f32 / 96.0) % 1.0).clamp(0.0, 1.0));
             }
-            if i == 2 && frame_idx == 38 {
-                eng.on_keystroke(0.25);
-            } else if i == 2 && frame_idx > 38 {
-                eng.steer_mood(MascotMood::WakePerk, pal);
+            if sim_step == 20 {
+                match i {
+                    0 => eng.force_behavior(MicroBehavior::PawWaveHello, pal),
+                    1 => eng.force_behavior(MicroBehavior::ConductorBeat, pal),
+                    2 => eng.force_behavior(MicroBehavior::DreamEarFlick, pal),
+                    3 => eng.force_behavior(MicroBehavior::IdeaSpark, pal),
+                    4 => eng.force_behavior(MicroBehavior::VisorLaser, pal),
+                    5 => eng.force_behavior(MicroBehavior::TurboBoost, pal),
+                    6 => eng.force_behavior(MicroBehavior::SaveFlash, pal),
+                    7 => eng.force_behavior(MicroBehavior::SpinCheer, pal),
+                    _ => {}
+                }
+            } else if sim_step == 48 {
+                match i {
+                    0 => eng.force_behavior(MicroBehavior::WinkGreetRight, pal),
+                    1 => eng.force_behavior(MicroBehavior::ComboCelebrate, pal),
+                    2 => eng.force_behavior(MicroBehavior::DozeTiltLeft, pal),
+                    3 => eng.force_behavior(MicroBehavior::ChinRestPaw, pal),
+                    4 => eng.force_behavior(MicroBehavior::DualTargetScan, pal),
+                    5 => eng.force_behavior(MicroBehavior::CheckPulse, pal),
+                    6 => eng.force_behavior(MicroBehavior::PawTwinPatch, pal),
+                    7 => eng.force_behavior(MicroBehavior::PawClapHappy, pal),
+                    _ => {}
+                }
+            } else if sim_step == 72 {
+                match i {
+                    0 => eng.force_behavior(MicroBehavior::CuriousTiltLeft, pal),
+                    1 => eng.force_behavior(MicroBehavior::PawRightTap, pal),
+                    2 => eng.force_behavior(MicroBehavior::SnorePuff, pal),
+                    3 => eng.force_behavior(MicroBehavior::EurekaDoubleGem, pal),
+                    4 => eng.force_behavior(MicroBehavior::PawBinocularHold, pal),
+                    5 => eng.force_behavior(MicroBehavior::PawDoubleHammer, pal),
+                    6 => eng.force_behavior(MicroBehavior::PawSaveStamp, pal),
+                    7 => eng.force_behavior(MicroBehavior::StarJumpPeak, pal),
+                    _ => {}
+                }
             }
-            eng.step(0.08, pal);
+            // Run two sub-steps at 0.05s per logical step -> 0.10s
+            eng.step(0.05, pal);
+            eng.step(0.05, pal);
         }
-        if frame_idx % 2 == 0 {
+        if sim_step % 2 == 0 {
             let mut panel_bufs = Vec::with_capacity(8);
             for eng in &mut engines {
                 let snap = render_into_snapshot(panel_w, panel_h, |_area, buf| {
@@ -577,7 +445,7 @@ fn build_mascot_demo() -> Value {
                 panel_bufs.push(snap);
             }
             frames.push(json!({"panels": panel_bufs}));
-            durations.push(160);
+            durations.push(150);
         }
     }
 
@@ -595,7 +463,7 @@ fn build_mascot_demo() -> Value {
     })
 }
 
-fn build_update_demo() -> Value {
+fn build_context_fts_demo() -> Value {
     let theme = Theme::dark();
     let pal = theme.fx_palette();
     let w = 100u16;
@@ -604,10 +472,415 @@ fn build_update_demo() -> Value {
     let mut durations = Vec::new();
 
     let mut vex = VexEngine::new();
+    vex.set_mood(MascotMood::SysSearch, pal);
+    let mut working =
+        WorkingView::new("after upgrading this host, our telemetry pipeline broke".to_string());
+    working.todos = vec![
+        TodoItem {
+            id: "1".to_string(),
+            title: "Index 460 KB collector.log in FTS5".to_string(),
+            status: TodoStatus::Done,
+        },
+        TodoItem {
+            id: "2".to_string(),
+            title: "Pinpoint rotated port, secret, and specs".to_string(),
+            status: TodoStatus::InProgress,
+        },
+        TodoItem {
+            id: "3".to_string(),
+            title: "Patch codec, validator, ingest, and systemd".to_string(),
+            status: TodoStatus::Pending,
+        },
+    ];
+    working.thinking_active = false;
+    working.thinking =
+        "Indexed 5,500 lines (462 KB) as ctx_1; querying CRITICAL entries".to_string();
+    working.steps.push(StepView {
+        id: 1,
+        tool: ToolBadge::File,
+        intent: "Reading var/log/collector.log".to_string(),
+        command: Some("var/log/collector.log".to_string()),
+        status: StepStatus::Done {
+            ok: true,
+            preview: String::new(),
+        },
+        completed_age_ms: Some(120),
+        completed_at: None,
+    });
+    working.steps.push(StepView {
+        id: 2,
+        tool: ToolBadge::Ctx,
+        intent: "Searching ctx_1: CRITICAL collector".to_string(),
+        command: Some("ctx_search CRITICAL collector ctx_1".to_string()),
+        status: StepStatus::Running,
+        completed_age_ms: None,
+        completed_at: None,
+    });
+    for f in 0..34 {
+        vex.step(0.07, pal);
+        working.tick = (vex.time / 0.07) as u64;
+        working.time = vex.time;
+        working.elapsed_ms = 1400 + f * 70;
+        working.mascot_mood = MascotMood::SysSearch;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_working(area, buf, &working, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "scan", "buf": snap}));
+        durations.push(85);
+    }
+
+    if let Some(s) = working.steps.iter_mut().find(|s| s.id == 2) {
+        s.status = StepStatus::Done {
+            ok: true,
+            preview: String::new(),
+        };
+        s.completed_age_ms = Some(40);
+    }
+    working.todos[1].status = TodoStatus::Done;
+    working.todos[2].status = TodoStatus::InProgress;
+    working.thinking =
+        "Found upstream_port=9440, hmac_secret=vexo-prod-2026, max_batch=50".to_string();
+    working.steps.push(StepView {
+        id: 3,
+        tool: ToolBadge::File,
+        intent: "Editing src/collector/codec.py".to_string(),
+        command: Some("edit src/collector/codec.py".to_string()),
+        status: StepStatus::Running,
+        completed_age_ms: None,
+        completed_at: None,
+    });
+    vex.set_mood(MascotMood::EditingFile, pal);
+    for f in 0..30 {
+        vex.step(0.07, pal);
+        working.tick = (vex.time / 0.07) as u64;
+        working.time = vex.time;
+        working.elapsed_ms = 4100 + f * 70;
+        working.mascot_mood = MascotMood::EditingFile;
+        if let Some(s) = working.steps.last_mut()
+            && let Some(a) = s.completed_age_ms
+        {
+            s.completed_age_ms = Some(a.saturating_sub(70));
+        }
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_working(area, buf, &working, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "edit", "buf": snap}));
+        durations.push(85);
+    }
+
+    if let Some(s) = working.steps.last_mut() {
+        s.status = StepStatus::Done {
+            ok: true,
+            preview: String::new(),
+        };
+        s.completed_age_ms = Some(20);
+    }
+    working.todos[2].status = TodoStatus::Done;
+    vex.set_mood(MascotMood::Celebrate, pal);
+    for f in 0..20 {
+        vex.step(0.07, pal);
+        working.tick = (vex.time / 0.07) as u64;
+        working.time = vex.time;
+        working.elapsed_ms = 6200 + f * 70;
+        working.mascot_mood = MascotMood::Celebrate;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_working(area, buf, &working, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "celebrate", "buf": snap}));
+        durations.push(85);
+    }
+
+    json!({
+        "width": w,
+        "height": h,
+        "frames": frames,
+        "durations": durations,
+    })
+}
+
+fn build_research_todo_demo() -> Value {
+    let theme = Theme::dark();
+    let pal = theme.fx_palette();
+    let w = 100u16;
+    let h = 12u16;
+    let mut frames = Vec::new();
+    let mut durations = Vec::new();
+
+    let mut vex = VexEngine::new();
+    vex.set_mood(MascotMood::TodoPlan, pal);
+    let mut working = WorkingView::new("migrate archive_tool to python 3.15 stdlib".to_string());
+    working.todos = vec![
+        TodoItem {
+            id: "1".to_string(),
+            title: "Check Python 3.15 compression.zstd docs".to_string(),
+            status: TodoStatus::InProgress,
+        },
+        TodoItem {
+            id: "2".to_string(),
+            title: "Check string.templatelib and annotationlib".to_string(),
+            status: TodoStatus::Pending,
+        },
+        TodoItem {
+            id: "3".to_string(),
+            title: "Rewrite archive_tool modules".to_string(),
+            status: TodoStatus::Pending,
+        },
+        TodoItem {
+            id: "4".to_string(),
+            title: "Run unittest suite to verify".to_string(),
+            status: TodoStatus::Pending,
+        },
+    ];
+    working.thinking = "Planning stdlib migration checks for Python 3.15...".to_string();
+    for f in 0..16 {
+        vex.step(0.07, pal);
+        working.tick = (vex.time / 0.07) as u64;
+        working.time = vex.time;
+        working.elapsed_ms = 500 + f * 70;
+        working.mascot_mood = MascotMood::TodoPlan;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_working(area, buf, &working, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "plan", "buf": snap}));
+        durations.push(85);
+    }
+
+    vex.set_mood(MascotMood::WebSearch, pal);
+    working.thinking_active = false;
+    working.thinking = "Querying ArchWiki, Linux man pages, and Python docs...".to_string();
+    working.steps.push(StepView {
+        id: 1,
+        tool: ToolBadge::Todo,
+        intent: "Updating task checklist".to_string(),
+        command: None,
+        status: StepStatus::Done {
+            ok: true,
+            preview: String::new(),
+        },
+        completed_age_ms: Some(90),
+        completed_at: None,
+    });
+    working.steps.push(StepView {
+        id: 2,
+        tool: ToolBadge::Web,
+        intent: "Searching web: compression.zstd PEP 784".to_string(),
+        command: Some("web_search compression.zstd PEP 784".to_string()),
+        status: StepStatus::Running,
+        completed_age_ms: None,
+        completed_at: None,
+    });
+    for f in 0..30 {
+        vex.step(0.07, pal);
+        working.tick = (vex.time / 0.07) as u64;
+        working.time = vex.time;
+        working.elapsed_ms = 1620 + f * 70;
+        working.mascot_mood = MascotMood::WebSearch;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_working(area, buf, &working, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "web", "buf": snap}));
+        durations.push(85);
+    }
+
+    working.todos[0].status = TodoStatus::Done;
+    working.todos[1].status = TodoStatus::InProgress;
+    if let Some(s) = working.steps.last_mut() {
+        s.status = StepStatus::Done {
+            ok: true,
+            preview: String::new(),
+        };
+    }
+    working.thinking = "Fetched docs.python.org/3.15/library/compression.zstd.html".to_string();
+    working.steps.push(StepView {
+        id: 3,
+        tool: ToolBadge::Web,
+        intent: "Fetching string.templatelib documentation".to_string(),
+        command: Some("web_fetch docs.python.org/3.15/library/string.templatelib.html".to_string()),
+        status: StepStatus::Running,
+        completed_age_ms: None,
+        completed_at: None,
+    });
+    vex.set_mood(MascotMood::SysSearch, pal);
+    for f in 0..24 {
+        vex.step(0.07, pal);
+        working.tick = (vex.time / 0.07) as u64;
+        working.time = vex.time;
+        working.elapsed_ms = 3720 + f * 70;
+        working.mascot_mood = MascotMood::SysSearch;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_working(area, buf, &working, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "ctx", "buf": snap}));
+        durations.push(85);
+    }
+
+    working.todos[1].status = TodoStatus::Done;
+    working.todos[2].status = TodoStatus::InProgress;
+    if let Some(s) = working.steps.last_mut() {
+        s.status = StepStatus::Done {
+            ok: true,
+            preview: String::new(),
+        };
+    }
+    working.thinking = "Migrating HTML table renderer to template strings...".to_string();
+    working.steps.push(StepView {
+        id: 4,
+        tool: ToolBadge::File,
+        intent: "Editing archive_tool/html_report.py".to_string(),
+        command: Some("edit archive_tool/html_report.py".to_string()),
+        status: StepStatus::Running,
+        completed_age_ms: None,
+        completed_at: None,
+    });
+    vex.set_mood(MascotMood::EditingFile, pal);
+    for f in 0..24 {
+        vex.step(0.07, pal);
+        working.tick = (vex.time / 0.07) as u64;
+        working.time = vex.time;
+        working.elapsed_ms = 5400 + f * 70;
+        working.mascot_mood = MascotMood::EditingFile;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_working(area, buf, &working, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "edit", "buf": snap}));
+        durations.push(85);
+    }
+
+    if let Some(s) = working.steps.last_mut() {
+        s.status = StepStatus::Done {
+            ok: true,
+            preview: String::new(),
+        };
+    }
+    working.todos[2].status = TodoStatus::Done;
+    working.todos[3].status = TodoStatus::Done;
+    vex.set_mood(MascotMood::Celebrate, pal);
+    for f in 0..20 {
+        vex.step(0.07, pal);
+        working.tick = (vex.time / 0.07) as u64;
+        working.time = vex.time;
+        working.elapsed_ms = 7100 + f * 70;
+        working.mascot_mood = MascotMood::Celebrate;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_working(area, buf, &working, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "celebrate", "buf": snap}));
+        durations.push(85);
+    }
+
+    json!({
+        "width": w,
+        "height": h,
+        "frames": frames,
+        "durations": durations,
+    })
+}
+
+fn build_safety_confirm_demo() -> Value {
+    let theme = Theme::dark();
+    let pal = theme.fx_palette();
+    let w = 100u16;
+    let h = 12u16;
+    let mut frames = Vec::new();
+    let mut durations = Vec::new();
+
+    let mut vex = VexEngine::new();
+    vex.set_mood(MascotMood::Confirm, pal);
+    let confirm = ConfirmView {
+        intent: "Remove unknown BogusFlag and deprecated directive".to_string(),
+        command: "edit_file deploy/worker.service".to_string(),
+        diff_preview: Some(
+            "- L4: PermissionsStartOnly=yes  BogusFlag=1\n+ L4: DynamicUser=yes  ProtectSystem=strict".to_string(),
+        ),
+        show_command: true,
+        risk: RiskLevel::Mutating,
+        tick: 0,
+        time: 0.0,
+    };
+    for _ in 0..34 {
+        vex.step(0.07, pal);
+        let mut c = confirm.clone();
+        c.tick = (vex.time / 0.07) as u64;
+        c.time = vex.time;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_confirm(area, buf, &c, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "confirm", "buf": snap}));
+        durations.push(110);
+    }
+
+    let mut working = WorkingView::new("harden deploy/worker.service and sysctl".to_string());
+    working.todos = vec![
+        TodoItem {
+            id: "1".to_string(),
+            title: "Patch deploy/worker.service".to_string(),
+            status: TodoStatus::Done,
+        },
+        TodoItem {
+            id: "2".to_string(),
+            title: "Verify exposure <= 2.0 and timer calendar".to_string(),
+            status: TodoStatus::InProgress,
+        },
+    ];
+    working.thinking_active = false;
+    working.thinking = "Applied edit with backup; running systemd-analyze security...".to_string();
+    working.steps.push(StepView {
+        id: 1,
+        tool: ToolBadge::File,
+        intent: "Editing deploy/worker.service".to_string(),
+        command: Some("edit deploy/worker.service".to_string()),
+        status: StepStatus::Done {
+            ok: true,
+            preview: String::new(),
+        },
+        completed_age_ms: Some(60),
+        completed_at: None,
+    });
+    working.steps.push(StepView {
+        id: 2,
+        tool: ToolBadge::Bash,
+        intent: "Verifying offline exposure score".to_string(),
+        command: Some("systemd-analyze security --offline=true deploy/worker.service".to_string()),
+        status: StepStatus::Running,
+        completed_age_ms: None,
+        completed_at: None,
+    });
+    vex.set_mood(MascotMood::RunningBash, pal);
+    for f in 0..26 {
+        vex.step(0.07, pal);
+        working.tick = (vex.time / 0.07) as u64;
+        working.time = vex.time;
+        working.elapsed_ms = 400 + f * 70;
+        working.mascot_mood = MascotMood::RunningBash;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_working(area, buf, &working, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "celebrate", "buf": snap}));
+        durations.push(85);
+    }
+
+    json!({
+        "width": w,
+        "height": h,
+        "frames": frames,
+        "durations": durations,
+    })
+}
+
+fn build_self_update_demo() -> Value {
+    let theme = Theme::dark();
+    let pal = theme.fx_palette();
+    let w = 100u16;
+    let h = 12u16;
+    let mut frames = Vec::new();
+    let mut durations = Vec::new();
+
+    let mut vex = VexEngine::new();
+    vex.set_mood(MascotMood::Idle, pal);
     let info = UpdateInfo {
-        current: "0.0.5".to_string(),
-        latest: "0.0.6".to_string(),
-        release_url: "https://github.com/maxy618/vexo/releases/tag/v0.0.6".to_string(),
+        current: "1.0.0".to_string(),
+        latest: "1.0.1".to_string(),
+        release_url: "https://github.com/maxy618/vexo/releases/tag/v1.0.1".to_string(),
         asset_url: None,
         checksums_url: None,
     };
@@ -619,7 +892,7 @@ fn build_update_demo() -> Value {
                 info: info.clone(),
                 installing: false,
                 result: None,
-                tick: (vex.time / 0.07) as u64,
+                tick: (vex.time / 0.32) as u64,
                 time: vex.time,
             },
         };
@@ -627,18 +900,18 @@ fn build_update_demo() -> Value {
             render_update(area, buf, &view, &mut vex, theme);
         });
         frames.push(json!({"phase": "prompt", "buf": snap}));
-        durations.push(70);
+        durations.push(95);
     }
 
     vex.set_mood(MascotMood::Updating, pal);
-    for _ in 0..32 {
+    for _ in 0..30 {
         vex.step(0.07, pal);
         let view = UpdatePromptView {
             update: UpdateView {
                 info: info.clone(),
                 installing: true,
                 result: None,
-                tick: (vex.time / 0.07) as u64,
+                tick: (vex.time / 0.32) as u64,
                 time: vex.time,
             },
         };
@@ -646,18 +919,18 @@ fn build_update_demo() -> Value {
             render_update(area, buf, &view, &mut vex, theme);
         });
         frames.push(json!({"phase": "downloading", "buf": snap}));
-        durations.push(70);
+        durations.push(95);
     }
 
     vex.set_mood(MascotMood::Celebrate, pal);
-    for _ in 0..36 {
+    for _ in 0..30 {
         vex.step(0.07, pal);
         let view = UpdatePromptView {
             update: UpdateView {
                 info: info.clone(),
                 installing: false,
-                result: Some(Ok("0.0.6".to_string())),
-                tick: (vex.time / 0.07) as u64,
+                result: Some(Ok("1.0.1".to_string())),
+                tick: (vex.time / 0.32) as u64,
                 time: vex.time,
             },
         };
@@ -665,7 +938,7 @@ fn build_update_demo() -> Value {
             render_update(area, buf, &view, &mut vex, theme);
         });
         frames.push(json!({"phase": "updated", "buf": snap}));
-        durations.push(70);
+        durations.push(95);
     }
 
     json!({
@@ -673,6 +946,164 @@ fn build_update_demo() -> Value {
         "height": h,
         "frames": frames,
         "durations": durations,
+    })
+}
+
+fn build_code_mode_demo() -> Value {
+    let theme = Theme::dark();
+    let pal = theme.fx_palette();
+    let w = 102u16;
+    let h = 14u16;
+    let mut frames = Vec::new();
+    let mut durations = Vec::new();
+
+    let mut vex = VexEngine::new();
+    vex.set_mood(MascotMood::RunningBash, pal);
+    let mut working =
+        WorkingView::new("audit 5 microservices and patch all stale config keys".to_string());
+
+    let chain_todos = |step: u8| -> Vec<TodoItem> {
+        vec![
+            TodoItem {
+                id: "1".to_string(),
+                title: "Scan 420 KB deploy.log via vexo.ctx_ingest".to_string(),
+                status: if step >= 1 {
+                    TodoStatus::Done
+                } else {
+                    TodoStatus::InProgress
+                },
+            },
+            TodoItem {
+                id: "2".to_string(),
+                title: "Query FTS5 for host ports and retired flags".to_string(),
+                status: match step {
+                    0 => TodoStatus::Pending,
+                    1 => TodoStatus::InProgress,
+                    _ => TodoStatus::Done,
+                },
+            },
+            TodoItem {
+                id: "3".to_string(),
+                title: "Batch-edit 5 service configs with vexo.edit_file".to_string(),
+                status: match step {
+                    0 | 1 => TodoStatus::Pending,
+                    2 => TodoStatus::InProgress,
+                    _ => TodoStatus::Done,
+                },
+            },
+            TodoItem {
+                id: "4".to_string(),
+                title: "Run verification suite in one execute script".to_string(),
+                status: match step {
+                    0..=2 => TodoStatus::Pending,
+                    3 => TodoStatus::InProgress,
+                    _ => TodoStatus::Done,
+                },
+            },
+        ]
+    };
+
+    working.todos = chain_todos(0);
+    working.thinking =
+        "Planning one Python execute() chain across logs and 5 services...".to_string();
+    working.mascot_mood = MascotMood::Thinking;
+    for _ in 0..16 {
+        vex.step(0.08, pal);
+        working.tick = (vex.time / 0.08) as u64;
+        working.time = vex.time;
+        working.elapsed_ms += 70;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_working(area, buf, &working, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "thinking", "buf": snap}));
+        durations.push(90);
+    }
+
+    working.thinking_active = false;
+    working.thinking = clean_inline_markdown(
+        "Running Python execute() chain: `import vexo`, FTS5 index, 5 edits, verify...",
+    );
+    working.steps.push(StepView {
+        id: 1,
+        tool: ToolBadge::Code,
+        intent: "Batch audit logs, patch 5 configs, verify".to_string(),
+        command: Some("execute python (38 lines · 420 KB log -> FTS5)".to_string()),
+        status: StepStatus::Running,
+        completed_age_ms: None,
+        completed_at: None,
+    });
+    vex.set_mood(MascotMood::RunningBash, pal);
+    working.mascot_mood = MascotMood::RunningBash;
+    for f in 0..30 {
+        if f == 10 {
+            working.todos = chain_todos(1);
+        } else if f == 18 {
+            working.todos = chain_todos(2);
+        } else if f == 25 {
+            working.todos = chain_todos(3);
+        }
+        vex.step(0.08, pal);
+        working.tick = (vex.time / 0.08) as u64;
+        working.time = vex.time;
+        working.elapsed_ms = 1100 + f as u64 * 85;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_working(area, buf, &working, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "code", "buf": snap}));
+        durations.push(95);
+    }
+
+    if let Some(s) = working.steps.last_mut() {
+        s.status = StepStatus::Done {
+            ok: true,
+            preview: String::new(),
+        };
+        s.completed_age_ms = Some(80);
+    }
+    working.todos = chain_todos(4);
+    working.thinking = "Verified 5/5 configs and pipeline exit_code=0.".to_string();
+    vex.set_mood(MascotMood::Celebrate, pal);
+    working.mascot_mood = MascotMood::Celebrate;
+    for _ in 0..22 {
+        vex.step(0.08, pal);
+        working.tick = (vex.time / 0.08) as u64;
+        working.time = vex.time;
+        working.elapsed_ms += 80;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_working(area, buf, &working, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "celebrate", "buf": snap}));
+        durations.push(90);
+    }
+
+    let card = SummaryCard {
+        summary: "Audited 420 KB logs and updated 5 microservice configs in one Code Mode chain."
+            .to_string(),
+        details: vec![
+            "1 execute step: 14 bridge calls (file×6, ctx×3, bash×2, find×1, todo×2)".to_string(),
+            "Indexed 420 KB log via SQLite FTS5 (418 KB saved from prompt window)".to_string(),
+        ],
+        next_step: Some("Roll out the 5 updated configs to staging.".to_string()),
+        steps_count: 1,
+        tool_counts: vec![
+            ("code".to_string(), 1),
+            ("file".to_string(), 6),
+            ("ctx".to_string(), 3),
+            ("bash".to_string(), 2),
+            ("find".to_string(), 1),
+            ("todo".to_string(), 2),
+        ],
+        elapsed_ms: 5100,
+        trace_id: 0,
+        ctx_saved_bytes: 428_032,
+    };
+
+    json!({
+        "width": w,
+        "height": h,
+        "frames": frames,
+        "durations": durations,
+        "summary": card,
     })
 }
 
@@ -744,12 +1175,11 @@ fn build_task_trace_demos() -> Vec<Value> {
             .as_array()
             .map(|arr| {
                 arr.iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .filter_map(|v| v.as_str().map(clean_inline_markdown))
                     .collect()
             })
             .unwrap_or_default();
 
-        // Choose up to 6 chronological steps representing the real run
         let mut selected_indices: Vec<usize> = Vec::new();
         if raw_steps.len() <= 6 {
             selected_indices = (0..raw_steps.len()).collect();
@@ -767,7 +1197,7 @@ fn build_task_trace_demos() -> Vec<Value> {
 
         // Phase 0: Real prompt in composer
         let mut vex = VexEngine::new();
-        let prompt_display: String = prompt.chars().take(80).collect();
+        let prompt_display: String = prompt.chars().take(82).collect();
         for f in 0..12 {
             vex.on_keystroke((f as f32 / 11.0).clamp(0.0, 1.0));
             vex.step(0.07, pal);
@@ -775,15 +1205,17 @@ fn build_task_trace_demos() -> Vec<Value> {
                 text: prompt_display.clone(),
                 cursor: prompt_display.chars().count(),
                 model_label: short_model_name("nvidia/nemotron-3.5-super-vl:free"),
-                tick: (vex.time / 0.07) as u64,
+                tick: (vex.time / 0.32) as u64,
                 time: vex.time,
                 keystroke_glow: vex.keystroke_glow(),
+                popup: AtPopupState::default(),
+                known_mentions: Vec::new(),
             };
             let snap = render_into_snapshot(w, h, |area, buf| {
                 render_input(area, buf, &view, &mut vex, theme);
             });
             frames.push(json!({"phase": "prompt", "buf": snap}));
-            durations.push(90);
+            durations.push(95);
         }
 
         // Phase 1: Real step progression
@@ -797,7 +1229,6 @@ fn build_task_trace_demos() -> Vec<Value> {
                 .and_then(|s| s["started_ms"].as_u64())
                 .unwrap_or(0)
         };
-
         let to_todo = |v: &Value| -> TodoItem {
             let status = match v["status"].as_str().unwrap_or("pending") {
                 "done" => TodoStatus::Done,
@@ -822,7 +1253,6 @@ fn build_task_trace_demos() -> Vec<Value> {
             let ok = step["ok"].as_bool().unwrap_or(true);
             let start_ms = step_started_at_ms(real_idx);
 
-            // Sync todos from closest real todo snapshot at or before this step
             let mut cur_todos: Vec<TodoItem> = Vec::new();
             for snap in &todo_hist {
                 let at = snap["at_ms"].as_u64().unwrap_or(0);
@@ -840,12 +1270,11 @@ fn build_task_trace_demos() -> Vec<Value> {
             working.thinking_active = false;
             working.thinking = if !thinking_notes.is_empty() {
                 let note = &thinking_notes[seg_i.min(thinking_notes.len() - 1)];
-                note.lines().next().unwrap_or("").chars().take(90).collect()
+                note.lines().next().unwrap_or("").chars().take(84).collect()
             } else {
                 format!("Executing {}...", intent)
             };
 
-            // Show up to 3 recent steps strictly up to real_idx
             let win_start = real_idx.saturating_sub(2);
             working.steps.clear();
             for (s_i, rs) in raw_steps
@@ -873,20 +1302,20 @@ fn build_task_trace_demos() -> Vec<Value> {
                 });
             }
 
-            // Establish mood per tool + activity
             let mood = match badge {
                 ToolBadge::Web => MascotMood::WebSearch,
-                ToolBadge::Find | ToolBadge::Ctx | ToolBadge::Logs => MascotMood::SysSearch,
-                ToolBadge::Bash => MascotMood::RunningBash,
+                ToolBadge::Find | ToolBadge::Ctx | ToolBadge::Logs | ToolBadge::Gui => {
+                    MascotMood::SysSearch
+                }
+                ToolBadge::Bash | ToolBadge::Code => MascotMood::RunningBash,
                 ToolBadge::File => MascotMood::EditingFile,
-                ToolBadge::Todo => MascotMood::TodoPlan,
+                ToolBadge::Todo | ToolBadge::Skill => MascotMood::TodoPlan,
                 ToolBadge::Finish => MascotMood::Celebrate,
             };
             vex.set_mood(mood, pal);
             working.mascot_mood = mood;
 
             for f in 0..12 {
-                // First 3 frames show running state, last 9 show done state with ripple
                 if f == 3 {
                     if let Some(last) = working.steps.last_mut() {
                         last.status = StepStatus::Done {
@@ -895,7 +1324,6 @@ fn build_task_trace_demos() -> Vec<Value> {
                         };
                         last.completed_age_ms = Some(0);
                     }
-                    // Occasionally nudge todo progression midway
                     if seg_i == 2 && !raw_todos.is_empty() && !working.todos.is_empty() {
                         working.todos = raw_todos
                             .iter()
@@ -919,11 +1347,10 @@ fn build_task_trace_demos() -> Vec<Value> {
                 });
                 let phase = if f < 3 { "step_run" } else { "step_done" };
                 frames.push(json!({"phase": phase, "buf": snap}));
-                durations.push(80);
+                durations.push(90);
             }
         }
 
-        // Final ending phase: celebrate or error
         working.todos = raw_todos.iter().map(to_todo).collect();
         working.elapsed_ms = elapsed_real;
         let end_mood = if passed {
@@ -945,7 +1372,7 @@ fn build_task_trace_demos() -> Vec<Value> {
                 "phase": if passed { "celebrate" } else { "error" },
                 "buf": snap
             }));
-            durations.push(80);
+            durations.push(90);
         }
 
         let card = parse_summary_card(&trace["summary"]);
@@ -968,6 +1395,520 @@ fn build_task_trace_demos() -> Vec<Value> {
     out
 }
 
+fn build_skills_autocomplete_demo() -> Value {
+    let theme = Theme::dark();
+    let pal = theme.fx_palette();
+    let w = 100u16;
+    let h = 14u16;
+    let mut frames = Vec::new();
+    let mut durations = Vec::new();
+
+    let popup_items: Vec<vexo_tui::ui::AtCandidate> = [
+        ("@pptx", "Document Studio Slides"),
+        ("@docx", "Document Studio Word"),
+        ("@pdf", "Document Studio PDF"),
+        ("@media", "Media & Audio Processing"),
+        ("@systemd-ops", "Systemd Units & Services"),
+        ("@net-debug", "Network & WireGuard Diagnostics"),
+    ]
+    .into_iter()
+    .map(|(m, t)| vexo_tui::ui::AtCandidate {
+        mention: m.to_string(),
+        title: t.to_string(),
+        kind: "skill",
+    })
+    .collect();
+
+    // Phase 1: @ popup navigation directly below composer
+    let mut vex = VexEngine::new();
+    vex.set_mood(MascotMood::Idle, pal);
+    let selections = [0usize, 0, 1, 2, 1, 0];
+    for sel in selections {
+        for _ in 0..6 {
+            vex.step(0.07, pal);
+            let view = InputView {
+                text: "build a Q3 deck with @".to_string(),
+                cursor: 23,
+                model_label: short_model_name("nvidia/nemotron-3.5-super-vl:free"),
+                tick: (vex.time / 0.32) as u64,
+                time: vex.time,
+                keystroke_glow: vex.keystroke_glow(),
+                popup: AtPopupState {
+                    items: popup_items.clone(),
+                    selected: sel,
+                    scroll: 0,
+                },
+                known_mentions: vec!["pptx".to_string(), "docx".to_string(), "pdf".to_string()],
+            };
+            let snap = render_into_snapshot(w, h, |area, buf| {
+                render_input(area, buf, &view, &mut vex, theme);
+            });
+            frames.push(json!({"phase": "popup", "buf": snap}));
+            durations.push(95);
+        }
+    }
+
+    // Phase 2: Accepted inline background pill inside composer
+    let mut vex = VexEngine::new();
+    vex.set_mood(MascotMood::Idle, pal);
+    let full = "build a Q3 deck with @pptx and save deck.pptx";
+    for step in 20..=full.len() {
+        if !full.is_char_boundary(step) {
+            continue;
+        }
+        if step % 2 != 0 && step < full.len() {
+            continue;
+        }
+        let sub = &full[..step];
+        vex.on_keystroke(step as f32 / full.len() as f32);
+        vex.step(0.07, pal);
+        let view = InputView {
+            text: sub.to_string(),
+            cursor: sub.chars().count(),
+            model_label: short_model_name("nvidia/nemotron-3.5-super-vl:free"),
+            tick: (vex.time / 0.32) as u64,
+            time: vex.time,
+            keystroke_glow: vex.keystroke_glow(),
+            popup: AtPopupState::default(),
+            known_mentions: vec!["pptx".to_string(), "docx".to_string(), "pdf".to_string()],
+        };
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_input(area, buf, &view, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "pill", "buf": snap}));
+        durations.push(85);
+    }
+    for _ in 0..10 {
+        vex.step(0.07, pal);
+        let view = InputView {
+            text: full.to_string(),
+            cursor: full.chars().count(),
+            model_label: short_model_name("nvidia/nemotron-3.5-super-vl:free"),
+            tick: (vex.time / 0.32) as u64,
+            time: vex.time,
+            keystroke_glow: vex.keystroke_glow(),
+            popup: AtPopupState::default(),
+            known_mentions: vec!["pptx".to_string(), "docx".to_string(), "pdf".to_string()],
+        };
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_input(area, buf, &view, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "pill", "buf": snap}));
+        durations.push(95);
+    }
+
+    // Phase 3: Loading @pptx skill (Slide Deck Fan animation + minimalist chip)
+    let mut vex = VexEngine::new();
+    vex.set_mood(MascotMood::Thinking, pal);
+    vex.trigger_skill_loading("pptx", pal);
+    let mut working = WorkingView::new(full.to_string());
+    working.active_skill_banner = Some(("pptx".to_string(), false));
+    working.loaded_skills = vec!["pptx".to_string()];
+    working.thinking_active = true;
+    working.thinking = "Loading @pptx Document Studio helper and layout verifier...".to_string();
+    working.todos = vec![
+        TodoItem {
+            id: "1".to_string(),
+            title: "Load @pptx skill pack and build 16:9 deck".to_string(),
+            status: TodoStatus::InProgress,
+        },
+        TodoItem {
+            id: "2".to_string(),
+            title: "Run deterministic geometry and overlap verification".to_string(),
+            status: TodoStatus::Pending,
+        },
+    ];
+    for _ in 0..24 {
+        vex.step(0.065, pal);
+        working.tick = (vex.time / 0.08) as u64;
+        working.time = vex.time;
+        working.elapsed_ms += 65;
+        working.mascot_mood = MascotMood::Thinking;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_working(area, buf, &working, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "skill_loading", "buf": snap}));
+        durations.push(95);
+    }
+
+    // Phase 4: Skill loaded + Code Mode building and verifying deck
+    vex.trigger_skill_loaded("pptx", pal);
+    working.active_skill_banner = Some(("pptx".to_string(), true));
+    working.thinking_active = false;
+    working.thinking = "Building 5 slides via vexo_skill.build_deck + verify_deck...".to_string();
+    working.steps.push(StepView {
+        id: 1,
+        tool: ToolBadge::Code,
+        intent: "Build and verify 16:9 Q3 deck".to_string(),
+        command: Some("import vexo_skill; build_deck + verify_deck".to_string()),
+        status: StepStatus::Running,
+        completed_age_ms: None,
+        completed_at: None,
+    });
+    vex.set_mood(MascotMood::RunningBash, pal);
+    for f in 0..24 {
+        if f == 14 {
+            working.todos[0].status = TodoStatus::Done;
+            working.todos[1].status = TodoStatus::Done;
+            if let Some(st) = working.steps.last_mut() {
+                st.status = StepStatus::Done {
+                    ok: true,
+                    preview: String::new(),
+                };
+                st.completed_age_ms = Some(0);
+            }
+        }
+        vex.step(0.065, pal);
+        working.tick = (vex.time / 0.08) as u64;
+        working.time = vex.time;
+        working.elapsed_ms += 70;
+        working.mascot_mood = MascotMood::RunningBash;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_working(area, buf, &working, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "skill_loaded", "buf": snap}));
+        durations.push(95);
+    }
+
+    // Phase 5: Celebrate with deck verified
+    working.active_skill_banner = None;
+    vex.set_mood(MascotMood::Celebrate, pal);
+    working.mascot_mood = MascotMood::Celebrate;
+    for _ in 0..16 {
+        vex.step(0.07, pal);
+        working.tick = (vex.time / 0.08) as u64;
+        working.time = vex.time;
+        working.elapsed_ms += 70;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_working(area, buf, &working, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "celebrate", "buf": snap}));
+        durations.push(90);
+    }
+
+    json!({
+        "width": w,
+        "height": h,
+        "frames": frames,
+        "durations": durations,
+    })
+}
+
+fn build_skill_fx_showcase_demo() -> Value {
+    let theme = Theme::dark();
+    let pal = theme.fx_palette();
+    let panel_w = 32u16;
+    let panel_h = 12u16;
+    let specs = [
+        ("pptx", "Slide Deck Fan"),
+        ("docx", "GOST Page Stamp"),
+        ("pdf", "Wax Seal Drop"),
+        ("systemd-ops", "Unit Ignition Gears"),
+        ("net-debug", "Packet Radar Sweep"),
+        ("media", "Audio VU Panner"),
+        ("sec-audit", "Vault Lock Dial"),
+        ("data", "Animated Charts"),
+    ];
+
+    let mut engines: Vec<VexEngine> = specs
+        .iter()
+        .map(|(slug, _)| {
+            let mut e = VexEngine::new();
+            e.set_mood(MascotMood::Thinking, pal);
+            e.trigger_skill_loading(slug, pal);
+            e
+        })
+        .collect();
+
+    let mut panels = Vec::new();
+    for (idx, (slug, sub)) in specs.iter().enumerate() {
+        panels.push(json!({"idx": idx, "slug": slug, "sub": sub}));
+    }
+
+    let mut frames = Vec::new();
+    let mut durations = Vec::new();
+    let mut loaded_triggered = vec![false; specs.len()];
+    let stage = Rect::new(0, 0, panel_w, panel_h);
+
+    for f in 0..48usize {
+        if f == 16 {
+            for (i, (slug, _)) in specs.iter().enumerate() {
+                engines[i].trigger_skill_loaded(slug, pal);
+                loaded_triggered[i] = true;
+            }
+        }
+        let mut frame_panels = Vec::new();
+        for engine in engines.iter_mut() {
+            engine.step(0.065, pal);
+            let snap = render_into_snapshot(panel_w, panel_h, |_area, buf| {
+                engine.render(stage, buf, MascotTier::Full, pal);
+            });
+            frame_panels.push(snap);
+        }
+        let phase = if f < 16 {
+            "skill_loading"
+        } else if f == 16 {
+            "skill_loaded"
+        } else {
+            "skill_ready"
+        };
+        frames.push(json!({"phase": phase, "panels": frame_panels}));
+        durations.push(125);
+    }
+
+    let _ = loaded_triggered;
+    json!({
+        "panel_w": panel_w,
+        "panel_h": panel_h,
+        "panels": panels,
+        "frames": frames,
+        "durations": durations,
+    })
+}
+
+fn build_live_steer_inspector_demo() -> Value {
+    let theme = Theme::dark();
+    let pal = theme.fx_palette();
+    let w = 100u16;
+    let h = 15u16;
+    let mut frames = Vec::new();
+    let mut durations = Vec::new();
+
+    let base_steps = |n: usize| -> Vec<StepView> {
+        vec![
+            StepView {
+                id: 1,
+                tool: ToolBadge::Code,
+                intent: "Index 460 KB collector.log via FTS5".to_string(),
+                command: Some("vexo.ctx_ingest + ctx_search".to_string()),
+                status: if n >= 1 {
+                    StepStatus::Done {
+                        ok: true,
+                        preview: "Indexed 5,500 lines -> ctx_1".to_string(),
+                    }
+                } else {
+                    StepStatus::Running
+                },
+                completed_age_ms: Some(180),
+                completed_at: None,
+            },
+            StepView {
+                id: 2,
+                tool: ToolBadge::File,
+                intent: "Patch collector.toml upstream_port and HMAC".to_string(),
+                command: Some("config_set config/collector.toml".to_string()),
+                status: if n >= 2 {
+                    StepStatus::Done {
+                        ok: true,
+                        preview: "Patched 3 keys (backup saved)".to_string(),
+                    }
+                } else if n == 1 {
+                    StepStatus::Running
+                } else {
+                    StepStatus::Done {
+                        ok: true,
+                        preview: String::new(),
+                    }
+                },
+                completed_age_ms: Some(140),
+                completed_at: None,
+            },
+            StepView {
+                id: 3,
+                tool: ToolBadge::Bash,
+                intent: "Verify systemd unit exposure <= 2.5".to_string(),
+                command: Some("systemd-analyze security --offline=true".to_string()),
+                status: if n >= 3 {
+                    StepStatus::Done {
+                        ok: true,
+                        preview: "Exposure 1.6 OK".to_string(),
+                    }
+                } else if n == 2 {
+                    StepStatus::Running
+                } else {
+                    StepStatus::Done {
+                        ok: true,
+                        preview: String::new(),
+                    }
+                },
+                completed_age_ms: Some(120),
+                completed_at: None,
+            },
+            StepView {
+                id: 4,
+                tool: ToolBadge::Bash,
+                intent: "Check worker.service systemd directives".to_string(),
+                command: Some("systemd-analyze verify deploy/worker.service".to_string()),
+                status: StepStatus::Done {
+                    ok: true,
+                    preview: "verify exit 0".to_string(),
+                },
+                completed_age_ms: Some(110),
+                completed_at: None,
+            },
+        ]
+    };
+
+    // Phase 1: Live follow-up composer with inline @systemd-ops pill while agent works
+    let mut vex = VexEngine::new();
+    vex.set_mood(MascotMood::RunningBash, pal);
+    let mut working = WorkingView::new("fix telemetry collector pipeline".to_string());
+    working.loaded_skills = vec!["systemd-ops".to_string()];
+    working.todos = vec![
+        TodoItem {
+            id: "1".to_string(),
+            title: "Diagnose collector.log and patch config".to_string(),
+            status: TodoStatus::InProgress,
+        },
+        TodoItem {
+            id: "2".to_string(),
+            title: "Harden collector.service and verify pipeline".to_string(),
+            status: TodoStatus::Pending,
+        },
+    ];
+    working.known_mentions = vec!["systemd-ops".to_string(), "pptx".to_string()];
+    working.thinking_active = true;
+    working.thinking =
+        "Running offline security audit while user queues a follow-up...".to_string();
+    working.steps = base_steps(2);
+    working.elapsed_ms = 1800;
+
+    let compose_full = "also check @systemd-ops";
+    for step in 0..=compose_full.len() {
+        if !compose_full.is_char_boundary(step) {
+            continue;
+        }
+        if step % 3 != 0 && step < compose_full.len() {
+            continue;
+        }
+        let sub = &compose_full[..step];
+        working.composer = sub.to_string();
+        working.composer_cursor = sub.chars().count();
+        for _ in 0..3 {
+            vex.step(0.07, pal);
+            working.tick = (vex.time / 0.08) as u64;
+            working.time = vex.time;
+            working.elapsed_ms += 70;
+            working.mascot_mood = MascotMood::RunningBash;
+            let snap = render_into_snapshot(w, h, |area, buf| {
+                render_working(area, buf, &working, &mut vex, theme);
+            });
+            frames.push(json!({"phase": "compose", "buf": snap}));
+            durations.push(90);
+        }
+    }
+
+    // Phase 2: Queued follow-up banner
+    working.composer.clear();
+    working.composer_cursor = 0;
+    working.queued = vec!["also check @systemd-ops".to_string()];
+    for _ in 0..14 {
+        vex.step(0.07, pal);
+        working.tick = (vex.time / 0.08) as u64;
+        working.time = vex.time;
+        working.elapsed_ms += 70;
+        working.mascot_mood = MascotMood::RunningBash;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_working(area, buf, &working, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "queued", "buf": snap}));
+        durations.push(110);
+    }
+
+    // Phase 3: Immediate interrupt-and-steer
+    working.queued.clear();
+    working.status_flash = Some("Steering agent immediately...".to_string());
+    working.steps = base_steps(3);
+    for f in 0..12 {
+        if f == 5 {
+            working.status_flash = None;
+            working.steps.push(StepView {
+                id: 5,
+                tool: ToolBadge::Skill,
+                intent: "Audit worker.service via @systemd-ops".to_string(),
+                command: Some("systemd-analyze security --offline=true".to_string()),
+                status: StepStatus::Running,
+                completed_age_ms: None,
+                completed_at: None,
+            });
+        }
+        vex.step(0.07, pal);
+        working.tick = (vex.time / 0.08) as u64;
+        working.time = vex.time;
+        working.elapsed_ms += 70;
+        working.mascot_mood = MascotMood::RunningBash;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_working(area, buf, &working, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "steer", "buf": snap}));
+        durations.push(100);
+    }
+
+    // Phase 4: Bounded Ctrl+O scrollable inspector with moving scrollbar thumb
+    working.show_details = true;
+    working.contract_criteria = vec![
+        "pipeline verify_pipeline.py exits 0 (6/6)".to_string(),
+        "offline exposure <= 2.0 on service".to_string(),
+    ];
+    working.loaded_skills = vec!["systemd-ops".to_string(), "net-debug".to_string()];
+    working.bridge_notes = vec![
+        (1, "ctx_ingest: 460 KB -> ctx_1 (474 KB saved)".to_string()),
+        (
+            2,
+            "config_set x3: upstream_port, hmac_secret, max_batch".to_string(),
+        ),
+        (5, "exposure reduced from 9.4 to 1.5 OK".to_string()),
+    ];
+    working.steps.push(StepView {
+        id: 5,
+        tool: ToolBadge::Skill,
+        intent: "Audit worker.service via @systemd-ops".to_string(),
+        command: Some("systemd-analyze security --offline=true".to_string()),
+        status: StepStatus::Done {
+            ok: true,
+            preview: "Exposure 1.5 OK (<= 2.0)".to_string(),
+        },
+        completed_age_ms: Some(120),
+        completed_at: None,
+    });
+    working.todos = vec![
+        TodoItem {
+            id: "1".to_string(),
+            title: "Diagnose collector.log and patch config".to_string(),
+            status: TodoStatus::Done,
+        },
+        TodoItem {
+            id: "2".to_string(),
+            title: "Harden collector.service and verify pipeline".to_string(),
+            status: TodoStatus::Done,
+        },
+    ];
+
+    let scroll_stops = [0usize, 2, 5, 8, 10];
+    for &scroll in &scroll_stops {
+        working.inspector_scroll = Some(scroll);
+        for _ in 0..10 {
+            vex.step(0.07, pal);
+            working.tick = (vex.time / 0.08) as u64;
+            working.time = vex.time;
+            working.elapsed_ms += 70;
+            working.mascot_mood = MascotMood::RunningBash;
+            let snap = render_into_snapshot(w, h, |area, buf| {
+                render_working(area, buf, &working, &mut vex, theme);
+            });
+            frames.push(json!({"phase": "inspector", "buf": snap}));
+            durations.push(110);
+        }
+    }
+
+    json!({
+        "width": w,
+        "height": h,
+        "frames": frames,
+        "durations": durations,
+    })
+}
+
 fn write_json(name: &str, val: &Value) {
     let dir = demo_dir();
     fs::create_dir_all(&dir).unwrap();
@@ -977,12 +1918,28 @@ fn write_json(name: &str, val: &Value) {
 }
 
 fn main() {
-    write_json("demo_hero.json", &build_hero_demo());
-    write_json("demo_todo_web.json", &build_todo_web_demo());
-    write_json("demo_mascot.json", &build_mascot_demo());
-    write_json("demo_update.json", &build_update_demo());
+    write_json("demo_banner.json", &build_banner_demo());
+    write_json("demo_inline_fix.json", &build_inline_fix_demo());
+    write_json("demo_vex_showcase.json", &build_vex_showcase_demo());
+    write_json("demo_context_fts.json", &build_context_fts_demo());
+    write_json("demo_research_todo.json", &build_research_todo_demo());
+    write_json("demo_safety_confirm.json", &build_safety_confirm_demo());
+    write_json("demo_self_update.json", &build_self_update_demo());
+    write_json("demo_code_mode.json", &build_code_mode_demo());
+    write_json(
+        "demo_skills_autocomplete.json",
+        &build_skills_autocomplete_demo(),
+    );
+    write_json(
+        "demo_skill_fx_showcase.json",
+        &build_skill_fx_showcase_demo(),
+    );
+    write_json(
+        "demo_live_steer_inspector.json",
+        &build_live_steer_inspector_demo(),
+    );
     for demo in build_task_trace_demos() {
         let tier = demo["tier"].as_u64().unwrap_or(0);
-        write_json(&format!("demo_task_{tier}.json"), &demo);
+        write_json(&format!("demo_bench_task_{tier}.json"), &demo);
     }
 }

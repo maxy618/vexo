@@ -7,22 +7,32 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use vexo_protocol::{
     AgentEvent, AgentTransport, CancelFlag, ConfirmDecision, ModelRisk, RiskLevel, RunHandle,
-    RunRequest, SummaryCard, TodoItem, TodoStatus, ToolBadge, TraceRecord, TraceStep,
+    RunRequest, SteeringMessage, SummaryCard, TodoItem, TodoStatus, ToolBadge, TraceRecord,
+    TraceStep,
 };
 
+use crate::code_mode::{self, CodeLanguage, CodeModeContext};
 use crate::config::Config;
+use crate::config_patch::{self, ConfigPatchOp};
+use crate::contract::{self, VerificationContract};
 use crate::ctx_store::CtxStore;
+use crate::desktop::{self, DesktopActRequest};
 use crate::files;
+use crate::host_memory::HostMemory;
 use crate::llm::{self, ChatMessage};
 use crate::prompt;
 use crate::safety;
+use crate::skills::SkillRegistry;
 use crate::store::TraceStore;
 use crate::sys_search;
 use crate::terminal_ctx;
 use crate::tools;
+use crate::undo::{PreStepSnapshot, UndoStore};
+use crate::watchdog::{AgentWatchdog, WatchdogAction};
 use crate::web;
 
 const MAX_TOOL_OUTPUT_BYTES: usize = 2048;
+const FAILURE_RECOVERY_NUDGE: &str = "The previous command or edit failed. Do not stop yet: inspect the error, search ArchWiki or official docs with web_search if syntax or version behavior is unfamiliar, fix the issue, and re-run verification. Only stop if you have concrete proof the environment blocks it.";
 
 pub struct InProcessAgent {
     config: Arc<Config>,
@@ -46,6 +56,7 @@ impl AgentTransport for InProcessAgent {
     fn start_run(&self, request: RunRequest) -> RunHandle {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (confirm_tx, confirm_rx) = mpsc::unbounded_channel();
+        let (steer_tx, steer_rx) = mpsc::unbounded_channel();
         let cancel = CancelFlag::default();
 
         let config = Arc::clone(&self.config);
@@ -53,8 +64,15 @@ impl AgentTransport for InProcessAgent {
         let tx_clone = event_tx.clone();
 
         tokio::spawn(async move {
-            let outcome =
-                run_agent_loop(config, request, tx_clone.clone(), confirm_rx, cancel_clone).await;
+            let outcome = run_agent_loop(
+                config,
+                request,
+                tx_clone.clone(),
+                confirm_rx,
+                steer_rx,
+                cancel_clone,
+            )
+            .await;
             if let Err(err) = outcome {
                 let _ = tx_clone.send(AgentEvent::Error(err.to_string()));
             }
@@ -63,9 +81,55 @@ impl AgentTransport for InProcessAgent {
         RunHandle {
             events: event_rx,
             confirm_tx,
+            steer_tx,
             cancel,
         }
     }
+}
+
+pub(crate) fn drain_steering_nonblocking(
+    steer_rx: &mut mpsc::UnboundedReceiver<SteeringMessage>,
+    queued: &mut Vec<String>,
+    event_tx: &mpsc::UnboundedSender<AgentEvent>,
+) -> bool {
+    let mut interrupted = false;
+    while let Ok(msg) = steer_rx.try_recv() {
+        match msg {
+            SteeringMessage::Queue(text) => {
+                let t = text.trim();
+                if !t.is_empty() {
+                    queued.push(t.to_string());
+                }
+            }
+            SteeringMessage::Interrupt(text) => {
+                let t = text.trim();
+                if !t.is_empty() {
+                    queued.push(t.to_string());
+                }
+                interrupted = true;
+            }
+            SteeringMessage::InterruptQueuedNow => {
+                interrupted = true;
+            }
+        }
+    }
+    if !queued.is_empty() || interrupted {
+        let _ = event_tx.send(AgentEvent::QueueUpdated(queued.clone()));
+    }
+    interrupted
+}
+
+fn take_drained_user_message(
+    queued: &mut Vec<String>,
+    header: &str,
+    event_tx: &mpsc::UnboundedSender<AgentEvent>,
+) -> Option<String> {
+    if queued.is_empty() {
+        return None;
+    }
+    let joined = std::mem::take(queued).join("\n");
+    let _ = event_tx.send(AgentEvent::QueueUpdated(Vec::new()));
+    Some(format!("{header}: {joined}"))
 }
 
 async fn run_agent_loop(
@@ -73,6 +137,7 @@ async fn run_agent_loop(
     request: RunRequest,
     event_tx: mpsc::UnboundedSender<AgentEvent>,
     mut confirm_rx: mpsc::UnboundedReceiver<(usize, ConfirmDecision)>,
+    mut steer_rx: mpsc::UnboundedReceiver<SteeringMessage>,
     cancel: CancelFlag,
 ) -> anyhow::Result<()> {
     let started = Instant::now();
@@ -86,16 +151,86 @@ async fn run_agent_loop(
     let tools = prompt::tool_definitions();
     let mut ctx_store = CtxStore::new()?;
     let mut todos: Vec<TodoItem> = Vec::new();
+    let mut watchdog = AgentWatchdog::new();
+    let mut active_contract: Option<VerificationContract> = None;
+    let mut contract_attempts: usize = 0;
+    let mut use_escalation_once = false;
+    let skill_registry = SkillRegistry::load_default();
+    let mut loaded_skills: Vec<String> = Vec::new();
+    let mut pending_images: Vec<String> = Vec::new();
+    let vision_on = config.supports_vision(&model);
+    let cwd_now = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let undo_store = UndoStore::open_default().ok();
+    let undo_session_id = if let Some(ref store) = undo_store {
+        store.begin_session(&cwd_now, &request.prompt).ok()
+    } else {
+        None
+    };
 
-    let sys = format!(
-        "{}\n\n{}",
-        prompt::system_prompt(),
-        prompt::environment_header()
-    );
-    let mut messages = vec![
-        ChatMessage::system(sys),
-        ChatMessage::user(request.prompt.clone()),
-    ];
+    // Byte-identical KV-cache prefix: messages[0] stays static across sessions.
+    let mut host_mem = HostMemory::open_default().ok();
+    if let Some(hm) = host_mem.as_mut() {
+        hm.warm_and_load();
+        hm.validate_stale_facts();
+    }
+    let host_line = host_mem
+        .as_ref()
+        .map(|h| h.format_compact_header())
+        .unwrap_or_default();
+    let env_hdr = prompt::environment_header();
+    let mut skill_directives = String::new();
+    let mut auto_matched_skill: Option<String> = None;
+    for m in skill_registry.detect_relevant_skills(&request.prompt) {
+        if m.explicit {
+            if !loaded_skills.iter().any(|s| s == &m.name) {
+                loaded_skills.push(m.name.clone());
+            }
+            if let Some(pack) = skill_registry.get(&m.name) {
+                let _ = event_tx.send(AgentEvent::SkillLoading {
+                    name: pack.name.clone(),
+                    title: pack.title.clone(),
+                });
+                skill_directives.push('\n');
+                skill_directives.push_str(&skill_registry.format_loaded_skill(pack, vision_on));
+                let _ = event_tx.send(AgentEvent::SkillLoaded {
+                    name: pack.name.clone(),
+                    title: pack.title.clone(),
+                });
+            }
+        } else if auto_matched_skill.is_none() {
+            auto_matched_skill = Some(m.name.clone());
+            skill_directives.push_str(&format!(
+                "\n[Skill match: @{} ({}) - {}. Call skill(action=\"load\", query=\"{}\") first before acting.]",
+                m.name, m.title, m.reason, m.name
+            ));
+        }
+    }
+    let mut user_msg = if host_line.is_empty() {
+        format!("[{env_hdr}]\n\n{}{skill_directives}", request.prompt)
+    } else {
+        format!(
+            "[{env_hdr} | {host_line}]\n\n{}{skill_directives}",
+            request.prompt
+        )
+    };
+    let mut turn0_images: Vec<String> = Vec::new();
+    if let Some(screen_target) = desktop::detect_screen_mentions(&request.prompt) {
+        if let Ok(map_out) = desktop::desktop_map(None, 40) {
+            user_msg.push_str(&format!("\n[GUI map ({screen_target})]:\n{map_out}"));
+        }
+        if vision_on
+            && let Ok(shot) = desktop::desktop_screenshot(screen_target)
+            && let Ok(uri) = llm::encode_image_data_uri(&shot.path)
+        {
+            turn0_images.push(uri);
+        }
+    }
+    let first_msg = if turn0_images.is_empty() {
+        ChatMessage::user(user_msg)
+    } else {
+        ChatMessage::user_with_images(user_msg, turn0_images)
+    };
+    let mut messages = vec![ChatMessage::system(prompt::system_prompt()), first_msg];
 
     let mut thinking_all = String::new();
     let mut steps: Vec<TraceStep> = Vec::new();
@@ -105,45 +240,112 @@ async fn run_agent_loop(
     let mut step_seq: usize = 0;
     let mut final_summary: Option<FinishPayload> = None;
     let mut no_tool_nudges: usize = 0;
+    let mut empty_turn_nudges: usize = 0;
     let mut todo_nudges: usize = 0;
     let mut todo_plan_nudges: usize = 0;
+    let mut fail_nudges: usize = 0;
+    let mut web_doc_nudges: usize = 0;
+    let mut skill_nudges: usize = 0;
+    let mut queued_steering: Vec<String> = Vec::new();
+    let mut last_turn_failed = false;
     let prompt_looks_actionable = looks_actionable(&request.prompt);
     let prompt_looks_multi_step = looks_multi_step(&request.prompt);
 
-    for turn in 0..config.max_steps.max(1) {
+    for turn in 0..config.max_steps.max(64) {
+        let effective_max = watchdog.effective_max_steps(config.max_steps, &todos);
+        if turn >= effective_max {
+            break;
+        }
         if cancel.is_cancelled() {
             let _ = event_tx.send(AgentEvent::Error("Cancelled by user.".to_string()));
             return Ok(());
         }
 
-        compact_old_tool_messages(&mut messages);
-
-        let outcome = match llm::stream_chat_completion(
-            &client,
-            &config.api_base,
-            api_key.as_deref(),
-            &model,
-            &messages,
-            &tools,
-            |chunk| llm::notify_thinking(&event_tx, chunk),
-        )
-        .await
+        drain_steering_nonblocking(&mut steer_rx, &mut queued_steering, &event_tx);
+        if let Some(user_followup) =
+            take_drained_user_message(&mut queued_steering, "[User follow-up]", &event_tx)
         {
-            Ok(o) => o,
-            Err(err) => {
-                let _ = event_tx.send(AgentEvent::Error(err.to_string()));
-                return Ok(());
+            messages.push(ChatMessage::user(user_followup));
+        }
+
+        compact_old_tool_messages(&mut messages);
+        compact_contract_tool_calls(&mut messages);
+
+        let turn_model = if use_escalation_once && config.escalation_model.is_some() {
+            use_escalation_once = false;
+            config.escalation_model.as_deref().unwrap_or(model.as_str())
+        } else {
+            model.as_str()
+        };
+
+        let tx_stream = event_tx.clone();
+        let mut interrupted_stream = false;
+        let outcome = {
+            let stream_fut = llm::stream_chat_completion(
+                &client,
+                &config.api_base,
+                api_key.as_deref(),
+                turn_model,
+                &messages,
+                &tools,
+                move |chunk| llm::notify_thinking(&tx_stream, chunk),
+            );
+            let mut stream_fut = std::pin::pin!(stream_fut);
+            loop {
+                tokio::select! {
+                    res = &mut stream_fut => {
+                        break match res {
+                            Ok(o) => Some(o),
+                            Err(err) => {
+                                let _ = event_tx.send(AgentEvent::Error(err.to_string()));
+                                return Ok(());
+                            }
+                        };
+                    }
+                    steer_msg = steer_rx.recv() => {
+                        match steer_msg {
+                            Some(SteeringMessage::Queue(text)) => {
+                                let t = text.trim();
+                                if !t.is_empty() {
+                                    queued_steering.push(t.to_string());
+                                    let _ = event_tx.send(AgentEvent::QueueUpdated(queued_steering.clone()));
+                                }
+                            }
+                            Some(SteeringMessage::Interrupt(text)) => {
+                                let t = text.trim();
+                                if !t.is_empty() {
+                                    queued_steering.push(t.to_string());
+                                }
+                                interrupted_stream = true;
+                                break None;
+                            }
+                            Some(SteeringMessage::InterruptQueuedNow) => {
+                                interrupted_stream = true;
+                                break None;
+                            }
+                            None => {}
+                        }
+                    }
+                }
             }
         };
 
         let _ = event_tx.send(AgentEvent::ThinkingDone);
 
-        if outcome.prompt_tokens.is_some() {
-            prompt_tokens = outcome.prompt_tokens;
+        if interrupted_stream {
+            if let Some(user_interrupt) = take_drained_user_message(
+                &mut queued_steering,
+                "[User interrupted immediately - prioritize this now]",
+                &event_tx,
+            ) {
+                messages.push(ChatMessage::user(user_interrupt));
+            }
+            continue;
         }
-        if outcome.completion_tokens.is_some() {
-            completion_tokens = outcome.completion_tokens;
-        }
+        let outcome = outcome.unwrap_or_default();
+
+        accumulate_tokens(&mut prompt_tokens, outcome.prompt_tokens);
+        accumulate_tokens(&mut completion_tokens, outcome.completion_tokens);
         if !outcome.reasoning_content.is_empty() {
             if !thinking_all.is_empty() {
                 thinking_all.push('\n');
@@ -152,7 +354,23 @@ async fn run_agent_loop(
         }
 
         if outcome.tool_calls.is_empty() {
+            drain_steering_nonblocking(&mut steer_rx, &mut queued_steering, &event_tx);
+            if let Some(user_followup) = take_drained_user_message(
+                &mut queued_steering,
+                "[User interrupted immediately - prioritize this now]",
+                &event_tx,
+            ) {
+                messages.push(ChatMessage::user(user_followup));
+                continue;
+            }
             let text = outcome.content.trim();
+            if text.is_empty() && empty_turn_nudges < 3 {
+                empty_turn_nudges += 1;
+                messages.push(ChatMessage::user(
+                    "Your previous response was empty. Continue solving the task with tools, or call finish() with a verified summary once done.",
+                ));
+                continue;
+            }
             if turn == 0 && prompt_looks_actionable && no_tool_nudges < 1 {
                 no_tool_nudges += 1;
                 if !text.is_empty() {
@@ -163,15 +381,47 @@ async fn run_agent_loop(
                 ));
                 continue;
             }
-            if has_unfinished_todos(&todos) && todo_nudges < 2 {
+            if last_turn_failed && fail_nudges < 2 {
+                fail_nudges += 1;
+                last_turn_failed = false;
+                if !text.is_empty() {
+                    messages.push(ChatMessage::assistant(Some(text.to_string()), None, None));
+                }
+                messages.push(ChatMessage::user(FAILURE_RECOVERY_NUDGE));
+                continue;
+            }
+            if has_unfinished_todos(&todos) && todo_nudges < 3 {
                 todo_nudges += 1;
                 if !text.is_empty() {
                     messages.push(ChatMessage::assistant(Some(text.to_string()), None, None));
                 }
                 messages.push(ChatMessage::user(
-                    "Unfinished todo items remain. Complete them using tools or update todo statuses before finishing.",
+                    "Unfinished todo items remain. Keep working until every item is verified done, or prove an environment blocker and update todo() before finishing.",
                 ));
                 continue;
+            }
+            if let Some(ref c) = active_contract
+                && contract_attempts < 3
+            {
+                contract_attempts += 1;
+                let report = contract::run_contract(c).await;
+                if !report.all_passed {
+                    if !text.is_empty() {
+                        messages.push(ChatMessage::assistant(Some(text.to_string()), None, None));
+                    }
+                    messages.push(ChatMessage::user(format!(
+                        "Cannot finish yet: verification contract failed (attempt {contract_attempts}/3). Fix remaining criteria and verify again:\n{}",
+                        report.formatted_comparison
+                    )));
+                    continue;
+                }
+                let _ = event_tx.send(AgentEvent::StepFinished {
+                    id: step_seq,
+                    tool: ToolBadge::Todo,
+                    intent: "Verification contract passed".to_string(),
+                    ok: true,
+                    preview: "Contract PASS".to_string(),
+                });
             }
             if !text.is_empty() {
                 final_summary = Some(parse_plain_text_finish(text));
@@ -202,16 +452,35 @@ async fn run_agent_loop(
 
         let mut asked_finish: Option<(String, FinishPayload)> = None;
         let mut had_non_finish_tool = false;
-        for call in outcome.tool_calls {
+        let steps_before_turn = steps.len();
+        let mut turn_bad_args = false;
+        let mut web_signal_this_turn = false;
+        let mut was_interrupted_in_batch = false;
+        let mut call_iter = outcome.tool_calls.into_iter();
+        while let Some(call) = call_iter.next() {
             if cancel.is_cancelled() {
                 let _ = event_tx.send(AgentEvent::Error("Cancelled by user.".to_string()));
                 return Ok(());
+            }
+            if drain_steering_nonblocking(&mut steer_rx, &mut queued_steering, &event_tx) {
+                messages.push(ChatMessage::tool(
+                    call.id.clone(),
+                    "Interrupted by user follow-up.",
+                ));
+                for rem in call_iter.by_ref() {
+                    messages.push(ChatMessage::tool(rem.id, "Interrupted by user follow-up."));
+                }
+                was_interrupted_in_batch = true;
+                break;
             }
             step_seq += 1;
             let tool_name = call.function.name.as_str();
             let args = match parse_tool_args(&call.function.arguments) {
                 Ok(v) => v,
                 Err(err) => {
+                    if tool_name != "finish" && tool_name != "todo" {
+                        turn_bad_args = true;
+                    }
                     let msg = format!(
                         "argument parse error for {tool_name}: {err}. Retry with valid JSON."
                     );
@@ -422,18 +691,28 @@ async fn run_agent_loop(
                         intent: intent.clone(),
                         command: Some(path.clone()),
                     });
-                    let res = files::read_file_lines(&path, start_line, end_line);
-                    let (ok, raw_out) = match res {
-                        Ok(o) => (true, o),
-                        Err(e) => (false, format!("read_file error: {e}")),
+                    let (ok, raw_out) = if path.starts_with("ctx_")
+                        && !std::path::Path::new(&path).exists()
+                    {
+                        (
+                            false,
+                            format!(
+                                "read_file error: '{path}' is a Context Mode FTS5 handle, not a file on disk. Call ctx_search(query=\"...\", source=\"{path}\") instead."
+                            ),
+                        )
+                    } else {
+                        match files::read_file_lines(&path, start_line, end_line) {
+                            Ok(o) => (true, o),
+                            Err(e) => (false, format!("read_file error: {e}")),
+                        }
                     };
                     let explicit_slice = start_line.is_some() || end_line.is_some();
                     let should_ctx =
-                        raw_out.len() > 10_000 && (!explicit_slice || raw_out.len() > 12_000);
+                        raw_out.len() > 12_000 && (!explicit_slice || raw_out.len() > 14_000);
                     let digested = if should_ctx {
                         ctx_store.ingest_if_large(&path, &raw_out)?.0
                     } else {
-                        tools::truncate_tool_output(&raw_out, MAX_TOOL_OUTPUT_BYTES.max(6000))
+                        tools::truncate_tool_output(&raw_out, 14_000)
                     };
                     let preview = tools::first_meaningful_line(&raw_out);
                     *tool_counts.entry("file".to_string()).or_default() += 1;
@@ -486,7 +765,22 @@ async fn run_agent_loop(
                             intent: intent.to_string(),
                             command: Some(format!("edit {path}")),
                         });
-                        match files::plan_edit(path, target, replacement, replace_all, create) {
+                        match files::plan_edit_smart(&files::EditRequest {
+                            path,
+                            target,
+                            replacement,
+                            replace_all,
+                            create,
+                            symbol: args.get("symbol").and_then(Value::as_str),
+                            start_line: args
+                                .get("start_line")
+                                .and_then(Value::as_u64)
+                                .map(|v| v as usize),
+                            end_line: args
+                                .get("end_line")
+                                .and_then(Value::as_u64)
+                                .map(|v| v as usize),
+                        }) {
                             Err(err) => {
                                 *tool_counts.entry("file".to_string()).or_default() += 1;
                                 steps.push(TraceStep {
@@ -533,18 +827,18 @@ async fn run_agent_loop(
                                     });
                                     Some("edit cancelled by user".to_string())
                                 } else {
-                                    let _ = event_tx.send(AgentEvent::StepStarted {
-                                        id: step_seq,
-                                        tool: ToolBadge::File,
-                                        intent: intent.to_string(),
-                                        command: Some(format!(
-                                            "{} {}",
-                                            if plan.existed { "edit" } else { "create" },
-                                            plan.path.display()
-                                        )),
-                                    });
+                                    let before = snapshot_file_state(&plan.path);
                                     match files::apply_edit(&plan) {
                                         Ok(out) => {
+                                            record_file_undo(
+                                                undo_store.as_ref(),
+                                                undo_session_id,
+                                                step_seq,
+                                                "file",
+                                                intent,
+                                                &plan.path,
+                                                before,
+                                            );
                                             let preview = tools::first_meaningful_line(&out);
                                             *tool_counts.entry("file".to_string()).or_default() +=
                                                 1;
@@ -583,6 +877,424 @@ async fn run_agent_loop(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+                "config_set" => {
+                    let intent = args
+                        .get("intent")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Patching config");
+                    let path = args
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    let key = args
+                        .get("key")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    let section = args
+                        .get("section")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let value = args
+                        .get("value")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    let action_raw = args.get("action").and_then(Value::as_str).unwrap_or("set");
+                    if path.is_empty() || key.is_empty() {
+                        Some("config_set error: path and key are required".to_string())
+                    } else {
+                        let _ = event_tx.send(AgentEvent::StepStarted {
+                            id: step_seq,
+                            tool: ToolBadge::File,
+                            intent: intent.to_string(),
+                            command: Some(format!("config_set {path} {key}")),
+                        });
+                        let parsed_action = config_patch::ConfigAction::parse(action_raw);
+                        let plan_res = parsed_action.and_then(|action| {
+                            config_patch::plan_config_patch(
+                                path,
+                                args.get("format").and_then(Value::as_str),
+                                &[ConfigPatchOp {
+                                    section: section.clone(),
+                                    key: key.to_string(),
+                                    value,
+                                    action,
+                                }],
+                            )
+                        });
+                        match plan_res {
+                            Err(err) => {
+                                *tool_counts.entry("file".to_string()).or_default() += 1;
+                                steps.push(TraceStep {
+                                    tool: "file".to_string(),
+                                    intent: intent.to_string(),
+                                    command: Some(format!("config_set {path} {key}")),
+                                    exit_code: Some(1),
+                                    output: err.to_string(),
+                                    ok: false,
+                                });
+                                let _ = event_tx.send(AgentEvent::StepFinished {
+                                    id: step_seq,
+                                    tool: ToolBadge::File,
+                                    intent: intent.to_string(),
+                                    ok: false,
+                                    preview: err.to_string(),
+                                });
+                                Some(format!("config_set error: {err}"))
+                            }
+                            Ok(plan) => {
+                                let must_confirm =
+                                    safety::needs_confirmation(RiskLevel::Mutating, confirm_mode);
+                                let mut allowed = true;
+                                if must_confirm {
+                                    let _ = event_tx.send(AgentEvent::ConfirmRequired {
+                                        id: step_seq,
+                                        intent: intent.to_string(),
+                                        command: format!(
+                                            "config_set {} [{key}]",
+                                            plan.path.display()
+                                        ),
+                                        risk: RiskLevel::Mutating,
+                                        diff_preview: Some(plan.diff_preview.clone()),
+                                    });
+                                    allowed = matches!(
+                                        wait_confirm(&mut confirm_rx, &cancel).await,
+                                        Some(ConfirmDecision::Allow)
+                                    );
+                                }
+                                if !allowed {
+                                    let _ = event_tx.send(AgentEvent::StepFinished {
+                                        id: step_seq,
+                                        tool: ToolBadge::File,
+                                        intent: intent.to_string(),
+                                        ok: false,
+                                        preview: "Cancelled by user".to_string(),
+                                    });
+                                    Some("config_set cancelled by user".to_string())
+                                } else {
+                                    let before = snapshot_file_state(&plan.path);
+                                    match files::apply_edit(&plan) {
+                                        Ok(out) => {
+                                            record_file_undo(
+                                                undo_store.as_ref(),
+                                                undo_session_id,
+                                                step_seq,
+                                                "file",
+                                                intent,
+                                                &plan.path,
+                                                before,
+                                            );
+                                            let preview = tools::first_meaningful_line(&out);
+                                            *tool_counts.entry("file".to_string()).or_default() +=
+                                                1;
+                                            steps.push(TraceStep {
+                                                tool: "file".to_string(),
+                                                intent: intent.to_string(),
+                                                command: Some(format!("config_set {path} {key}")),
+                                                exit_code: Some(0),
+                                                output: out.clone(),
+                                                ok: true,
+                                            });
+                                            let _ = event_tx.send(AgentEvent::StepFinished {
+                                                id: step_seq,
+                                                tool: ToolBadge::File,
+                                                intent: intent.to_string(),
+                                                ok: true,
+                                                preview,
+                                            });
+                                            Some(tools::truncate_tool_output(
+                                                &out,
+                                                MAX_TOOL_OUTPUT_BYTES,
+                                            ))
+                                        }
+                                        Err(err) => {
+                                            let _ = event_tx.send(AgentEvent::StepFinished {
+                                                id: step_seq,
+                                                tool: ToolBadge::File,
+                                                intent: intent.to_string(),
+                                                ok: false,
+                                                preview: err.to_string(),
+                                            });
+                                            Some(format!("config_set failed: {err}"))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                "contract" => {
+                    let criteria = extract_string_list(args.get("criteria"));
+                    let check_cmd = args
+                        .get("check_cmd")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let check_python = args
+                        .get("check_python")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    if criteria.is_empty() {
+                        Some("contract error: pass non-empty criteria array".to_string())
+                    } else {
+                        let n = criteria.len();
+                        active_contract = Some(VerificationContract {
+                            criteria: criteria.clone(),
+                            check_cmd,
+                            check_python,
+                            created_turn: turn,
+                        });
+                        let _ = event_tx.send(AgentEvent::ContractUpdated(criteria));
+                        let preview = format!("Saved {n} contract criteria (runs on finish)");
+                        let _ = event_tx.send(AgentEvent::StepFinished {
+                            id: step_seq,
+                            tool: ToolBadge::Todo,
+                            intent: "Saving verification contract".to_string(),
+                            ok: true,
+                            preview,
+                        });
+                        Some(format!(
+                            "[Contract saved outside context: {n} criteria. It will run automatically when you call finish.]"
+                        ))
+                    }
+                }
+                "skill" => {
+                    let action = args
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .unwrap_or("search")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let query = args
+                        .get("query")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let intent = match action.as_str() {
+                        "list" => "Listing skills".to_string(),
+                        "load" => format!("Loading skill: {}", clip_str(&query, 36)),
+                        _ => format!("Searching skills: {}", clip_str(&query, 36)),
+                    };
+                    let _ = event_tx.send(AgentEvent::StepStarted {
+                        id: step_seq,
+                        tool: ToolBadge::Skill,
+                        intent: intent.clone(),
+                        command: Some(format!("skill {action} {query}")),
+                    });
+                    let (ok, raw_out) = match action.as_str() {
+                        "list" => (true, skill_registry.format_catalog()),
+                        "search" => match skill_registry.search(&query, 6) {
+                            Ok(out) => (true, out),
+                            Err(e) => (false, format!("skill search error: {e}")),
+                        },
+                        "load" => {
+                            let resolved = if let Some(p) = skill_registry.get(&query) {
+                                Some(p)
+                            } else if let Ok(search_out) = skill_registry.search(&query, 1) {
+                                search_out
+                                    .lines()
+                                    .next()
+                                    .and_then(|l| l.strip_prefix('@'))
+                                    .and_then(|rest| rest.split_whitespace().next())
+                                    .and_then(|slug| skill_registry.get(slug))
+                            } else {
+                                None
+                            };
+                            if let Some(pack) = resolved {
+                                let _ = event_tx.send(AgentEvent::SkillLoading {
+                                    name: pack.name.clone(),
+                                    title: pack.title.clone(),
+                                });
+                                if !loaded_skills.iter().any(|s| s == &pack.name) {
+                                    loaded_skills.push(pack.name.clone());
+                                }
+                                let _ = event_tx.send(AgentEvent::SkillLoaded {
+                                    name: pack.name.clone(),
+                                    title: pack.title.clone(),
+                                });
+                                (true, skill_registry.format_loaded_skill(pack, vision_on))
+                            } else {
+                                (
+                                    false,
+                                    format!(
+                                        "skill error: no skill found matching '{query}'. Use action='list' to inspect."
+                                    ),
+                                )
+                            }
+                        }
+                        other => (
+                            false,
+                            format!(
+                                "skill error: unknown action '{other}' (use load, search, or list)"
+                            ),
+                        ),
+                    };
+                    let preview = tools::first_meaningful_line(&raw_out);
+                    *tool_counts.entry("ctx".to_string()).or_default() += 1;
+                    steps.push(TraceStep {
+                        tool: "ctx".to_string(),
+                        intent: intent.clone(),
+                        command: Some(format!("skill {action} {query}")),
+                        exit_code: if ok { Some(0) } else { Some(1) },
+                        output: raw_out.clone(),
+                        ok,
+                    });
+                    let _ = event_tx.send(AgentEvent::StepFinished {
+                        id: step_seq,
+                        tool: ToolBadge::Skill,
+                        intent,
+                        ok,
+                        preview,
+                    });
+                    Some(raw_out)
+                }
+                "execute" => {
+                    let intent = args
+                        .get("intent")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Running code chain");
+                    let lang_raw = args
+                        .get("language")
+                        .and_then(Value::as_str)
+                        .unwrap_or("python");
+                    let code = args.get("code").and_then(Value::as_str).unwrap_or("");
+                    let language = code_mode::normalize_language(
+                        CodeLanguage::parse(lang_raw).unwrap_or(CodeLanguage::Python),
+                        code,
+                    );
+                    let model_risk = args
+                        .get("risk")
+                        .and_then(Value::as_str)
+                        .and_then(ModelRisk::parse);
+                    let timeout_secs = args
+                        .get("timeout_secs")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(60);
+
+                    if code.trim().is_empty() {
+                        Some("execute error: code is empty".to_string())
+                    } else {
+                        let risk = safety::evaluate_code(language.as_str(), code, model_risk);
+                        let line_count = code.lines().count().max(1);
+                        match risk {
+                            RiskLevel::Blocked => {
+                                steps.push(TraceStep {
+                                    tool: "code".to_string(),
+                                    intent: intent.to_string(),
+                                    command: Some(format!(
+                                        "execute {} (blocked)",
+                                        language.as_str()
+                                    )),
+                                    exit_code: None,
+                                    output: "blocked by safety policy".to_string(),
+                                    ok: false,
+                                });
+                                let _ = event_tx.send(AgentEvent::StepFinished {
+                                    id: step_seq,
+                                    tool: ToolBadge::Code,
+                                    intent: intent.to_string(),
+                                    ok: false,
+                                    preview: "Blocked dangerous code".to_string(),
+                                });
+                                Some(
+                                    "blocked: dangerous code rejected by safety policy. Try a safe non-destructive alternative."
+                                        .to_string(),
+                                )
+                            }
+                            level if safety::needs_confirmation(level, confirm_mode) => {
+                                let _ = event_tx.send(AgentEvent::ConfirmRequired {
+                                    id: step_seq,
+                                    intent: intent.to_string(),
+                                    command: format!(
+                                        "execute ({}, {line_count} lines)",
+                                        language.as_str()
+                                    ),
+                                    risk: level,
+                                    diff_preview: Some(code_mode::format_code_preview(code, 8)),
+                                });
+                                match wait_confirm(&mut confirm_rx, &cancel).await {
+                                    Some(ConfirmDecision::Allow) => {
+                                        execute_code_mode_step(
+                                            &event_tx,
+                                            &mut steps,
+                                            &mut tool_counts,
+                                            &mut ctx_store,
+                                            &mut todos,
+                                            &mut active_contract,
+                                            &client,
+                                            &config,
+                                            &cancel,
+                                            step_seq,
+                                            intent.to_string(),
+                                            language,
+                                            code,
+                                            timeout_secs,
+                                            &model,
+                                            &skill_registry,
+                                            &mut loaded_skills,
+                                            &mut pending_images,
+                                            undo_store
+                                                .as_ref()
+                                                .zip(undo_session_id)
+                                                .map(|(s, sid)| (s, sid, step_seq)),
+                                            step_seq,
+                                        )
+                                        .await
+                                    }
+                                    _ => {
+                                        let _ = event_tx.send(AgentEvent::StepFinished {
+                                            id: step_seq,
+                                            tool: ToolBadge::Code,
+                                            intent: intent.to_string(),
+                                            ok: false,
+                                            preview: "Cancelled by user".to_string(),
+                                        });
+                                        Some("execute cancelled by user".to_string())
+                                    }
+                                }
+                            }
+                            _ => {
+                                execute_code_mode_step(
+                                    &event_tx,
+                                    &mut steps,
+                                    &mut tool_counts,
+                                    &mut ctx_store,
+                                    &mut todos,
+                                    &mut active_contract,
+                                    &client,
+                                    &config,
+                                    &cancel,
+                                    step_seq,
+                                    intent.to_string(),
+                                    language,
+                                    code,
+                                    timeout_secs,
+                                    &model,
+                                    &skill_registry,
+                                    &mut loaded_skills,
+                                    &mut pending_images,
+                                    undo_store
+                                        .as_ref()
+                                        .zip(undo_session_id)
+                                        .map(|(s, sid)| (s, sid, step_seq)),
+                                    step_seq,
+                                )
+                                .await
                             }
                         }
                     }
@@ -648,6 +1360,9 @@ async fn run_agent_loop(
                                             step_seq,
                                             intent.to_string(),
                                             command,
+                                            &cwd_now,
+                                            undo_store.as_ref(),
+                                            undo_session_id,
                                         )
                                         .await
                                     }
@@ -672,6 +1387,9 @@ async fn run_agent_loop(
                                     step_seq,
                                     intent.to_string(),
                                     command,
+                                    &cwd_now,
+                                    undo_store.as_ref(),
+                                    undo_session_id,
                                 )
                                 .await
                             }
@@ -858,15 +1576,236 @@ async fn run_agent_loop(
                         }
                     }
                 }
+                "desktop" => {
+                    let action = args
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .unwrap_or("map")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let risk = desktop::desktop_action_risk(&action);
+                    let intent = format!("Desktop {action}");
+                    let must_confirm = safety::needs_confirmation(risk, confirm_mode);
+                    let mut allowed = true;
+                    if must_confirm {
+                        let _ = event_tx.send(AgentEvent::ConfirmRequired {
+                            id: step_seq,
+                            intent: intent.clone(),
+                            command: format!("desktop({action})"),
+                            risk,
+                            diff_preview: None,
+                        });
+                        allowed = matches!(
+                            wait_confirm(&mut confirm_rx, &cancel).await,
+                            Some(ConfirmDecision::Allow)
+                        );
+                    }
+                    if !allowed {
+                        let _ = event_tx.send(AgentEvent::StepFinished {
+                            id: step_seq,
+                            tool: ToolBadge::Gui,
+                            intent,
+                            ok: false,
+                            preview: "Cancelled by user".to_string(),
+                        });
+                        Some("desktop action cancelled by user".to_string())
+                    } else {
+                        let _ = event_tx.send(AgentEvent::StepStarted {
+                            id: step_seq,
+                            tool: ToolBadge::Gui,
+                            intent: intent.clone(),
+                            command: Some(format!("desktop {action}")),
+                        });
+                        let action_c = action.clone();
+                        let args_c = args.clone();
+                        let res: Result<String, String> =
+                            tokio::task::spawn_blocking(move || match action_c.as_str() {
+                                "map" => {
+                                    let app = args_c.get("app").and_then(Value::as_str);
+                                    let max_el = args_c
+                                        .get("max_elements")
+                                        .and_then(Value::as_u64)
+                                        .unwrap_or(40)
+                                        as usize;
+                                    desktop::desktop_map(app, max_el).map_err(|e| e.to_string())
+                                }
+                                "screenshot" => {
+                                    let target = args_c
+                                        .get("target")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("screen");
+                                    match desktop::desktop_screenshot(target) {
+                                        Ok(shot) => Ok(format!(
+                                            "Saved {}x{} screenshot to {} (engine={})",
+                                            shot.width.unwrap_or(0),
+                                            shot.height.unwrap_or(0),
+                                            shot.path.display(),
+                                            shot.engine
+                                        )),
+                                        Err(e) => Err(e.to_string()),
+                                    }
+                                }
+                                _ => {
+                                    let req = DesktopActRequest {
+                                        action: action_c.clone(),
+                                        app: args_c
+                                            .get("app")
+                                            .and_then(Value::as_str)
+                                            .map(ToString::to_string),
+                                        element_id: args_c
+                                            .get("element_id")
+                                            .and_then(Value::as_u64),
+                                        text: args_c
+                                            .get("text")
+                                            .and_then(Value::as_str)
+                                            .map(ToString::to_string),
+                                        x: args_c.get("x").and_then(Value::as_i64),
+                                        y: args_c.get("y").and_then(Value::as_i64),
+                                        width: args_c.get("width").and_then(Value::as_i64),
+                                        height: args_c.get("height").and_then(Value::as_i64),
+                                        press_enter: args_c
+                                            .get("press_enter")
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(false),
+                                    };
+                                    desktop::desktop_act(&req).map_err(|e| e.to_string())
+                                }
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(format!("desktop task failed: {e}")));
+                        let (ok, raw_out) = match res {
+                            Ok(o) => (true, o),
+                            Err(e) => (false, format!("desktop error: {e}")),
+                        };
+                        if ok && action == "screenshot" && vision_on {
+                            let target = args
+                                .get("target")
+                                .and_then(Value::as_str)
+                                .unwrap_or("screen");
+                            if pending_images.len() < 4
+                                && let Ok(shot) = desktop::desktop_screenshot(target)
+                                && let Ok(uri) = llm::encode_image_data_uri(&shot.path)
+                            {
+                                pending_images.push(uri);
+                            }
+                        }
+                        let preview = tools::first_meaningful_line(&raw_out);
+                        *tool_counts.entry("ctx".to_string()).or_default() += 1;
+                        steps.push(TraceStep {
+                            tool: "ctx".to_string(),
+                            intent: intent.clone(),
+                            command: Some(format!("desktop {action}")),
+                            exit_code: if ok { Some(0) } else { Some(1) },
+                            output: raw_out.clone(),
+                            ok,
+                        });
+                        let _ = event_tx.send(AgentEvent::StepFinished {
+                            id: step_seq,
+                            tool: ToolBadge::Gui,
+                            intent,
+                            ok,
+                            preview,
+                        });
+                        Some(raw_out)
+                    }
+                }
                 _ => Some(format!("unknown tool: {tool_name}")),
             };
 
             if let Some(result_text) = tool_result {
+                if !matches!(tool_name, "web_search" | "web_fetch" | "todo" | "finish")
+                    && looks_like_doc_lookup_signal(&result_text)
+                {
+                    web_signal_this_turn = true;
+                }
                 messages.push(ChatMessage::tool(call.id.clone(), result_text));
             }
         }
 
+        if was_interrupted_in_batch {
+            if let Some(user_interrupt) = take_drained_user_message(
+                &mut queued_steering,
+                "[User interrupted immediately - prioritize this now]",
+                &event_tx,
+            ) {
+                messages.push(ChatMessage::user(user_interrupt));
+            }
+            continue;
+        }
+
+        if had_non_finish_tool {
+            last_turn_failed = turn_bad_args || turn_steps_failed(&steps, steps_before_turn);
+        }
+
+        if !pending_images.is_empty() && vision_on {
+            let imgs = std::mem::take(&mut pending_images);
+            messages.push(ChatMessage::user_with_images(
+                "Visual inspection image attached. Review layout, alignment, clipping, overlap, or visual issues and fix if needed.",
+                imgs,
+            ));
+        }
+
+        if turn == 0
+            && skill_nudges == 0
+            && let Some(ref auto_skill) = auto_matched_skill
+            && !loaded_skills.iter().any(|s| s == auto_skill)
+            && let Some(last_tool) = messages.iter_mut().rev().find(|m| m.role == "tool")
+            && let Some(content) = last_tool.content.as_mut()
+        {
+            skill_nudges += 1;
+            content.push_str(&format!(
+                "\n[Hint: Matched skill @{auto_skill} is not loaded yet. Call skill(action=\"load\", query=\"{auto_skill}\") now.]"
+            ));
+        }
+
+        if had_non_finish_tool {
+            let action = watchdog.inspect_turn(
+                turn,
+                effective_max,
+                &steps,
+                steps_before_turn,
+                &todos,
+                tool_counts.contains_key("web"),
+                config.escalation_model.is_some(),
+            );
+            match action {
+                WatchdogAction::None => {}
+                ref act @ (WatchdogAction::RealityCheck(_)
+                | WatchdogAction::RealityCheckAndEscalate(_)) => {
+                    let msg = match act {
+                        WatchdogAction::RealityCheck(m)
+                        | WatchdogAction::RealityCheckAndEscalate(m) => m,
+                        WatchdogAction::None => unreachable!(),
+                    };
+                    if let Some(last_tool) = messages.iter_mut().rev().find(|m| m.role == "tool")
+                        && let Some(content) = last_tool.content.as_mut()
+                    {
+                        content.push('\n');
+                        content.push_str(msg);
+                    }
+                    if matches!(act, WatchdogAction::RealityCheckAndEscalate(_)) {
+                        use_escalation_once = true;
+                    }
+                }
+            }
+        }
+
         if let Some((finish_id, payload)) = asked_finish {
+            drain_steering_nonblocking(&mut steer_rx, &mut queued_steering, &event_tx);
+            if !queued_steering.is_empty() {
+                messages.push(ChatMessage::tool(
+                    finish_id,
+                    "finish deferred: new user follow-up message arrived.",
+                ));
+                if let Some(user_followup) = take_drained_user_message(
+                    &mut queued_steering,
+                    "[User interrupted immediately - prioritize this now]",
+                    &event_tx,
+                ) {
+                    messages.push(ChatMessage::user(user_followup));
+                }
+                continue;
+            }
             if had_non_finish_tool {
                 messages.push(ChatMessage::tool(
                     finish_id,
@@ -874,11 +1813,44 @@ async fn run_agent_loop(
                 ));
                 continue;
             }
-            if has_unfinished_todos(&todos) && todo_nudges < 2 {
+            if let Some(ref c) = active_contract
+                && contract_attempts < 3
+            {
+                contract_attempts += 1;
+                let report = contract::run_contract(c).await;
+                if !report.all_passed {
+                    messages.push(ChatMessage::tool(
+                        finish_id.clone(),
+                        format!(
+                            "finish blocked by verification contract (attempt {contract_attempts}/3). Fix remaining criteria and verify again:\n{}",
+                            report.formatted_comparison
+                        ),
+                    ));
+                    continue;
+                }
+                messages.push(ChatMessage::tool(
+                    finish_id.clone(),
+                    format!("Contract PASSED.\n{}", report.formatted_comparison),
+                ));
+                let _ = event_tx.send(AgentEvent::StepFinished {
+                    id: step_seq,
+                    tool: ToolBadge::Todo,
+                    intent: "Verification contract passed".to_string(),
+                    ok: true,
+                    preview: "Contract PASS".to_string(),
+                });
+            }
+            if last_turn_failed && fail_nudges < 2 {
+                fail_nudges += 1;
+                last_turn_failed = false;
+                messages.push(ChatMessage::tool(finish_id, FAILURE_RECOVERY_NUDGE));
+                continue;
+            }
+            if has_unfinished_todos(&todos) && todo_nudges < 3 {
                 todo_nudges += 1;
                 messages.push(ChatMessage::tool(
                     finish_id,
-                    "Cannot finish yet: unfinished todo items remain. Complete them or mark them done/skipped with todo() first.",
+                    "Cannot finish yet: unfinished todo items remain. Keep working until every item is verified done, or prove an environment blocker and mark them done/skipped with todo() first.",
                 ));
                 continue;
             }
@@ -896,6 +1868,19 @@ async fn run_agent_loop(
             if let Some(content) = last_tool.content.as_mut() {
                 content.push_str(
                     "\n[Note: Multi-step task detected. Call todo() next to track steps.]",
+                );
+            }
+        }
+
+        if web_signal_this_turn
+            && web_doc_nudges < 2
+            && !tool_counts.contains_key("web")
+            && let Some(last_tool) = messages.iter_mut().rev().find(|m| m.role == "tool")
+        {
+            web_doc_nudges += 1;
+            if let Some(content) = last_tool.content.as_mut() {
+                content.push_str(
+                    "\n[Hint: Unfamiliar API, module, or flag detected. Check offline docs via search_system(mode=\"docs_local\", query=...) or online docs via web_search() instead of guessing.]",
                 );
             }
         }
@@ -939,10 +1924,17 @@ async fn run_agent_loop(
         card.trace_id = id;
     }
 
+    if let Some(ref store) = undo_store
+        && let Some(sid) = undo_session_id
+    {
+        let _ = store.cleanup_if_empty(sid);
+    }
+
     let _ = event_tx.send(AgentEvent::Completed(card));
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_shell_and_track(
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     steps: &mut Vec<TraceStep>,
@@ -951,6 +1943,9 @@ async fn execute_shell_and_track(
     step_seq: usize,
     intent: String,
     command: &str,
+    cwd: &std::path::Path,
+    undo_store: Option<&UndoStore>,
+    undo_session_id: Option<i64>,
 ) -> Option<String> {
     let _ = event_tx.send(AgentEvent::StepStarted {
         id: step_seq,
@@ -958,6 +1953,11 @@ async fn execute_shell_and_track(
         intent: intent.clone(),
         command: Some(command.to_string()),
     });
+
+    let tracked_undo = undo_store.zip(undo_session_id);
+    let snap = tracked_undo.map(|_| PreStepSnapshot::capture(cwd));
+    let step_undo_id =
+        tracked_undo.and_then(|(store, sid)| store.begin_step(sid, step_seq, "bash", &intent).ok());
 
     let result = tools::run_shell_command(command, 30).await;
     let (ok, exit_code, raw_output) = match result {
@@ -968,6 +1968,13 @@ async fn execute_shell_and_track(
         ),
         Err(err) => (false, None, err.to_string()),
     };
+
+    if let (Some(store), Some(sid), Some(snap), Some(step_id)) =
+        (undo_store, undo_session_id, snap, step_undo_id)
+    {
+        let _ = snap.record_diff(store, sid, step_id);
+        let _ = store.prune_empty_step(step_id);
+    }
 
     let preview = tools::first_meaningful_line(&raw_output);
     *tool_counts.entry("bash".to_string()).or_default() += 1;
@@ -1002,6 +2009,144 @@ async fn execute_shell_and_track(
     }
 }
 
+fn compact_contract_tool_calls(messages: &mut [ChatMessage]) {
+    for msg in messages.iter_mut() {
+        if let Some(calls) = msg.tool_calls.as_mut() {
+            for call in calls.iter_mut() {
+                if call.function.name == "contract" && call.function.arguments.len() > 40 {
+                    call.function.arguments = "{}".to_string();
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_code_mode_step(
+    event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    steps: &mut Vec<TraceStep>,
+    tool_counts: &mut BTreeMap<String, usize>,
+    ctx_store: &mut CtxStore,
+    todos: &mut Vec<TodoItem>,
+    contract: &mut Option<VerificationContract>,
+    client: &reqwest::Client,
+    config: &Config,
+    cancel: &CancelFlag,
+    step_seq: usize,
+    intent: String,
+    language: CodeLanguage,
+    code: &str,
+    timeout_secs: u64,
+    active_model: &str,
+    skill_registry: &SkillRegistry,
+    loaded_skills: &mut Vec<String>,
+    pending_images: &mut Vec<String>,
+    undo_ctx: Option<(&UndoStore, i64, usize)>,
+    step_id: usize,
+) -> Option<String> {
+    let _ = event_tx.send(AgentEvent::StepStarted {
+        id: step_seq,
+        tool: ToolBadge::Code,
+        intent: intent.clone(),
+        command: Some(format!("execute {}", language.as_str())),
+    });
+
+    let mut mode_ctx = CodeModeContext {
+        config,
+        client,
+        ctx_store,
+        todos,
+        contract,
+        event_tx,
+        cancel,
+        active_model,
+        skill_registry,
+        loaded_skills,
+        pending_images,
+        undo: undo_ctx,
+        step_id,
+    };
+    let res = match code_mode::run_code_mode(language, code, timeout_secs, &mut mode_ctx).await {
+        Ok(r) => r,
+        Err(err) => {
+            let msg = format!("execute error: {err}");
+            let _ = event_tx.send(AgentEvent::StepFinished {
+                id: step_seq,
+                tool: ToolBadge::Code,
+                intent,
+                ok: false,
+                preview: msg.clone(),
+            });
+            return Some(msg);
+        }
+    };
+
+    let raw_output = res.output;
+    let ok = res.exit_code == Some(0) && !res.timed_out && !res.cancelled;
+    let preview = tools::first_meaningful_line(&raw_output);
+    *tool_counts.entry("code".to_string()).or_default() += 1;
+    let s = &res.stats;
+    if s.file_calls > 0 {
+        *tool_counts.entry("file".to_string()).or_default() += s.file_calls;
+    }
+    if s.find_calls > 0 {
+        *tool_counts.entry("find".to_string()).or_default() += s.find_calls;
+    }
+    if s.bash_calls > 0 {
+        *tool_counts.entry("bash".to_string()).or_default() += s.bash_calls;
+    }
+    if s.web_calls > 0 {
+        *tool_counts.entry("web".to_string()).or_default() += s.web_calls;
+    }
+    if s.ctx_calls > 0 {
+        *tool_counts.entry("ctx".to_string()).or_default() += s.ctx_calls;
+    }
+    if s.logs_calls > 0 {
+        *tool_counts.entry("logs".to_string()).or_default() += s.logs_calls;
+    }
+    if s.todo_calls > 0 {
+        *tool_counts.entry("todo".to_string()).or_default() += s.todo_calls;
+    }
+
+    steps.push(TraceStep {
+        tool: "code".to_string(),
+        intent: intent.clone(),
+        command: Some(format!("execute {}", language.as_str())),
+        exit_code: res.exit_code,
+        output: raw_output.clone(),
+        ok,
+    });
+    let _ = event_tx.send(AgentEvent::StepFinished {
+        id: step_seq,
+        tool: ToolBadge::Code,
+        intent: intent.clone(),
+        ok,
+        preview,
+    });
+
+    let stats_line = res.stats.summary();
+    let (digested, indexed) = ctx_store
+        .ingest_if_large("execute_output.txt", &raw_output)
+        .unwrap_or_else(|_| (raw_output.clone(), false));
+
+    let mut out = format!("exit_code={:?}", res.exit_code);
+    if !stats_line.is_empty() {
+        out.push_str(&format!(" (bridge calls: {stats_line})"));
+    }
+    out.push('\n');
+    if raw_output.trim().is_empty() {
+        out.push_str("output=(empty)");
+    } else if indexed {
+        out.push_str(&digested);
+    } else {
+        out.push_str(&tools::truncate_tool_output(
+            &raw_output,
+            MAX_TOOL_OUTPUT_BYTES,
+        ));
+    }
+    Some(out)
+}
+
 async fn wait_confirm(
     confirm_rx: &mut mpsc::UnboundedReceiver<(usize, ConfirmDecision)>,
     cancel: &CancelFlag,
@@ -1016,6 +2161,36 @@ async fn wait_confirm(
         };
         return Some(decision);
     }
+}
+
+fn snapshot_file_state(path: &std::path::Path) -> Option<(Vec<u8>, u32)> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::metadata(path).ok()?;
+    let bytes = std::fs::read(path).ok()?;
+    Some((bytes, meta.permissions().mode() & 0o777))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_file_undo(
+    store: Option<&UndoStore>,
+    session_id: Option<i64>,
+    step_seq: usize,
+    tool: &str,
+    intent: &str,
+    path: &std::path::Path,
+    before: Option<(Vec<u8>, u32)>,
+) {
+    let (Some(store), Some(sid)) = (store, session_id) else {
+        return;
+    };
+    let Ok(step_id) = store.begin_step(sid, step_seq, tool, intent) else {
+        return;
+    };
+    let after = snapshot_file_state(path);
+    let b_arg = before.as_ref().map(|(b, m)| (b.as_slice(), *m));
+    let a_arg = after.as_ref().map(|(b, m)| (b.as_slice(), *m));
+    let _ = store.record_file_change(sid, step_id, path, b_arg, a_arg);
+    let _ = store.prune_empty_step(step_id);
 }
 
 struct FinishPayload {
@@ -1036,7 +2211,7 @@ fn extract_string_list(val: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
-fn extract_todo_items(val: Option<&Value>) -> Vec<TodoItem> {
+pub(crate) fn extract_todo_items(val: Option<&Value>) -> Vec<TodoItem> {
     let Some(arr) = val.and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -1070,6 +2245,16 @@ fn has_unfinished_todos(todos: &[TodoItem]) -> bool {
         && todos
             .iter()
             .any(|t| matches!(t.status, TodoStatus::Pending | TodoStatus::InProgress))
+}
+
+fn accumulate_tokens(acc: &mut Option<u64>, delta: Option<u64>) {
+    if let Some(d) = delta {
+        *acc = Some(acc.unwrap_or(0).saturating_add(d));
+    }
+}
+
+fn turn_steps_failed(steps: &[TraceStep], start: usize) -> bool {
+    steps[start..].iter().any(|s| !s.ok && s.tool != "todo")
 }
 
 fn parse_tool_args(raw: &str) -> Result<Value, String> {
@@ -1132,6 +2317,25 @@ fn compact_old_tool_messages(messages: &mut [ChatMessage]) {
             .push_str("\n[compacted earlier tool output; use ctx_search or re-read if needed]");
         msg.content = Some(condensed);
     }
+}
+
+fn looks_like_doc_lookup_signal(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let cues = [
+        "no module named",
+        "modulenotfounderror",
+        "attributeerror",
+        "typeerror",
+        "unknown key",
+        "unknown lvalue",
+        "failed to parse",
+        "importerror",
+        "overall exposure level",
+        "unknown directive",
+        "is not a service unit",
+        "cannot import name",
+    ];
+    cues.iter().any(|c| lower.contains(c))
 }
 
 fn looks_actionable(prompt: &str) -> bool {
@@ -1450,5 +2654,99 @@ mod tests {
             "Inspect directory, fix bugs, and verify tests"
         ));
         assert!(!looks_actionable("Привет"));
+    }
+
+    #[test]
+    fn detects_unfamiliar_api_and_config_doc_signals() {
+        assert!(looks_like_doc_lookup_signal(
+            "ModuleNotFoundError: No module named 'zstandard'"
+        ));
+        assert!(looks_like_doc_lookup_signal(
+            "worker.service: Unknown key name 'RestrictAddressFamilies' in section 'Service'"
+        ));
+        assert!(looks_like_doc_lookup_signal(
+            "TypeError: train_dict() argument order mismatch"
+        ));
+        assert!(looks_like_doc_lookup_signal(
+            "worker.service: Failed to parse OnCalendar=every 15 min"
+        ));
+        assert!(looks_like_doc_lookup_signal(
+            "Overall exposure level for worker.service: 9.4 UNSAFE"
+        ));
+        assert!(looks_like_doc_lookup_signal(
+            "Unit worker.service is not a service unit, ignoring"
+        ));
+        assert!(looks_like_doc_lookup_signal(
+            "ImportError: cannot import name 'templatelib'"
+        ));
+        assert!(!looks_like_doc_lookup_signal(
+            "exit_code=0\nall checks passed"
+        ));
+    }
+
+    #[test]
+    fn accumulates_tokens_and_detects_failed_tool_steps() {
+        let mut prompt_acc = None;
+        accumulate_tokens(&mut prompt_acc, Some(620));
+        accumulate_tokens(&mut prompt_acc, None);
+        accumulate_tokens(&mut prompt_acc, Some(740));
+        assert_eq!(prompt_acc, Some(1360));
+
+        let mut comp_acc = Some(15);
+        accumulate_tokens(&mut comp_acc, Some(25));
+        assert_eq!(comp_acc, Some(40));
+
+        let steps = vec![
+            TraceStep {
+                tool: "bash".to_string(),
+                intent: "ok".to_string(),
+                command: None,
+                exit_code: Some(0),
+                output: String::new(),
+                ok: true,
+            },
+            TraceStep {
+                tool: "file".to_string(),
+                intent: "bad edit".to_string(),
+                command: None,
+                exit_code: Some(1),
+                output: "missing".to_string(),
+                ok: false,
+            },
+        ];
+        assert!(!turn_steps_failed(&steps, 2));
+        assert!(turn_steps_failed(&steps, 0));
+        assert!(turn_steps_failed(&steps, 1));
+    }
+
+    #[test]
+    fn steering_queue_and_interrupt_drain_cleanly() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (stx, mut srx) = mpsc::unbounded_channel();
+        let mut queued = Vec::new();
+        let _ = stx.send(SteeringMessage::Queue("first follow-up".to_string()));
+        let interrupted = drain_steering_nonblocking(&mut srx, &mut queued, &tx);
+        assert!(!interrupted);
+        assert_eq!(queued, vec!["first follow-up".to_string()]);
+        assert!(matches!(rx.try_recv(), Ok(AgentEvent::QueueUpdated(q)) if q.len() == 1));
+
+        let _ = stx.send(SteeringMessage::Interrupt(
+            "stop and check auth".to_string(),
+        ));
+        let interrupted2 = drain_steering_nonblocking(&mut srx, &mut queued, &tx);
+        assert!(interrupted2);
+        let msg = take_drained_user_message(&mut queued, "[User interrupted]", &tx).unwrap();
+        assert_eq!(
+            msg,
+            "[User interrupted]: first follow-up\nstop and check auth"
+        );
+        assert!(queued.is_empty());
+        let mut saw_clear = false;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, AgentEvent::QueueUpdated(ref v) if v.is_empty()) {
+                saw_clear = true;
+            }
+        }
+        assert!(saw_clear);
     }
 }

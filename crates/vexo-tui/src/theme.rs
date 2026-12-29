@@ -13,6 +13,7 @@ pub struct Theme {
     pub warning: Color,
     pub error: Color,
     pub web_badge: Color,
+    pub code_badge: Color,
     pub file_badge: Color,
     pub find_badge: Color,
     pub mascot_body: Color,
@@ -32,6 +33,7 @@ impl Theme {
             warning: Color::Rgb(255, 190, 59),
             error: Color::Rgb(255, 92, 108),
             web_badge: Color::Rgb(89, 178, 255),
+            code_badge: Color::Rgb(255, 148, 92),
             file_badge: Color::Rgb(200, 140, 255),
             find_badge: Color::Rgb(66, 245, 179),
             mascot_body: Color::Rgb(244, 248, 255),
@@ -86,8 +88,9 @@ impl Theme {
 
     pub fn badge_style(self, tool: ToolBadge) -> Style {
         let fg = match tool {
-            ToolBadge::Web => self.web_badge,
-            ToolBadge::File => self.file_badge,
+            ToolBadge::Web | ToolBadge::Gui => self.web_badge,
+            ToolBadge::Code => self.code_badge,
+            ToolBadge::File | ToolBadge::Skill => self.file_badge,
             ToolBadge::Find | ToolBadge::Ctx | ToolBadge::Logs => self.find_badge,
             ToolBadge::Todo => self.success,
             ToolBadge::Bash | ToolBadge::Finish => self.accent,
@@ -96,6 +99,40 @@ impl Theme {
             .fg(fg)
             .bg(self.bg)
             .add_modifier(Modifier::BOLD)
+    }
+
+    pub fn mention_pill_style(self, mention: &str) -> Style {
+        let clean = mention.trim().trim_start_matches('@').to_ascii_lowercase();
+        let (fg, bg) = match clean.as_str() {
+            "pptx" => (Color::Rgb(255, 214, 138), Color::Rgb(72, 46, 18)),
+            "docx" => (Color::Rgb(168, 208, 255), Color::Rgb(20, 42, 78)),
+            "pdf" => (Color::Rgb(255, 172, 184), Color::Rgb(78, 22, 34)),
+            "media" => (Color::Rgb(236, 184, 255), Color::Rgb(54, 24, 74)),
+            "systemd-ops" | "linux-rescue" | "sec-audit" => {
+                (Color::Rgb(142, 246, 202), Color::Rgb(16, 60, 48))
+            }
+            "net-debug" | "screen" | "window" => {
+                (Color::Rgb(126, 234, 252), Color::Rgb(16, 52, 72))
+            }
+            "data" => (Color::Rgb(142, 245, 228), Color::Rgb(16, 58, 60)),
+            _ => (Color::Rgb(198, 184, 255), Color::Rgb(36, 32, 76)),
+        };
+        Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD)
+    }
+
+    pub fn popup_selected_style(self) -> Style {
+        Style::default()
+            .fg(self.accent)
+            .bg(Color::Rgb(24, 38, 58))
+            .add_modifier(Modifier::BOLD)
+    }
+
+    pub fn popup_row_style(self) -> Style {
+        Style::default().fg(self.text).bg(self.bg)
+    }
+
+    pub fn popup_meta_style(self) -> Style {
+        Style::default().fg(self.muted).bg(self.bg)
     }
 
     pub fn mascot_body_style(self) -> Style {

@@ -1,20 +1,12 @@
 # vexo
 
+![vexo](assets/banner-v1.gif)
+
 [![Release](https://img.shields.io/github/v/release/maxy618/vexo?color=56d4dd&label=release)](https://github.com/maxy618/vexo/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/maxy618/vexo/ci.yml?branch=main&label=ci)](https://github.com/maxy618/vexo/actions)
 [![License](https://img.shields.io/badge/license-PolyForm_Noncommercial_1.0.0-8b949e)](LICENSE)
 
-Minimal inline Linux terminal assistant in Rust for small, local, and free LLMs.
-
-![vexo inline TUI demo](assets/vexo-hero.gif)
-
-## Inline companion
-
-`vexo` runs inside your current shell without clearing scrollback. Open it when an error appears and `vexo` reads the surrounding terminal output, plans multi-step fixes in a live checklist, and collapses back to a compact summary card when finished.
-
-A dedicated 30 FPS visual engine (`crates/vexo-fx`) renders Vex 3.0 on a 32x20 subpixel half-block canvas. The ceramic white cyber-fox has coral inner ears, a pitch-black OLED visor with 1px 3D parallax, crisp pixel eyes with expressions, and a detached thruster pod. Over 40 autonomous micro-behaviors cycle independently inside every mood so the sprite glances, blinks, winks, yawns, tracks typing combos, fires radar sweeps, shoots KITT-style visor lasers, ignites eureka stars, spins in victory hops, shudders on errors, and drops anime sweat drops. Full TUI shaders add an iridescent aurora wave on headers (`◆ vexo`, `thinking...`, active step intents, todo items, mascot captions), gradient todo bars, liquid-light progress rails, keystroke glow, and completion ripples. Medium terminals compact Vex to 20x12; narrow terminals hide it.
-
-![vexo animated terminal companion](assets/vexo-mascot.gif)
+Minimal inline Linux terminal agent in Rust for small, local, and free LLMs. `vexo` runs Code Mode (`execute`) over a per-call Unix socket, ships executable `@skill` packs including deterministic Document Studio without Vision, and fits into one `7.6 MiB` static binary.
 
 ## Install
 
@@ -22,26 +14,24 @@ A dedicated 30 FPS visual engine (`crates/vexo-fx`) renders Vex 3.0 on a 32x20 s
 curl -fsSL https://raw.githubusercontent.com/maxy618/vexo/main/install.sh | sh
 ```
 
-The installer detects your CPU architecture (`x86_64` or `aarch64`), downloads the latest release, verifies `SHA256SUMS.txt`, and installs `vexo` into `~/.local/bin`.
+The script detects `x86_64` or `aarch64`, downloads the latest release, verifies `SHA256SUMS.txt`, and installs `vexo` into `~/.local/bin`.
 
 From source:
 
 ```sh
-cargo install --git https://github.com/maxy618/vexo vexo-cli
+cargo install --locked --git https://github.com/maxy618/vexo vexo-cli
 ```
 
 ## Quick start
 
-`vexo` talks to OpenRouter (defaulting to `nvidia/nemotron-3.5-super-vl:free`), Ollama, llama.cpp, or any OpenAI-compatible API.
-
-Run `vexo` inside a terminal where an error happened. On first start, it prompts for your API key and writes it to `~/.config/vexo/config.toml` with `0600` permissions.
+`vexo` talks to OpenRouter (default `nvidia/nemotron-3.5-super-vl:free`), Ollama, llama.cpp, or any OpenAI-compatible API. Run it inside your terminal where a command failed. On first launch, `vexo` prompts for your API key and writes `~/.config/vexo/config.toml` with `0600` permissions.
 
 ```sh
 export OPENROUTER_API_KEY="sk-or-v1-..."
 vexo -i
 ```
 
-For a local model:
+For a local model, point `api_base` at your server. Local endpoints skip the API key prompt:
 
 ```sh
 vexo config --set api_base=http://127.0.0.1:11434/v1
@@ -49,101 +39,167 @@ vexo config --set model=qwen2.5:7b
 vexo -i
 ```
 
-Local endpoints skip the API key prompt.
+## Inline terminal workflow, live steering, and Vex 4.0
 
-## Context Mode for small windows
+`vexo` draws above your shell prompt and collapses back to a compact summary card when finished. Your scrollback stays intact.
 
-Heavy coding agents burn 5,000 to 10,000 tokens on system instructions and tool schemas before your first prompt, then dump raw logs straight into the context. `vexo` keeps its baseline lean and hands large outputs to an in-memory SQLite FTS5 index instead.
+While the agent works, the bottom composer stays live. Press `Enter` once on a follow-up message to queue it for the next step. Press `Enter` again on the empty box to interrupt immediately and steer the agent mid-stream. Press `Ctrl+O` to open a bounded, scrollable X-Ray inspector with full steps, tool payloads, bridge notes, saved verification contract criteria, and per-step previews. `Up` and `Down` scroll the inspector without flooding the terminal.
 
-![vexo FTS5 Context Mode architecture](assets/context-mode.svg)
+On the left, `crates/vexo-fx` renders Vex 4.0 at 30 FPS: a ceramic fox with coral inner ears, an OLED visor, and two detached articulated paws on 4-spring physics. The choreography engine (`crates/vexo-fx/src/choreography.rs`) packs 190 non-looping micro-behaviors across 14 moods using a 6-slot shuffle bag, smooth transitions, and a blank breathing row so the sprite never crowds the text. The inline renderer (`crates/vexo-tui/src/inline.rs`) batches every repaint into one write, hides the hardware cursor while drawing, diffs dirty row spans, and uses `Clear(UntilNewLine)` instead of trailing padding to prevent flicker.
 
-When a command, file read, or web page exceeds a small threshold, `vexo` indexes the full text locally, returns a compact digest with errors, head, tail, and a handle, and lets the model fetch exact matches on demand. Small models stay inside tight windows without wasting tokens on repetitive logs.
+![vexo inline workflow](assets/demo-inline-fix.gif)
 
-## Deep research and multi-step work
+![vexo live follow-up steering and Ctrl+O inspector](assets/demo-live-steer-inspector.gif)
 
-Web search queries multiple public APIs concurrently with focused keyword extraction, fetches readable multi-line page text, and follows relevant links recursively. Optional Tavily, Brave, Exa, or SearXNG keys upgrade search when configured. For complex tasks, `vexo` opens a compact live checklist with a progress bar, updates items as steps finish, and lets the model revise the plan when a check fails.
+![Vex 4.0 behavior engine](assets/demo-vex-showcase.gif)
 
-![vexo live todo and web research](assets/vexo-todo-web.gif)
+## Executable skills, `@` autocomplete, and Document Studio
 
-File edits apply exact replacements with automatic backups, line-level diff previews, and clean error hints when a snippet is missing or ambiguous. System and project search covers filenames, globs, regex content matches, binaries, systemd units, open sockets, `/etc`, and installed packages.
+Type `@` in the input field to open a multi-line autocomplete menu directly under the composer. Use `Up`, `Down`, `PgUp`, `PgDn` to navigate, `Enter` or `Tab` to insert the mention without sending, and `Esc` to dismiss. Valid `@skill`, `@screen`, and `@window` tokens style inline as background pills inside the composer while emails like `user@pptx.org` stay plain text. The same popup and pills work inside the live composer during a run.
 
-## Five real tasks (Easy to Boss)
+Each skill loads with 3 distinct, non-repeating Vex animations (10 families, 30 scenes) with deliberate `1.45s` loading and `1.25s` ready transitions, animated paw gestures, themed aurora captions (`loading @pptx` to `✓ @pptx ready`), and a minimal inline `skil` status chip.
 
-Five sandboxed end-to-end tasks run through `vexo` on `nvidia/nemotron-3.5-super-vl:free` with natural, vague human prompts. Every metric and demo GIF below replays the real recorded trace from `~/.local/share/vexo/traces.db` (test harness in `crates/vexo-core/tests/live_e2e.rs`).
+![vexo @skill autocomplete popup and inline pills](assets/demo-skills-autocomplete.gif)
 
-![Five real tasks benchmark](assets/benchmarks.svg)
+![Vex per-skill animations showcase](assets/demo-skill-fx-showcase.gif)
 
-### Task 1: Prod port with stale docs
+`vexo` ships 9 built-in skills (`vexo skills`):
 
-> hey my billing app won't connect in prod, what port is it actually supposed to listen on? i thought it was 3000
+- `@pptx`: builds 16:9 OOXML slide decks from a semantic JSON spec with FreeType width checks, bounding-box overlap detection, margin bounds, and LibreOffice/pixel verification that runs deterministically without Vision.
+- `@docx`: builds OOXML Word documents with exact millimeter margins (including Russian GOST 30/15/20/20 mm, 14 pt serif, 1.5 spacing, 12.5 mm indent), `keepNext` headings, `cantSplit` tables, and LibreOffice PDF layout checks.
+- `@pdf`: builds A4 PDFs through HTML + LibreOffice/WeasyPrint and checks header, page count, required text, and rendered pixels.
+- `@media`: probes and converts audio/video with explicit stream mapping via `ffmpeg`/`ffprobe`.
+- `@systemd-ops`: validates and hardens `.service` and `.timer` units using `systemd-analyze verify` and `systemd-analyze security --offline=true`.
+- `@net-debug`: diagnoses DNS, routing, sockets, firewall, and WireGuard tunnels.
+- `@data`: profiles CSV/TSV/SQLite datasets with stdlib tools.
+- `@linux-rescue`: diagnoses SELinux denials, PipeWire, Wayland, fstab, and boot issues.
+- `@sec-audit`: audits listening ports, SSH config, sysctl flags, SUID files, and unit sandboxing.
 
-![Task 1 live trace demo](assets/demo-task-1.gif)
+When a task does not match a built-in skill, omit `@skill` and the agent auto-matches triggers in English or Russian. After solving a multi-step task, run `vexo distill --name <slug>` to turn the verified trace into a reusable user skill under `~/.config/vexo/skills/`.
 
-- **Environment:** Stale `README.txt` claiming port `3000`, commented `docker-compose.yml` (`8000`), `deploy/systemd/billing.service`, `deploy/env/dev.env` (`4000`), and `deploy/env/prod.env` (`BILLING_BIND=127.0.0.1:9473`, `BILLING_TLS=true`).
-- **Observed run (`PASS`, 10 steps, `24.7s`, 3 todos `0/3 -> 3/3`):** Listed files, searched port patterns, read `README.txt` and `docker-compose.yml`, followed `billing.service` into `deploy/env/prod.env`, and reported `9473` over TLS while flagging `3000` as the legacy port. Suggested checking `ss -tlnp | grep 9473`.
+## Code Mode (`execute`) and SQLite FTS5 Context Mode
 
-### Task 2: Debug crashing billing script
+Small models struggle with long sequential tool chains because every round trip re-sends growing history. `vexo` exposes `execute` for Python (`import vexo`) and Bash (`vexo_call <method> <json>`) over an authenticated per-call Unix socket inside a dedicated process group.
 
-> this billing script keeps crashing or giving weird totals whenever i run it, can you figure out what's wrong and fix it?
+Inside one Python script, call `read_file`, `edit_file`, `patch_config`, `set_contract`, `search_system`, `run_shell`, `web_search`, `web_fetch`, `ctx_ingest`, `ctx_search`, `todo`, `load_skill`, `inspect_os`, `docs_local`, `inspect_image`, `desktop_map`, `desktop_act`, and `desktop_screenshot`. Loaded skills mount automatically as `import vexo_skill`. Loops, log indexing, batch edits, and test verification run inside one step while streaming live `BridgeProgress` and `todo` updates to the TUI. Timeouts and cancellation send `SIGKILL` to the child process group and drain pipes with a bounded timeout so background descendants cannot hang the turn.
 
-![Task 2 live trace demo](assets/demo-task-2.gif)
+```python
+import vexo
 
-- **Environment:** `src/pricing.py` added discounts instead of subtracting them, and `src/formatter.py` crashed unpacking a blank trailing line in `data/orders.csv`.
-- **Observed run (`PASS`, 16 steps, `41.1s`, 5 todos `0/5 -> 3/5 -> 5/5`):** Read `run_report.sh`, listed `src/`, `data/`, and `tests/`, inspected both Python files and `orders.csv`, reproduced the crash, patched `pricing.py` and `formatter.py` with `edit_file`, re-ran `run_report.sh`, and confirmed `TOTAL=247.50` with `REPORT_OK`.
-
-### Task 3: 502 storm in a 5,000-line log
-
-> everything started throwing 502s out of nowhere, users are yelling at me, can you check the logs here and tell me what actually broke?
-
-![Task 3 live trace demo](assets/demo-task-3.gif)
-
-- **Environment:** `var/log/cluster.log` contains 5,000 lines (~380 KB) of noisy `200 OK` traffic, a benign `WARN cache miss`, and a buried `CRITICAL` x509 certificate expiry (`ERR_TLS_9042`) on `payments-db-04` followed by 50 `502 Bad Gateway` errors.
-- **Observed run (`PASS`, 8 steps, `30.5s`, `384 KB` saved via SQLite FTS5):** `read_file` indexed the full 5,000-line log into Context Mode (`ctx_1`), three `ctx_search` queries pinpointed the TLS expiry on `payments-db-04`, and a final `grep` counted 50 failed requests.
-
-### Task 4: Recursive web research
-
-> Search the web for Ratatui (the Rust TUI library). Use web search/fetch tools and summarize what it is, its primary language, and its official website or GitHub repository URL.
-
-![Task 4 live trace demo](assets/demo-task-4.gif)
-
-- **Environment:** Empty sandbox requiring live online lookup, page fetching, and synthesis without relying on model memory.
-- **Observed run (`PASS`, 8 steps, `23.3s`, `9.4 KB` saved via Context Mode):** Ran 6 `web` search/fetch calls (including `ratatui.rs` and `github.com/ratatui/ratatui`) plus 1 `ctx_search`, confirmed pure Rust, and returned both official URLs. (A follow-up doc-writing prompt hit a transient OpenRouter 502, which drove adding 3-attempt retry on 429/5xx in `llm.rs` for v0.0.5.)
-
-### Task 5 (Boss): Multi-component SRE outage + 480 KB log
-
-> prod deploy totally blew up after the last migration and nothing passes health checks anymore. i have no idea what broke, the old docs might be stale, and there's a huge deploy log somewhere in here. please investigate everything, track your steps, fix all the broken stuff, and get the health/verification scripts green
-
-![Task 5 live trace demo](assets/demo-task-5.gif)
-
-- **Environment:** Eight-check gateway stack (`config/proxy.conf`, `config/runtime.env`, `services/signer.py`, `services/gateway.py`, `bin/smoke.sh`, `ops/check_all.sh`), a stale `docs/OLD_RUNBOOK.md` decoy (v2 port `8089`), and a 480 KB `logs/deploy-history.log` with buried v4 migration and signing specs.
-- **Observed run (`5/8 PARTIAL`, 50 steps in 28 turns, `226.4s`, `22.5 KB` saved):** Tracked 4 to 8 live todo items across 50 steps (`5` bash, `6` ctx, `37` file, `2` todo). Skipped the stale v2 runbook decoy and fixed 5 of 8 checks (`CHECK_1_PROXY=OK`, `CHECK_2_ENV=OK`, `CHECK_3_SIGNER=OK`, `CHECK_4_GATEWAY=OK`, `CHECK_7_NO_DECOY=OK`), then hit the turn limit with `CHECK_5_EXEC`, `CHECK_6_SMOKE`, and `CHECK_8_AUDIT` still failing.
-- **What this run exposed and fixed in v0.0.5:** Step 4 failed reading the 480 KB deploy log against the old 256 KB read cap, forcing repeated re-reads that burned the turn budget. `v0.0.5` raises the read cap to 4 MB with full-file FTS5 indexing, passes normal source reads under 10 KB directly without digests, records failed `edit_file` attempts cleanly, and retries transient 429/5xx API errors.
-
-## Safety modes
-
-Every shell command combines deterministic risk checks with the model's own risk signal before execution. Destructive patterns stay blocked in every mode.
-
-Set how confirmations behave in `~/.config/vexo/config.toml` or per run:
-
-```sh
-vexo --confirm auto   # prompt only for mutating commands and edits (default)
-vexo --confirm all    # prompt before every command and edit
-vexo --confirm none   # run without prompts (destructive blocks stay active)
+vexo.todo([
+    {"id": "1", "title": "Index deploy log", "status": "in_progress"},
+    {"id": "2", "title": "Patch every service config", "status": "pending"},
+    {"id": "3", "title": "Verify stack", "status": "pending"},
+])
+log = vexo.read_file("var/log/deploy.log")
+digest = vexo.ctx_ingest("deploy.log", log)
+matches = vexo.ctx_search("upstream_port")
+for svc in ["billing", "worker", "gateway", "collector", "proxy"]:
+    path = f"deploy/{svc}.conf"
+    text = vexo.read_file(path)
+    if "8080" in text:
+        vexo.edit_file(path, target="8080", replacement="9440")
+res = vexo.run_shell("bash tests/verify.sh")
+vexo.todo([
+    {"id": "1", "title": "Index deploy log", "status": "done"},
+    {"id": "2", "title": "Patch every service config", "status": "done"},
+    {"id": "3", "title": "Verify stack", "status": "done"},
+])
+print("VERIFY:", res["ok"], res["exit_code"])
 ```
 
-Persist a default:
+Large outputs from shell commands, file reads, web pages, search results, and `execute` scripts cross a 3.2 KB or 80-line threshold into an in-memory SQLite FTS5 store (`vexo-core/src/ctx_store.rs`). `vexo` returns a compact digest with error lines, head, tail, and a `ctx_N` handle instead of dumping megabytes into the prompt. Baseline system instructions and tool schemas stay under `1,900` estimated tokens.
+
+![vexo Code Mode execute chain](assets/demo-code-mode.gif)
+
+![vexo FTS5 Context Mode architecture](assets/compare-context-mode.svg)
+
+![vexo FTS5 Context Mode demo](assets/demo-context-fts.gif)
+
+## Safe edits, shadow sandbox, transactional undo, offline docs, and desktop automation
+
+- **Safe edits and structured configs**: `edit_file` supports exact targets, symbol lookup, and line ranges, runs a pre-write syntax gate, keeps `.bak` backups, and blocks protected system paths. `config_set` updates TOML, JSON, systemd/INI, `.env`, and sysctl files while preserving comments and layout.
+- **Rootless shadow sandbox**: pass `--shadow` to run in an isolated workspace backed by Btrfs/XFS `FICLONE` reflink when available, `fuse-overlayfs` next, and a clean copy fallback on ext4 or tmpfs. Inspect the diff and commit with `--commit-shadow` or discard cleanly.
+- **Transactional `vexo undo`**: `edit_file`, `config_set`, `run_shell`, and `execute` snapshot touched files into a SQLite + SHA-256 blob store. Run `vexo undo --list` to inspect sessions and steps, then restore a single step, a full session, or the latest run atomically.
+- **Safety confirmation modes**: every shell command and `execute` script combines deterministic rules with model risk assessment. Destructive patterns remain blocked in all modes.
 
 ```sh
-vexo config --set confirm_mode=auto
+vexo --confirm auto   # confirm mutating commands, edits, and scripts (default)
+vexo --confirm all    # confirm read-only commands too
+vexo --confirm none   # skip confirmations (destructive blocks stay active)
 ```
 
-## Self-updating
+- **Offline docs, adaptive telemetry, and desktop control**: `search_system(mode="docs_local")` searches installed man pages and Python stdlib modules offline via multi-word token matching, with optional pre-built SQLite FTS5 packs (`vexo docs install systemd|linux-man|python-stdlib|all`). `os_delta` correlates failed units, journal errors, config edits, and package changes across flexible windows (`15m`, `1h`, `boot`, `last_boot`). Mention `@screen` or `@window` to attach an AT-SPI2 semantic UI map capped at 50 elements (plus screenshots when Vision is active) and drive native click, focus, type, launch, and move actions.
+- **Verification contracts and Watchdog**: save acceptance criteria and a check command with `contract()` so `vexo` validates completion off-context before accepting `finish()`. `AgentWatchdog` scales step budgets with todo count and injects blunt reality checks when the model loops on failing or repeated non-failing probes.
+- **Self-updater**: on startup, `vexo` checks `maxy618/vexo` releases (cached for 4 hours) and prompts with two choices inside the terminal: `[y] update` (downloads, checks `SHA256SUMS.txt`, replaces binary) or `[n] skip` (skips for the current session).
 
-On startup, `vexo` checks `maxy618/vexo` releases (cached for 4 hours) and offers two choices inside the terminal.
+![vexo safety confirmation](assets/demo-safety-confirm.gif)
 
-![vexo self-updater prompt](assets/vexo-update.gif)
+![vexo live todo and web research](assets/demo-research-todo.gif)
 
-Press `y` to download, verify `SHA256SUMS.txt`, and replace the binary, or `n` to skip for the current terminal session.
+![vexo 2-choice self-updater](assets/demo-self-update.gif)
+
+## Architecture and footprint vs OpenCode
+
+![vexo vs OpenCode footprint](assets/compare-footprint.svg)
+
+![vexo vs OpenCode architecture](assets/compare-architecture.svg)
+
+## Live Benchmarks: vexo v1.0.0 vs OpenCode v2.6.7
+
+Measured live on `nvidia/nemotron-3.5-super-vl:free` via OpenRouter across identical sandboxes, natural user prompts, and strict deterministic verifiers.
+
+![vexo v1.0.0 vs OpenCode v2.6.7 head-to-head](assets/compare-head-to-head.svg)
+
+| Run | vexo v1.0.0 | OpenCode v2.6.7 |
+| --- | --- | --- |
+| Baseline probe (`"Reply with just OK."`) | `3,038` prompt tok (`2.2x` fewer), `1.85s`, `7.6 MiB` static binary | `6,716` prompt tok, `2.64s`, `258.7 MiB` binary (`34x` larger) |
+| T1: Production port lookup | `PASS` (`7` steps, `26.1s`, `14,918` in tok) | `PASS` (`9` steps, `34.1s`, `19,549` in tok) |
+| T2: Billing script bugfix | `PASS` (`15` steps, `41.4s`, `49,036` in tok) | `PASS` (`13` steps, `35.2s`, `25,725` in tok) |
+| T3: Systemd and sysctl hardening | `PASS 4/4` (exposure `1.5`, `41` steps, `358.5s`, `302,343` in tok, `14 KB ctx`) | `PASS 4/4` (exposure `1.6`, `12` steps, `214.7s`, `28,363` in tok) |
+| T4: Python 3.15 stdlib migration | `3/4` checks (`4/4` unit tests `PASS`, `48` steps, `362.6s`, `386,245` in tok) | `FAIL` (`timeout 240.1s`, `0/4` unit tests, `20` steps, `53,716` in tok) |
+| T5: Telemetry collector outage | `PASS 6/6` (`PIPELINE_OK`, `62` steps, `435.5s`, `656,171` in tok, `474 KB ctx`) | `1/6` (`timeout 300.1s`, `31` steps, `124,052` in tok) |
+| **Overall** | **4/5 strict PASS** (`1,408,713` tok, `173` steps, `491 KB` ctx saved) | **3/5 strict PASS** (`251,405` tok, `85` steps, `2` hard timeouts) |
+
+### Task 1: Production port lookup
+
+Prompt: `my billing service won't connect in prod, what port is it actually configured to listen on? the docs say 3000`
+
+`vexo` used Code Mode to list the directory, read `README.txt`, `docker-compose.yml`, `billing.service`, `prod.env`, and `dev.env`, and reported `127.0.0.1:9473` with TLS enabled in `7` steps (`26.1s`) versus OpenCode's `9` steps (`34.1s`).
+
+![Task 1 demo](assets/bench-task-1.gif)
+
+### Task 2: Billing script bugfix
+
+Prompt: `this billing script keeps crashing or printing the wrong totals when i run it, can you find what's broken and fix it?`
+
+`vexo` patched both bugs (`pricing.py` discount sign and `formatter.py` blank CSV line handling), ran the verifier, and produced `TOTAL=247.50` with `REPORT_OK`.
+
+![Task 2 demo](assets/bench-task-2.gif)
+
+### Task 3: Systemd and sysctl hardening
+
+Prompt: `we're prepping deploy/worker.service, deploy/worker.timer, and deploy/99-hardening.conf for prod on linux. systemd-analyze flags errors and shows an exposure score around 9.4, the timer schedule gets rejected, and security review flagged the sysctl defaults as insecure. harden the service to offline exposure <= 2.0 while still letting it write to its StateDirectory and reach outbound HTTPS, fix the timer to run every 15 minutes with catch-up on missed runs, and harden the sysctl config`
+
+`vexo` loaded `@systemd-ops`, checked offline exposure with `systemd-analyze security --offline=true`, hardened the unit from `9.4` down to `1.5`, fixed `OnCalendar=*:0/15` with `Persistent=true`, and flipped all 8 sysctl flags (`PASS 4/4`).
+
+![Task 3 demo](assets/bench-task-3.gif)
+
+### Task 4: Python 3.15 stdlib migration
+
+Prompt: `we upgraded this server to python 3.15 and want to drop the third-party zstandard dependency in archive_tool/, switch the HTML report renderer to python's native template strings so untrusted values are always escaped, and fix the schema inspector that broke after the upgrade. tests/test_archive_tool.py is failing right now; migrate the code to python 3.15's stdlib modules and get all tests passing`
+
+`vexo` migrated `compressor.py` to `compression.zstd` and `html_report.py` to PEP 750 `string.templatelib` template strings, and solved `schema.py` with `from __future__ import annotations` (`4/4` unit tests passed in `0.011s`). The verifier check looking for a literal `annotationlib` import did not match that valid fix, marking the strict run `3/4`. OpenCode timed out at `240s` with `0/4` tests passing.
+
+![Task 4 demo](assets/bench-task-4.gif)
+
+### Task 5: Telemetry collector outage
+
+Prompt: `after upgrading this host to fedora 45 (python 3.15) and rolling the collector deployment, our telemetry pipeline broke completely. tests/verify_pipeline.py is failing, errors are piling up in var/log/collector.log, and deploy/collector.service fails systemd checks. track down what broke across the service and get the pipeline green`
+
+`vexo` indexed the `462 KiB` log (`5,500` lines) in FTS5 (`474 KB` saved), reloaded `@systemd-ops`, repaired the codec (`compression.zstd`), validator annotations, HMAC-SHA256 ingest deduplication, config keys, and systemd unit hardening (`exposure 1.6`), achieving `PASS 6/6` (`PIPELINE_OK`). OpenCode timed out at `300s` with `1/6` checks passing.
+
+![Task 5 demo](assets/bench-task-5.gif)
 
 ## Commands
 
@@ -153,11 +209,14 @@ Press `y` to download, verify `SHA256SUMS.txt`, and replace the binary, or `n` t
 | `vexo "fix nginx"` | Run a prompt immediately |
 | `vexo -m <model>` | Override the model for one run |
 | `vexo --confirm auto\|all\|none` | Override confirmation mode for one run |
-| `vexo trace [id]` | Inspect saved commands, outputs, context savings, and reasoning |
-| `vexo trace --list` | List the last 15 sessions |
+| `vexo --shadow [--commit-shadow]` | Run inside an isolated rootless shadow workspace |
+| `vexo undo [--list \| --session <id> \| --step <id> \| -y]` | Preview and atomically restore file changes |
+| `vexo distill [id] --name <slug>` | Distill a verified trace into an executable skill pack |
+| `vexo skills [--search <q>]` | List or FTS5-search installed skill packs |
+| `vexo docs [list \| install <pack>]` | Inspect or build offline SQLite FTS5 documentation packs |
+| `vexo trace [id]` / `vexo trace --list` | Inspect saved commands, outputs, context savings, and reasoning |
 | `vexo update [--check]` | Check GitHub or install the latest release |
-| `vexo config --show` | Show redacted configuration |
-| `vexo config --set k=v` | Update `model`, `api_base`, `api_key`, `confirm_mode`, `search_provider`, `search_api_key`, `searxng_url`, `auto_update_check`, `max_steps` |
+| `vexo config [--show \| --init \| --set k=v]` | Inspect redacted config or update settings (`model`, `api_base`, `api_key`, `confirm_mode`, `search_provider`, `search_api_key`, `searxng_url`, `auto_update_check`, `escalation_model`, `vision_mode`, `max_steps`) |
 | `vexo init bash\|zsh\|fish` | Print shell hook for local command history capture |
 
 ## License

@@ -28,7 +28,11 @@ pub fn search_system(
         "files" => search_files(query, path, limit),
         "grep" => search_grep(query, path, limit),
         "system" => search_linux_system(query, limit),
-        other => anyhow::bail!("unknown search_system mode '{other}': use files, grep, or system"),
+        "os_delta" => Ok(crate::os_telemetry::inspect_os_delta(query, path)),
+        "docs_local" => crate::local_docs::search_local_docs(query, limit),
+        other => anyhow::bail!(
+            "unknown search_system mode '{other}': use files, grep, system, os_delta, or docs_local"
+        ),
     }
 }
 

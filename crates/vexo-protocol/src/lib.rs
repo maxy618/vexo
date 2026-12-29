@@ -60,12 +60,15 @@ pub enum ConfirmDecision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolBadge {
     Bash,
+    Code,
     Logs,
     File,
     Find,
     Web,
     Ctx,
     Todo,
+    Skill,
+    Gui,
     Finish,
 }
 
@@ -73,12 +76,15 @@ impl ToolBadge {
     pub fn label(self) -> &'static str {
         match self {
             Self::Bash => "bash",
+            Self::Code => "code",
             Self::Logs => "logs",
             Self::File => "file",
             Self::Find => "find",
             Self::Web => "web",
             Self::Ctx => "ctx",
             Self::Todo => "todo",
+            Self::Skill => "skil",
+            Self::Gui => "gui",
             Self::Finish => "done",
         }
     }
@@ -139,6 +145,20 @@ pub enum AgentEvent {
         diff_preview: Option<String>,
     },
     TextDelta(String),
+    QueueUpdated(Vec<String>),
+    BridgeProgress {
+        step_id: usize,
+        summary: String,
+    },
+    SkillLoading {
+        name: String,
+        title: String,
+    },
+    SkillLoaded {
+        name: String,
+        title: String,
+    },
+    ContractUpdated(Vec<String>),
     Completed(SummaryCard),
     Error(String),
 }
@@ -209,7 +229,15 @@ impl CancelFlag {
 pub struct RunHandle {
     pub events: mpsc::UnboundedReceiver<AgentEvent>,
     pub confirm_tx: mpsc::UnboundedSender<(usize, ConfirmDecision)>,
+    pub steer_tx: mpsc::UnboundedSender<SteeringMessage>,
     pub cancel: CancelFlag,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SteeringMessage {
+    Queue(String),
+    Interrupt(String),
+    InterruptQueuedNow,
 }
 
 pub trait AgentTransport: Send + Sync {
