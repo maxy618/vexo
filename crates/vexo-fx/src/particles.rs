@@ -6,14 +6,16 @@ use crate::canvas::SubpixelCanvas;
 use crate::color::Rgba;
 use crate::spring::Rng;
 
-const MAX_PARTICLES: usize = 64;
+const MAX_PARTICLES: usize = 72;
 
 #[derive(Debug, Clone)]
 pub enum ParticleKind {
     Spark { heat: f32, floor_y: f32 },
     Wisp,
     Rain { length: f32 },
-    ShockRing { max_r: f32, thickness: f32 },
+    ShockRing { max_r: f32 },
+    PixelStar { size: i32 },
+    Smoke,
     TextTag { glyph: &'static str },
 }
 
@@ -77,25 +79,25 @@ impl ParticleSystem {
         ox: f32,
         oy: f32,
         floor_y: f32,
-        palette_mix: [Rgba; 3],
+        palette_mix: [Rgba; 4],
         count: usize,
     ) {
         let n = count.min(18);
         for i in 0..n {
             let angle =
                 (i as f32 / n.max(1) as f32) * std::f32::consts::TAU + rng.range(-0.18, 0.18);
-            let radius = rng.range(7.2, 9.6);
-            let speed = rng.range(4.5, 10.5);
+            let radius = rng.range(10.4, 14.4);
+            let speed = rng.range(4.0, 9.5);
             let col = palette_mix[i % palette_mix.len()];
             self.push(Particle {
                 kind: ParticleKind::Spark { heat: 1.0, floor_y },
                 x: ox + angle.cos() * radius,
-                y: oy + angle.sin() * radius,
+                y: oy + angle.sin() * radius * 0.88,
                 vx: angle.cos() * speed,
-                vy: angle.sin() * speed - 5.0,
+                vy: angle.sin() * speed - 5.5,
                 age: 0.0,
-                life: rng.range(0.55, 1.15),
-                size: rng.range(0.55, 0.85),
+                life: rng.range(0.6, 1.2),
+                size: 1.0,
                 color: col,
                 phase: 0.0,
             });
@@ -111,13 +113,13 @@ impl ParticleSystem {
                     heat: 1.0,
                     floor_y: burst.floor_y,
                 },
-                x: burst.origin.0 + rng.range(-0.8, 0.8),
+                x: burst.origin.0 + rng.range(-1.0, 1.0),
                 y: burst.origin.1 + rng.range(-0.6, 0.6),
                 vx,
                 vy,
                 age: 0.0,
-                life: rng.range(0.35, 0.85),
-                size: rng.range(0.6, 1.05),
+                life: rng.range(0.32, 0.72),
+                size: 1.0,
                 color: burst.color,
                 phase: 0.0,
             });
@@ -134,14 +136,16 @@ impl ParticleSystem {
         color: Rgba,
     ) {
         self.push(Particle {
-            kind: ParticleKind::ShockRing { max_r, thickness },
+            kind: ParticleKind::ShockRing {
+                max_r: max_r + thickness * 0.25,
+            },
             x: cx,
             y: cy,
             vx: 0.0,
             vy: 0.0,
             age: 0.0,
             life,
-            size: 1.0,
+            size: thickness,
             color,
             phase: 0.0,
         });
@@ -152,11 +156,11 @@ impl ParticleSystem {
             kind: ParticleKind::Wisp,
             x,
             y,
-            vx: rng.range(-2.5, 2.5),
-            vy: rng.range(-5.5, -2.0),
+            vx: rng.range(-2.0, 2.0),
+            vy: rng.range(-5.0, -2.0),
             age: 0.0,
             life,
-            size: rng.range(0.55, 0.95),
+            size: 1.0,
             color,
             phase: rng.range(0.0, std::f32::consts::TAU),
         });
@@ -165,15 +169,45 @@ impl ParticleSystem {
     pub fn spawn_rain(&mut self, rng: &mut Rng, x: f32, y_start: f32, color: Rgba) {
         self.push(Particle {
             kind: ParticleKind::Rain {
-                length: rng.range(1.8, 3.2),
+                length: rng.range(2.0, 3.2),
             },
             x,
             y: y_start,
             vx: 0.0,
-            vy: rng.range(19.0, 28.0),
+            vy: rng.range(22.0, 30.0),
             age: 0.0,
-            life: rng.range(0.32, 0.52),
-            size: 0.8,
+            life: rng.range(0.28, 0.44),
+            size: 1.0,
+            color,
+            phase: 0.0,
+        });
+    }
+
+    pub fn spawn_pixel_star(&mut self, rng: &mut Rng, x: f32, y: f32, color: Rgba, life: f32) {
+        self.push(Particle {
+            kind: ParticleKind::PixelStar { size: 1 },
+            x,
+            y,
+            vx: rng.range(-1.5, 1.5),
+            vy: rng.range(-2.8, -1.2),
+            age: 0.0,
+            life,
+            size: 1.0,
+            color,
+            phase: rng.range(0.0, std::f32::consts::TAU),
+        });
+    }
+
+    pub fn spawn_smoke(&mut self, rng: &mut Rng, x: f32, y: f32, color: Rgba) {
+        self.push(Particle {
+            kind: ParticleKind::Smoke,
+            x,
+            y,
+            vx: rng.range(0.6, 1.8),
+            vy: rng.range(-3.0, -1.8),
+            age: 0.0,
+            life: rng.range(0.65, 1.0),
+            size: 1.0,
             color,
             phase: 0.0,
         });
@@ -191,10 +225,10 @@ impl ParticleSystem {
             kind: ParticleKind::TextTag { glyph },
             x,
             y,
-            vx: rng.range(1.8, 4.0),
-            vy: rng.range(-5.5, -3.2),
+            vx: rng.range(1.5, 3.2),
+            vy: rng.range(-5.0, -3.0),
             age: 0.0,
-            life: rng.range(1.0, 1.75),
+            life: rng.range(0.95, 1.65),
             size: 1.0,
             color,
             phase: rng.range(0.0, std::f32::consts::TAU),
@@ -216,18 +250,18 @@ impl ParticleSystem {
             }
             match &mut p.kind {
                 ParticleKind::Spark { heat, floor_y } => {
-                    p.vy += 26.0 * d;
+                    p.vy += 24.0 * d;
                     p.x += p.vx * d;
                     p.y += p.vy * d;
-                    *heat = (*heat - d * 1.15).max(0.0);
+                    *heat = (*heat - d * 0.95).max(0.0);
                     if p.y >= *floor_y && p.vy > 0.0 {
                         p.y = *floor_y;
-                        p.vy = -p.vy * 0.52;
-                        p.vx *= 0.72;
+                        p.vy = -p.vy * 0.5;
+                        p.vx *= 0.7;
                     }
                 }
                 ParticleKind::Wisp => {
-                    p.x += (p.vx + (p.age * 5.0 + p.phase).sin() * 2.0) * d;
+                    p.x += (p.vx + (p.age * 5.0 + p.phase).sin() * 1.8) * d;
                     p.y += p.vy * d;
                 }
                 ParticleKind::Rain { .. } => {
@@ -237,6 +271,14 @@ impl ParticleSystem {
                     }
                 }
                 ParticleKind::ShockRing { .. } => {}
+                ParticleKind::PixelStar { .. } => {
+                    p.x += p.vx * d;
+                    p.y += p.vy * d;
+                }
+                ParticleKind::Smoke => {
+                    p.x += p.vx * d;
+                    p.y += p.vy * d;
+                }
                 ParticleKind::TextTag { .. } => {
                     p.x += p.vx * d;
                     p.y += p.vy * d;
@@ -250,26 +292,48 @@ impl ParticleSystem {
         for p in &self.particles {
             let t = (p.age / p.life).clamp(0.0, 1.0);
             match p.kind {
-                ParticleKind::ShockRing { max_r, thickness } => {
-                    let eased = 1.0 - (1.0 - t).powi(2);
-                    let r = max_r * (0.18 + 0.82 * eased);
-                    let alpha = (1.0 - t).powf(1.4) * p.color.a;
-                    if alpha > 0.02 {
-                        canvas.stroke_ring(
-                            p.x,
-                            p.y,
+                ParticleKind::ShockRing { max_r } => {
+                    let base_r = 9.5f32;
+                    let span = (max_r - base_r).max(3.5);
+                    let r = (base_r + span * t).round() as i32;
+                    let fade = (1.0 - t).powf(1.3);
+                    let alpha = (fade * p.color.a).clamp(0.0, 1.0);
+                    if alpha > 0.06 && r > 0 {
+                        let faded_col = p.color.scale_rgb(0.28 + 0.52 * fade).with_alpha(alpha);
+                        canvas.stroke_pixel_ring(
+                            p.x.round() as i32,
+                            p.y.round() as i32,
                             r,
-                            thickness * (1.0 - 0.35 * t),
-                            p.color.with_alpha(alpha),
+                            faded_col,
                         );
                     }
                 }
                 ParticleKind::Rain { length } => {
-                    let alpha = ((1.0 - t * 0.65) * p.color.a).clamp(0.0, 1.0);
-                    let head = p.color.with_alpha(alpha);
-                    let tail = p.color.with_alpha(alpha * 0.35);
-                    canvas.draw_line(p.x, p.y - length, p.x, p.y, 0.65, tail);
-                    canvas.blend_px(p.x.round() as i32, p.y.round() as i32, head);
+                    let alpha = (1.0 - t * 0.55).clamp(0.0, 1.0) * p.color.a;
+                    let x = p.x.round() as i32;
+                    let y_head = p.y.round() as i32;
+                    let len = (length.round() as i32).max(1);
+                    if alpha > 0.08 {
+                        canvas.blend_px(x, y_head, p.color.with_alpha(alpha.clamp(0.0, 1.0)));
+                        if len >= 2 {
+                            canvas.blend_px(
+                                x,
+                                y_head - 1,
+                                p.color
+                                    .scale_rgb(0.62)
+                                    .with_alpha((alpha * 0.65).clamp(0.0, 1.0)),
+                            );
+                        }
+                        if len >= 3 {
+                            canvas.blend_px(
+                                x,
+                                y_head - 2,
+                                p.color
+                                    .scale_rgb(0.36)
+                                    .with_alpha((alpha * 0.45).clamp(0.0, 1.0)),
+                            );
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -281,22 +345,62 @@ impl ParticleSystem {
             let t = (p.age / p.life).clamp(0.0, 1.0);
             match p.kind {
                 ParticleKind::Spark { heat, .. } => {
-                    let life_fade = (1.0 - t).powf(1.3);
+                    let life_fade = (1.0 - t).powf(1.1);
                     let alpha = life_fade.clamp(0.0, 1.0);
                     let hot = Rgba::WHITE.lerp(p.color, (1.0 - heat).clamp(0.0, 1.0));
-                    let c = hot.with_alpha(alpha * 0.16);
-                    canvas.fill_circle_glow(p.x, p.y, p.size * 1.65, c);
-                    canvas.fill_circle(p.x, p.y, p.size * 0.55, hot.with_alpha(alpha));
+                    let x = p.x.round() as i32;
+                    let y = p.y.round() as i32;
+                    // Crisp 1px bright pixel + tiny trailing pixel along velocity
+                    let tx = (p.x - p.vx * 0.032).round() as i32;
+                    let ty = (p.y - p.vy * 0.032).round() as i32;
+                    if (tx != x || ty != y) && alpha > 0.25 {
+                        canvas.blend_px(
+                            tx,
+                            ty,
+                            p.color
+                                .scale_rgb(0.58)
+                                .with_alpha((alpha * 0.7).clamp(0.0, 1.0)),
+                        );
+                    }
+                    canvas.set_px(x, y, hot.with_alpha(alpha));
                 }
                 ParticleKind::Wisp => {
-                    let alpha = ((1.0 - t).sin() * 0.85).clamp(0.0, 1.0) * p.color.a;
-                    canvas.fill_circle_glow(
-                        p.x,
-                        p.y,
-                        p.size * 1.6,
-                        p.color.with_alpha(alpha * 0.45),
-                    );
-                    canvas.fill_circle(p.x, p.y, p.size * 0.5, p.color.with_alpha(alpha));
+                    let alpha = ((1.0 - t).sin() * 0.9).clamp(0.0, 1.0) * p.color.a;
+                    if alpha > 0.1 {
+                        canvas.blend_px(
+                            p.x.round() as i32,
+                            p.y.round() as i32,
+                            p.color.with_alpha(alpha),
+                        );
+                    }
+                }
+                ParticleKind::PixelStar { size } => {
+                    let alpha = ((1.0 - t) * 1.15).clamp(0.0, 1.0);
+                    let x = p.x.round() as i32;
+                    let y = p.y.round() as i32;
+                    let col = p.color.lerp(Rgba::WHITE, 0.35).with_alpha(alpha);
+                    canvas.set_px(x, y, col);
+                    if size >= 1 && t < 0.55 {
+                        let arm = if t < 0.25 { 2 } else { 1 };
+                        let dim = p.color.with_alpha(alpha * 0.72);
+                        canvas.blend_px(x - arm, y, dim);
+                        canvas.blend_px(x + arm, y, dim);
+                        canvas.blend_px(x, y - arm, dim);
+                        canvas.blend_px(x, y + arm, dim);
+                    }
+                }
+                ParticleKind::Smoke => {
+                    let alpha = ((1.0 - t) * 0.72).clamp(0.0, 1.0) * p.color.a;
+                    if alpha > 0.1 {
+                        let x = p.x.round() as i32;
+                        let y = p.y.round() as i32;
+                        let w = if t > 0.45 { 2 } else { 1 };
+                        canvas.blend_px(x, y, p.color.with_alpha(alpha));
+                        canvas.blend_px(x + 1, y, p.color.with_alpha(alpha * 0.75));
+                        if w == 2 {
+                            canvas.blend_px(x, y - 1, p.color.with_alpha(alpha * 0.55));
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -307,7 +411,7 @@ impl ParticleSystem {
         for p in &self.particles {
             if let ParticleKind::TextTag { glyph } = p.kind {
                 let t = (p.age / p.life).clamp(0.0, 1.0);
-                if t > 0.82 {
+                if t > 0.84 {
                     continue;
                 }
                 let col = area.x as i32 + (p.x / 2.0).round() as i32;
@@ -319,7 +423,7 @@ impl ParticleSystem {
                 {
                     continue;
                 }
-                let brightness = if t > 0.55 { 0.55 } else { 1.0 };
+                let brightness = if t > 0.58 { 0.6 } else { 1.0 };
                 let color = p.color.scale_rgb(brightness).to_color();
                 let st = Style::default()
                     .fg(color)
@@ -339,11 +443,11 @@ mod tests {
     fn particles_expire_cleanly() {
         let mut sys = ParticleSystem::new();
         let mut rng = Rng::new(7);
-        sys.spawn_fireworks(&mut rng, 12.0, 6.0, 12.0, [Rgba::WHITE; 3], 8);
-        sys.spawn_ring(12.0, 6.0, 10.0, 0.8, 0.7, Rgba::WHITE);
+        sys.spawn_fireworks(&mut rng, 16.0, 10.0, 18.0, [Rgba::WHITE; 4], 8);
+        sys.spawn_ring(16.0, 10.0, 12.0, 0.8, 0.7, Rgba::WHITE);
         assert_eq!(sys.count(), 9);
-        for _ in 0..30 {
-            sys.step(0.05, 14.0);
+        for _ in 0..35 {
+            sys.step(0.05, 20.0);
         }
         assert_eq!(sys.count(), 0);
     }

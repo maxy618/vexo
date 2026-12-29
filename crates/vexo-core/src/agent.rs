@@ -427,7 +427,14 @@ async fn run_agent_loop(
                         Ok(o) => (true, o),
                         Err(e) => (false, format!("read_file error: {e}")),
                     };
-                    let (digested, _) = ctx_store.ingest_if_large(&path, &raw_out)?;
+                    let explicit_slice = start_line.is_some() || end_line.is_some();
+                    let should_ctx =
+                        raw_out.len() > 10_000 && (!explicit_slice || raw_out.len() > 12_000);
+                    let digested = if should_ctx {
+                        ctx_store.ingest_if_large(&path, &raw_out)?.0
+                    } else {
+                        tools::truncate_tool_output(&raw_out, MAX_TOOL_OUTPUT_BYTES.max(6000))
+                    };
                     let preview = tools::first_meaningful_line(&raw_out);
                     *tool_counts.entry("file".to_string()).or_default() += 1;
                     steps.push(TraceStep {
@@ -473,8 +480,23 @@ async fn run_agent_loop(
                     if path.is_empty() {
                         Some("edit_file error: path is empty".to_string())
                     } else {
+                        let _ = event_tx.send(AgentEvent::StepStarted {
+                            id: step_seq,
+                            tool: ToolBadge::File,
+                            intent: intent.to_string(),
+                            command: Some(format!("edit {path}")),
+                        });
                         match files::plan_edit(path, target, replacement, replace_all, create) {
                             Err(err) => {
+                                *tool_counts.entry("file".to_string()).or_default() += 1;
+                                steps.push(TraceStep {
+                                    tool: "file".to_string(),
+                                    intent: intent.to_string(),
+                                    command: Some(format!("edit {path}")),
+                                    exit_code: Some(1),
+                                    output: err.to_string(),
+                                    ok: false,
+                                });
                                 let _ = event_tx.send(AgentEvent::StepFinished {
                                     id: step_seq,
                                     tool: ToolBadge::File,
@@ -1223,19 +1245,38 @@ fn clip_str(s: &str, max: usize) -> String {
 }
 
 fn parse_plain_text_finish(text: &str) -> FinishPayload {
-    let mut non_empty = text
+    let raw_lines: Vec<&str> = text
         .lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with("```"));
+        .filter(|l| !l.is_empty() && !l.starts_with("```"))
+        .collect();
+    if raw_lines.is_empty() {
+        return FinishPayload {
+            summary: "Done.".to_string(),
+            details: Vec::new(),
+            next_step: None,
+        };
+    }
 
-    let summary = non_empty
-        .next()
-        .unwrap_or("Done.")
-        .trim_start_matches(['#', '-', '*', ' '])
-        .to_string();
-    let details: Vec<String> = non_empty
+    let clean_one = |l: &str| -> String { l.trim_start_matches(['#', '-', '*', ' ']).to_string() };
+    let first = clean_one(raw_lines[0]);
+    let (summary, detail_start) = if first.ends_with(':')
+        || (first.chars().count() < 16 && !first.ends_with('.') && raw_lines.len() > 1)
+    {
+        let second = raw_lines[1]
+            .trim_start_matches([
+                '#', '-', '*', ' ', '>', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', ')',
+            ])
+            .trim();
+        (format!("{first} {second}"), 2usize)
+    } else {
+        (first, 1usize)
+    };
+    let details: Vec<String> = raw_lines
+        .into_iter()
+        .skip(detail_start)
         .take(3)
-        .map(|l| l.trim_start_matches(['-', '*', ' ']).to_string())
+        .map(clean_one)
         .filter(|l| !l.is_empty())
         .collect();
 

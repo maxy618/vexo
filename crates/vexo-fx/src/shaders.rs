@@ -21,6 +21,23 @@ pub fn mood_color(mood: MascotMood, palette: FxPalette) -> Rgba {
     }
 }
 
+pub fn mood_aurora(mood: MascotMood, p: FxPalette) -> [Rgba; 3] {
+    match mood {
+        MascotMood::Idle
+        | MascotMood::Typing { .. }
+        | MascotMood::WakePerk
+        | MascotMood::Thinking => [p.accent, p.web, p.file],
+        MascotMood::WebSearch => [p.web, p.accent, p.file],
+        MascotMood::SysSearch => [p.find, p.accent, p.success],
+        MascotMood::RunningBash | MascotMood::Confirm => [p.warning, p.coral, Rgba::WHITE],
+        MascotMood::EditingFile => [p.file, p.cheek, p.web],
+        MascotMood::TodoPlan | MascotMood::Celebrate => [p.success, p.accent, p.warning],
+        MascotMood::Updating => [p.accent, p.find, p.success],
+        MascotMood::Error => [p.error, p.coral, p.warning],
+        MascotMood::Sleepy => [p.muted, p.rail_dim, p.muted],
+    }
+}
+
 pub fn rail_color(
     row: u16,
     total_rows: u16,
@@ -29,12 +46,14 @@ pub fn rail_color(
     palette: FxPalette,
 ) -> Color {
     let span = total_rows.max(1) as f32;
-    let wave = ((time * 0.62) % 1.0) * (span + 2.5) - 1.2;
+    let wave = ((time * 0.68) % 1.0) * (span + 2.5) - 1.2;
     let dist = (row as f32 - wave).abs();
-    let intensity = (-(dist * dist) / 1.9).exp();
+    let intensity = (-(dist * dist) / 1.75).exp();
+    let aurora = mood_aurora(mood, palette);
+    let frac = (row as f32 / span) * 0.65 + ((time * 0.25) % 1.0) * 0.35;
+    let grad = grad3_pingpong(aurora[0], aurora[1], aurora[2], frac);
     let base = palette.rail_dim;
-    let glow = mood_color(mood, palette);
-    base.lerp(glow, (0.18 + intensity * 0.82).clamp(0.0, 1.0))
+    base.lerp(grad, (0.22 + intensity * 0.78).clamp(0.0, 1.0))
         .to_color()
 }
 
@@ -68,8 +87,9 @@ pub fn shimmer_text(
     if max_w == 0 || text.is_empty() {
         return;
     }
-    let span = max_w.max(text.chars().count().max(1)) as f32;
-    let sweep = ((time * 0.9) % 1.35) * (span + 6.0) - 3.0;
+    let actual_len = text.chars().count().min(max_w).max(1);
+    let span = actual_len as f32;
+    let sweep = ((time * 1.15) % 1.35) * (span + 2.0) - 1.0;
     let mut used = 0usize;
     for (idx, ch) in text.chars().enumerate() {
         let cw = if (ch as u32) < 0x20 { 0 } else { 1 };
@@ -77,8 +97,46 @@ pub fn shimmer_text(
             break;
         }
         let d = (idx as f32 - sweep).abs();
-        let boost = (-(d * d) / 3.2).exp();
-        let col = base.lerp(Rgba::WHITE, boost * 0.85).to_color();
+        let boost = (-(d * d) / 1.8).exp();
+        let col = base.lerp(Rgba::WHITE, boost * 0.88).to_color();
+        let mut st = Style::default().fg(col).bg(Color::Reset);
+        if bold {
+            st = st.add_modifier(Modifier::BOLD);
+        }
+        let mut b = [0u8; 4];
+        let s = ch.encode_utf8(&mut b);
+        buf.set_stringn(pos.0 + used as u16, pos.1, s, cw, st);
+        used += cw;
+    }
+}
+
+pub fn aurora_text(
+    buf: &mut Buffer,
+    pos: (u16, u16),
+    text: &str,
+    max_w: usize,
+    stops: [Rgba; 3],
+    time: f32,
+    bold: bool,
+) {
+    if max_w == 0 || text.is_empty() {
+        return;
+    }
+    let actual_len = text.chars().count().min(max_w).max(1) as f32;
+    let glint = ((time * 1.15) % 1.35) * (actual_len + 1.6) - 0.8;
+    let freq = (2.5 / actual_len).clamp(0.45, 1.25);
+    let mut used = 0usize;
+    for (idx, ch) in text.chars().enumerate() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + cw > max_w {
+            break;
+        }
+        let fi = idx as f32;
+        let wave = 0.5 + 0.5 * (fi * freq - time * 2.8).sin();
+        let base = grad3_pingpong(stops[0], stops[1], stops[2], wave);
+        let d = (fi - glint).abs();
+        let spark = (-(d * d) / 1.35).exp() * 0.78;
+        let col = base.lerp(Rgba::WHITE, spark).to_color();
         let mut st = Style::default().fg(col).bg(Color::Reset);
         if bold {
             st = st.add_modifier(Modifier::BOLD);
@@ -155,6 +213,11 @@ fn grad3(a: Rgba, b: Rgba, c: Rgba, t: f32) -> Rgba {
     }
 }
 
+fn grad3_pingpong(a: Rgba, b: Rgba, c: Rgba, t: f32) -> Rgba {
+    let k = (t.rem_euclid(2.0) / 2.0).clamp(0.0, 1.0);
+    grad3(a, b, c, k)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,10 +230,20 @@ mod tests {
         assert!(matches!(c, Color::Rgb(_, _, _)));
         assert!(completion_ripple(0.1, true, p).is_some());
         assert!(completion_ripple(0.9, true, p).is_none());
-        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 2));
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 3));
         shimmer_text(&mut buf, (0, 0), "thinking...", 20, p.accent, 0.3, true);
-        render_gradient_progress_bar(&mut buf, (0, 1), 2, 4, 6, 0.4, p);
-        assert!(buf[(0, 1)].symbol() == "━");
-        assert!(buf[(5, 1)].symbol() == "─");
+        aurora_text(
+            &mut buf,
+            (0, 1),
+            "vexo",
+            20,
+            mood_aurora(MascotMood::Thinking, p),
+            0.6,
+            true,
+        );
+        render_gradient_progress_bar(&mut buf, (0, 2), 2, 4, 6, 0.4, p);
+        assert_eq!(buf[(0, 2)].symbol(), "━");
+        assert_eq!(buf[(5, 2)].symbol(), "─");
+        assert_ne!(buf[(0, 1)].fg, buf[(3, 1)].fg);
     }
 }

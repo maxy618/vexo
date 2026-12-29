@@ -96,6 +96,8 @@ pub struct FxPalette {
     pub web: Rgba,
     pub file: Rgba,
     pub find: Rgba,
+    pub coral: Rgba,
+    pub cheek: Rgba,
     pub text: Rgba,
     pub muted: Rgba,
     pub dim: Rgba,
@@ -113,34 +115,36 @@ pub struct FxPalette {
 impl FxPalette {
     pub const fn dark() -> Self {
         Self {
-            accent: Rgba::from_rgb(86, 212, 221),
-            success: Rgba::from_rgb(86, 211, 146),
-            warning: Rgba::from_rgb(238, 186, 88),
-            error: Rgba::from_rgb(242, 114, 114),
-            web: Rgba::from_rgb(110, 188, 255),
-            file: Rgba::from_rgb(186, 152, 255),
-            find: Rgba::from_rgb(92, 224, 198),
+            accent: Rgba::from_rgb(78, 242, 255),
+            success: Rgba::from_rgb(86, 240, 165),
+            warning: Rgba::from_rgb(255, 190, 59),
+            error: Rgba::from_rgb(255, 92, 108),
+            web: Rgba::from_rgb(89, 178, 255),
+            file: Rgba::from_rgb(200, 140, 255),
+            find: Rgba::from_rgb(66, 245, 179),
+            coral: Rgba::from_rgb(255, 110, 84),
+            cheek: Rgba::from_rgb(255, 107, 139),
             text: Rgba::from_rgb(230, 237, 243),
             muted: Rgba::from_rgb(139, 148, 158),
             dim: Rgba::from_rgb(96, 106, 119),
             rail_dim: Rgba::from_rgb(54, 72, 86),
-            shell_hi: Rgba::from_rgb(224, 244, 255),
-            shell_mid: Rgba::from_rgb(154, 200, 226),
-            shell_lo: Rgba::from_rgb(62, 95, 124),
-            shell_rim: Rgba::from_rgb(34, 52, 70),
-            shell_spec: Rgba::from_rgb(246, 252, 255),
-            visor_bg: Rgba::from_rgb(9, 15, 26),
-            visor_rim: Rgba::from_rgb(48, 70, 96),
-            visor_gloss: Rgba::from_rgb(140, 195, 230),
+            shell_hi: Rgba::from_rgb(244, 248, 255),
+            shell_mid: Rgba::from_rgb(218, 229, 245),
+            shell_lo: Rgba::from_rgb(146, 166, 196),
+            shell_rim: Rgba::from_rgb(28, 38, 56),
+            shell_spec: Rgba::from_rgb(255, 255, 255),
+            visor_bg: Rgba::from_rgb(6, 9, 16),
+            visor_rim: Rgba::from_rgb(104, 125, 156),
+            visor_gloss: Rgba::from_rgb(27, 40, 64),
         }
     }
 
     pub const fn sleep_shell_mid() -> Rgba {
-        Rgba::from_rgb(86, 102, 118)
+        Rgba::from_rgb(134, 148, 170)
     }
 
     pub const fn sleep_shell_lo() -> Rgba {
-        Rgba::from_rgb(46, 58, 72)
+        Rgba::from_rgb(84, 98, 120)
     }
 }
 

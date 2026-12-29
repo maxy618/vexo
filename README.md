@@ -12,7 +12,7 @@ Minimal inline Linux terminal assistant in Rust for small, local, and free LLMs.
 
 `vexo` runs inside your current shell without clearing scrollback. Open it when an error appears and `vexo` reads the surrounding terminal output, plans multi-step fixes in a live checklist, and collapses back to a compact summary card when finished.
 
-A 30 FPS truecolor half-block visual engine (`vexo-fx`) drives Vex 2.0 in the right-hand panel across every phase. Thirteen damped springs control hover bob, squash and stretch, independent ear flicks, spring-trailing antenna orb, gaze, eyelids, paws, and hit shake. Shaded subpixel shapes render a cyber-fox head, glossy visor with catchlights, plasma thruster, gravity-bouncing sparks, orbiting crystals, radar shockwaves, holographic scanlines, download rain, and celebration fireworks. Terminal shaders add a liquid-light progress rail, metallic text shimmer, gradient todo bars, keystroke glow, and completion ripples. On medium terminals Vex compacts into a 16-column sprite; narrow terminals hide it.
+A dedicated 30 FPS visual engine (`crates/vexo-fx`) renders Vex 3.0 on a 32x20 subpixel half-block canvas. The ceramic white cyber-fox has coral inner ears, a pitch-black OLED visor with 1px 3D parallax, crisp pixel eyes with expressions, and a detached thruster pod. Over 40 autonomous micro-behaviors cycle independently inside every mood so the sprite glances, blinks, winks, yawns, tracks typing combos, fires radar sweeps, shoots KITT-style visor lasers, ignites eureka stars, spins in victory hops, shudders on errors, and drops anime sweat drops. Full TUI shaders add an iridescent aurora wave on headers (`◆ vexo`, `thinking...`, active step intents, todo items, mascot captions), gradient todo bars, liquid-light progress rails, keystroke glow, and completion ripples. Medium terminals compact Vex to 20x12; narrow terminals hide it.
 
 ![vexo animated terminal companion](assets/vexo-mascot.gif)
 
@@ -69,15 +69,55 @@ File edits apply exact replacements with automatic backups, line-level diff prev
 
 ## Five real tasks (Easy to Boss)
 
-Five sandboxed end-to-end tests run through `vexo`'s real agent loop on `nvidia/nemotron-3.5-super-vl:free` (OpenRouter). Every number below comes from observed runs in `crates/vexo-core/tests/live_e2e.rs`.
+Five sandboxed end-to-end tasks run through `vexo` on `nvidia/nemotron-3.5-super-vl:free` with natural, vague human prompts. Every metric and demo GIF below replays the real recorded trace from `~/.local/share/vexo/traces.db` (test harness in `crates/vexo-core/tests/live_e2e.rs`).
 
 ![Five real tasks benchmark](assets/benchmarks.svg)
 
-- **Tier 1 (Easy):** Locate a configured service port under `services/auth/port.conf`. Found `9473` in 12 steps (`19.4s`).
-- **Tier 2 (Medium):** Diagnose a failing Python test and patch `calc.py` with `edit_file`. Fixed `add(a, b)` from `a - b` to `a + b`, confirming `TEST_PASSED` in 5 steps (`10.3s`).
-- **Tier 3 (Context Mode):** Search a 3,500-line log for a buried fatal error code and failing upstream service. Indexed `243 KB` locally via SQLite FTS5, used `ctx_search` in 6 steps (`22.5s`), and returned `ERR_VAULT_4192` on `redis-cache-03`.
-- **Tier 4 (Web Research):** Recursively research Ratatui across multiple search and fetch steps. Ran 6 `web` calls plus `ctx_search` in 8 steps (`23.3s`), confirmed pure Rust, and returned `ratatui.rs` and `github.com/ratatui/ratatui`.
-- **Tier 5 (Boss SRE Stack):** A 6-component broken Linux stack (`etc/gateway.conf`, `etc/limits.env`, `app/token.py`, `app/router.py`, `scripts/healthcheck.sh`) paired with a 4,000-line (`300 KB`) `incident.log` containing a legacy decoy at line 410 and two buried migration/postmortem specs at lines 2841 and 3112. Managed a 4-item live todo list across 39 steps (`104.9s`), ran 17 `file` calls, 13 `bash` checks, and 5 `ctx` queries, skipped the decoy, and passed `6/6` checks (`ALL_6_CHECKS_PASSED`).
+### Task 1: Prod port with stale docs
+
+> hey my billing app won't connect in prod, what port is it actually supposed to listen on? i thought it was 3000
+
+![Task 1 live trace demo](assets/demo-task-1.gif)
+
+- **Environment:** Stale `README.txt` claiming port `3000`, commented `docker-compose.yml` (`8000`), `deploy/systemd/billing.service`, `deploy/env/dev.env` (`4000`), and `deploy/env/prod.env` (`BILLING_BIND=127.0.0.1:9473`, `BILLING_TLS=true`).
+- **Observed run (`PASS`, 10 steps, `24.7s`, 3 todos `0/3 -> 3/3`):** Listed files, searched port patterns, read `README.txt` and `docker-compose.yml`, followed `billing.service` into `deploy/env/prod.env`, and reported `9473` over TLS while flagging `3000` as the legacy port. Suggested checking `ss -tlnp | grep 9473`.
+
+### Task 2: Debug crashing billing script
+
+> this billing script keeps crashing or giving weird totals whenever i run it, can you figure out what's wrong and fix it?
+
+![Task 2 live trace demo](assets/demo-task-2.gif)
+
+- **Environment:** `src/pricing.py` added discounts instead of subtracting them, and `src/formatter.py` crashed unpacking a blank trailing line in `data/orders.csv`.
+- **Observed run (`PASS`, 16 steps, `41.1s`, 5 todos `0/5 -> 3/5 -> 5/5`):** Read `run_report.sh`, listed `src/`, `data/`, and `tests/`, inspected both Python files and `orders.csv`, reproduced the crash, patched `pricing.py` and `formatter.py` with `edit_file`, re-ran `run_report.sh`, and confirmed `TOTAL=247.50` with `REPORT_OK`.
+
+### Task 3: 502 storm in a 5,000-line log
+
+> everything started throwing 502s out of nowhere, users are yelling at me, can you check the logs here and tell me what actually broke?
+
+![Task 3 live trace demo](assets/demo-task-3.gif)
+
+- **Environment:** `var/log/cluster.log` contains 5,000 lines (~380 KB) of noisy `200 OK` traffic, a benign `WARN cache miss`, and a buried `CRITICAL` x509 certificate expiry (`ERR_TLS_9042`) on `payments-db-04` followed by 50 `502 Bad Gateway` errors.
+- **Observed run (`PASS`, 8 steps, `30.5s`, `384 KB` saved via SQLite FTS5):** `read_file` indexed the full 5,000-line log into Context Mode (`ctx_1`), three `ctx_search` queries pinpointed the TLS expiry on `payments-db-04`, and a final `grep` counted 50 failed requests.
+
+### Task 4: Recursive web research
+
+> Search the web for Ratatui (the Rust TUI library). Use web search/fetch tools and summarize what it is, its primary language, and its official website or GitHub repository URL.
+
+![Task 4 live trace demo](assets/demo-task-4.gif)
+
+- **Environment:** Empty sandbox requiring live online lookup, page fetching, and synthesis without relying on model memory.
+- **Observed run (`PASS`, 8 steps, `23.3s`, `9.4 KB` saved via Context Mode):** Ran 6 `web` search/fetch calls (including `ratatui.rs` and `github.com/ratatui/ratatui`) plus 1 `ctx_search`, confirmed pure Rust, and returned both official URLs. (A follow-up doc-writing prompt hit a transient OpenRouter 502, which drove adding 3-attempt retry on 429/5xx in `llm.rs` for v0.0.5.)
+
+### Task 5 (Boss): Multi-component SRE outage + 480 KB log
+
+> prod deploy totally blew up after the last migration and nothing passes health checks anymore. i have no idea what broke, the old docs might be stale, and there's a huge deploy log somewhere in here. please investigate everything, track your steps, fix all the broken stuff, and get the health/verification scripts green
+
+![Task 5 live trace demo](assets/demo-task-5.gif)
+
+- **Environment:** Eight-check gateway stack (`config/proxy.conf`, `config/runtime.env`, `services/signer.py`, `services/gateway.py`, `bin/smoke.sh`, `ops/check_all.sh`), a stale `docs/OLD_RUNBOOK.md` decoy (v2 port `8089`), and a 480 KB `logs/deploy-history.log` with buried v4 migration and signing specs.
+- **Observed run (`5/8 PARTIAL`, 50 steps in 28 turns, `226.4s`, `22.5 KB` saved):** Tracked 4 to 8 live todo items across 50 steps (`5` bash, `6` ctx, `37` file, `2` todo). Skipped the stale v2 runbook decoy and fixed 5 of 8 checks (`CHECK_1_PROXY=OK`, `CHECK_2_ENV=OK`, `CHECK_3_SIGNER=OK`, `CHECK_4_GATEWAY=OK`, `CHECK_7_NO_DECOY=OK`), then hit the turn limit with `CHECK_5_EXEC`, `CHECK_6_SMOKE`, and `CHECK_8_AUDIT` still failing.
+- **What this run exposed and fixed in v0.0.5:** Step 4 failed reading the 480 KB deploy log against the old 256 KB read cap, forcing repeated re-reads that burned the turn budget. `v0.0.5` raises the read cap to 4 MB with full-file FTS5 indexing, passes normal source reads under 10 KB directly without digests, records failed `edit_file` attempts cleanly, and retries transient 429/5xx API errors.
 
 ## Safety modes
 

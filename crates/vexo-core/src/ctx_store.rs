@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
-const INGEST_BYTE_THRESHOLD: usize = 1400;
-const INGEST_LINE_THRESHOLD: usize = 32;
+const INGEST_BYTE_THRESHOLD: usize = 3200;
+const INGEST_LINE_THRESHOLD: usize = 80;
 const CHUNK_LINES: usize = 35;
 
 pub struct CtxStore {

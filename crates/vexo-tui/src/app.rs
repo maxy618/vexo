@@ -101,8 +101,8 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
         let (term_w, term_h) = InlineTerminal::terminal_size();
         let tier = tier_for_width(term_w);
         let min_h = match tier {
-            MascotTier::Full => 10.min(term_h.saturating_sub(2).max(3)),
-            MascotTier::Compact => 5.min(term_h.saturating_sub(2).max(3)),
+            MascotTier::Full => 12.min(term_h.saturating_sub(2).max(3)),
+            MascotTier::Compact => 6.min(term_h.saturating_sub(2).max(3)),
             MascotTier::Hidden => 3,
         };
         let layout = compute_input_layout(term_w, term_h, "", 0);
@@ -352,8 +352,8 @@ async fn run_update_prompt(
             2
         };
         let min_h = match tier {
-            MascotTier::Full => 10.min(term_h.saturating_sub(2).max(3)),
-            MascotTier::Compact => 5.min(term_h.saturating_sub(2).max(3)),
+            MascotTier::Full => 12.min(term_h.saturating_sub(2).max(3)),
+            MascotTier::Compact => 6.min(term_h.saturating_sub(2).max(3)),
             MascotTier::Hidden => base_h,
         };
         let h = base_h.max(min_h).min(term_h.saturating_sub(2).max(2));
@@ -674,10 +674,10 @@ async fn animate_ending(
 fn draw_working(term: &mut InlineTerminal, view: &WorkingView, vex: &mut VexEngine, theme: Theme) {
     let (term_w, term_rows) = InlineTerminal::terminal_size();
     let tier = tier_for_width(term_w);
-    let max_hard = term_rows.saturating_sub(2).clamp(4, 12);
+    let max_hard = term_rows.saturating_sub(2).clamp(4, 14);
     let min_h = match tier {
-        MascotTier::Full => 10.min(max_hard),
-        MascotTier::Compact => 5.min(max_hard),
+        MascotTier::Full => 12.min(max_hard),
+        MascotTier::Compact => 6.min(max_hard),
         MascotTier::Hidden => 3.min(max_hard),
     };
     let steps_rows = view.steps.len().min(3) as u16;
@@ -707,8 +707,8 @@ fn draw_confirm(
     let (term_w, term_rows) = InlineTerminal::terminal_size();
     let tier = tier_for_width(term_w);
     let min_h = match tier {
-        MascotTier::Full => 10,
-        MascotTier::Compact => 5,
+        MascotTier::Full => 12,
+        MascotTier::Compact => 6,
         MascotTier::Hidden => 3,
     };
     let base_h = if confirm.show_command {

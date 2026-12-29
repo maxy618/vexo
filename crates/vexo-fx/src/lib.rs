@@ -6,4 +6,4 @@ pub mod spring;
 pub mod vex;
 
 pub use color::{FxPalette, Rgba};
-pub use vex::{MascotMood, MascotTier, VexEngine, stage_layout, tier_for_width};
+pub use vex::{MascotMood, MascotTier, MicroBehavior, VexEngine, stage_layout, tier_for_width};

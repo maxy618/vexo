@@ -97,6 +97,84 @@ impl SubpixelCanvas {
         self.pixels[idx] = Rgba::new(r, g, b, a);
     }
 
+    #[inline]
+    pub fn set_px(&mut self, x: i32, y: i32, col: Rgba) {
+        if col.a <= 0.001 || x < 0 || y < 0 {
+            return;
+        }
+        let ux = x as usize;
+        let uy = y as usize;
+        if ux < self.width && uy < self.height {
+            self.pixels[uy * self.width + ux] = col.with_alpha(col.a.clamp(0.0, 1.0));
+        }
+    }
+
+    pub fn fill_rect(&mut self, x0: i32, y0: i32, w: i32, h: i32, col: Rgba) {
+        if w <= 0 || h <= 0 || col.a <= 0.001 {
+            return;
+        }
+        let x_end = (x0 + w).min(self.width as i32);
+        let y_end = (y0 + h).min(self.height as i32);
+        let x_start = x0.max(0);
+        let y_start = y0.max(0);
+        let c = col.with_alpha(col.a.clamp(0.0, 1.0));
+        for y in y_start..y_end {
+            let row = y as usize * self.width;
+            for x in x_start..x_end {
+                self.pixels[row + x as usize] = c;
+            }
+        }
+    }
+
+    pub fn fill_chamfer_rect(&mut self, x0: i32, y0: i32, w: i32, h: i32, col: Rgba) {
+        if w <= 0 || h <= 0 || col.a <= 0.001 {
+            return;
+        }
+        let c = col.with_alpha(col.a.clamp(0.0, 1.0));
+        let chamfer = w >= 3 && h >= 3;
+        for dy in 0..h {
+            let yy = y0 + dy;
+            if yy < 0 || yy >= self.height as i32 {
+                continue;
+            }
+            let row = yy as usize * self.width;
+            for dx in 0..w {
+                if chamfer {
+                    let corner = (dx == 0 || dx == w - 1) && (dy == 0 || dy == h - 1);
+                    if corner {
+                        continue;
+                    }
+                }
+                let xx = x0 + dx;
+                if xx >= 0 && xx < self.width as i32 {
+                    self.pixels[row + xx as usize] = c;
+                }
+            }
+        }
+    }
+
+    pub fn stroke_pixel_ring(&mut self, cx: i32, cy: i32, radius: i32, col: Rgba) {
+        if radius <= 0 || col.a <= 0.001 {
+            return;
+        }
+        let r = radius as f32;
+        let r_outer = radius + 2;
+        let min_x = (cx - r_outer).max(0);
+        let max_x = (cx + r_outer).min(self.width as i32 - 1);
+        let min_y = (cy - r_outer).max(0);
+        let max_y = (cy + r_outer).min(self.height as i32 - 1);
+        for y in min_y..=max_y {
+            let dy = (y - cy) as f32;
+            for x in min_x..=max_x {
+                let dx = (x - cx) as f32;
+                let d = (dx * dx + dy * dy).sqrt();
+                if (d - r).abs() <= 0.55 {
+                    self.blend_px(x, y, col);
+                }
+            }
+        }
+    }
+
     pub fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, col: Rgba) {
         if radius <= 0.0 || col.a <= 0.001 {
             return;

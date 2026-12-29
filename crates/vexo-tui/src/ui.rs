@@ -5,8 +5,8 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use vexo_fx::shaders::{
-    completion_ripple, keystroke_accent, mood_color, rail_style, render_gradient_progress_bar,
-    shimmer_text,
+    aurora_text, completion_ripple, keystroke_accent, mood_aurora, mood_color, rail_style,
+    render_gradient_progress_bar,
 };
 use vexo_fx::{MascotMood, MascotTier, VexEngine, stage_layout};
 use vexo_protocol::{RiskLevel, SummaryCard, TodoItem, TodoStatus, ToolBadge, UpdateInfo};
@@ -144,10 +144,10 @@ pub fn compute_input_layout(term_w: u16, term_h: u16, text: &str, cursor: usize)
     let input_start_row = if has_header { 1 } else { 0 };
     let max_h = h_avail.saturating_sub(2).max(2);
     let desired = if has_header {
-        (wrapped.lines.len() as u16 + 3).clamp(10, 11)
+        (wrapped.lines.len() as u16 + 3).clamp(12, 13)
     } else {
-        let min_compact = if tier == MascotTier::Compact { 5 } else { 2 };
-        (wrapped.lines.len() as u16 + 1).clamp(min_compact, 5)
+        let min_compact = if tier == MascotTier::Compact { 6 } else { 2 };
+        (wrapped.lines.len() as u16 + 1).clamp(min_compact, 6)
     };
     let height = desired.min(max_h);
     let cursor_x = 4 + wrapped.cursor_col as u16;
@@ -179,14 +179,14 @@ pub fn render_input(
 
     let has_header = tier == MascotTier::Full && right.is_some();
     let input_start = if has_header { 1u16 } else { 0u16 };
-    let min_compact = if tier == MascotTier::Compact { 5 } else { 2 };
+    let min_compact = if tier == MascotTier::Compact { 6 } else { 2 };
     let h = if has_header {
         (lines.len() as u16 + 3)
-            .clamp(10, 11)
+            .clamp(12, 13)
             .min(area.height.max(2))
     } else {
         (lines.len() as u16 + 1)
-            .clamp(min_compact, 5)
+            .clamp(min_compact, 6)
             .min(area.height.max(2))
     };
 
@@ -195,12 +195,12 @@ pub fn render_input(
 
     if has_header {
         buf.set_stringn(left.x, left.y, "◆ ", 2, theme.accent_style());
-        shimmer_text(
+        aurora_text(
             buf,
             (left.x + 2, left.y),
             "vexo",
             lw.saturating_sub(2),
-            pal.accent,
+            [pal.accent, pal.web, pal.file],
             view.time,
             true,
         );
@@ -287,9 +287,9 @@ pub fn render_update(
         2
     };
     let min_stage_h = if tier == MascotTier::Full && right.is_some() {
-        9.min(area.height.max(2))
+        12.min(area.height.max(2))
     } else if tier == MascotTier::Compact && right.is_some() {
-        5.min(area.height.max(2))
+        6.min(area.height.max(2))
     } else {
         base_h
     };
@@ -298,12 +298,12 @@ pub fn render_update(
 
     buf.set_stringn(left.x, left.y, "◆ ", 2, theme.accent_style());
     let title = format!("v{} available (current v{})", u.info.latest, u.info.current);
-    shimmer_text(
+    aurora_text(
         buf,
         (left.x + 2, left.y),
         &truncate_width(&title, lw.saturating_sub(2)),
         lw.saturating_sub(2),
-        pal.accent,
+        [pal.accent, pal.find, pal.success],
         u.time,
         true,
     );
@@ -368,9 +368,9 @@ pub fn render_api_key(
     let (left, right, tier) = stage_layout(area);
     let lw = left.width as usize;
     let min_stage_h = if tier == MascotTier::Full && right.is_some() {
-        10.min(area.height.max(2))
+        12.min(area.height.max(2))
     } else if tier == MascotTier::Compact && right.is_some() {
-        5.min(area.height.max(2))
+        6.min(area.height.max(2))
     } else {
         3
     };
@@ -453,7 +453,6 @@ pub fn render_working(
     let mut row: u16 = 0;
     let reserved_hint_row: u16 = 1;
     let body_limit = max_h.saturating_sub(reserved_hint_row);
-    let mcol = mood_color(view.mascot_mood, pal);
 
     let ellip = ellipsis_frame(view.tick);
     let lead = if view.thinking_active {
@@ -476,12 +475,12 @@ pub fn render_working(
         rail_style(0, body_limit.max(1), view.time, view.mascot_mood, pal),
     );
     let head_avail = lw.saturating_sub(2);
-    shimmer_text(
+    aurora_text(
         buf,
         (left.x + 2, left.y),
         &head_text,
         head_avail,
-        mcol,
+        mood_aurora(view.mascot_mood, pal),
         view.time,
         true,
     );
@@ -534,22 +533,30 @@ pub fn render_working(
             Some(item) => truncate_width(&item.title, avail),
             None => truncate_width("complete", avail),
         };
-        buf.set_stringn(
-            left.x + prefix_w as u16,
-            left.y + row,
-            &tail,
-            avail,
-            if active.is_some() {
-                theme.accent_style()
-            } else {
-                theme.success_style()
-            },
-        );
+        if active.is_some() {
+            aurora_text(
+                buf,
+                (left.x + prefix_w as u16, left.y + row),
+                &tail,
+                avail,
+                mood_aurora(view.mascot_mood, pal),
+                view.time,
+                false,
+            );
+        } else {
+            buf.set_stringn(
+                left.x + prefix_w as u16,
+                left.y + row,
+                &tail,
+                avail,
+                theme.success_style(),
+            );
+        }
         row += 1;
 
         let mut items_left = if view.show_details {
             5usize
-        } else if tier == MascotTier::Full && body_limit >= 8 {
+        } else if tier == MascotTier::Full && body_limit >= 10 {
             2usize
         } else {
             0usize
@@ -707,12 +714,18 @@ pub fn render_working(
         let avail = lw.saturating_sub(intent_x);
         if is_running {
             let bcol = theme.badge_style(step.tool).fg.unwrap_or(theme.accent);
-            shimmer_text(
+            let base_rgb = vexo_fx::Rgba::from_color(bcol);
+            let stops = [
+                base_rgb,
+                base_rgb.lerp(pal.shell_hi, 0.42),
+                mood_color(view.mascot_mood, pal),
+            ];
+            aurora_text(
                 buf,
                 (left.x + intent_x as u16, left.y + row),
                 &truncate_width(&step.intent, avail),
                 avail,
-                vexo_fx::Rgba::from_color(bcol),
+                stops,
                 view.time,
                 false,
             );
@@ -847,9 +860,9 @@ pub fn render_confirm(
     ]));
 
     let min_stage_h = if tier == MascotTier::Full && right.is_some() {
-        10.min(max_h as usize)
+        12.min(max_h as usize)
     } else if tier == MascotTier::Compact && right.is_some() {
-        5.min(max_h as usize)
+        6.min(max_h as usize)
     } else {
         0
     };
@@ -875,11 +888,33 @@ pub fn summary_lines(card: &SummaryCard, width: u16) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
 
     let secs = format!("{:.1}s", card.elapsed_ms as f64 / 1000.0);
-    lines.push(Line::from(vec![
-        Span::styled("◆ ", theme.accent_style()),
-        Span::styled("vexo", theme.accent_style()),
-        Span::styled(format!(" · done ({secs})"), theme.muted_style()),
-    ]));
+    let grad_chars: Vec<char> = "vexo".chars().collect();
+    let stops = [
+        theme.fx_palette().accent,
+        theme.fx_palette().web,
+        theme.fx_palette().success,
+    ];
+    let mut brand_spans = vec![Span::styled("◆ ", theme.accent_style())];
+    for (i, ch) in grad_chars.into_iter().enumerate() {
+        let t = i as f32 / 3.0;
+        let c = if t < 0.5 {
+            stops[0].lerp(stops[1], t * 2.0)
+        } else {
+            stops[1].lerp(stops[2], (t - 0.5) * 2.0)
+        };
+        brand_spans.push(Span::styled(
+            ch.to_string(),
+            Style::default()
+                .fg(c.to_color())
+                .bg(Color::Reset)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    brand_spans.push(Span::styled(
+        format!(" · done ({secs})"),
+        theme.muted_style(),
+    ));
+    lines.push(Line::from(brand_spans));
 
     for l in wrap_text(&card.summary, w.saturating_sub(2))
         .into_iter()
@@ -1135,7 +1170,7 @@ mod tests {
                 "size {w}x{h}: placeholder"
             );
             let right = right_slice_text(term.backend().buffer());
-            if tier == MascotTier::Full && h >= 10 {
+            if tier == MascotTier::Full && h >= 11 {
                 assert!(text.contains("nemotron-3.5-super-vl"));
                 assert!(
                     right.contains("ready"),
@@ -1191,7 +1226,7 @@ mod tests {
                 completed_at: None,
             });
             let draw_h = match tier {
-                MascotTier::Full => h.min(10),
+                MascotTier::Full => h.min(12),
                 MascotTier::Compact => h.min(6),
                 MascotTier::Hidden => h.min(6),
             };
@@ -1208,7 +1243,7 @@ mod tests {
             assert!(text.contains("bash"), "size {w}x{h}: bash step");
 
             let right = right_slice_text(term.backend().buffer());
-            if tier == MascotTier::Full && draw_h >= 10 {
+            if tier == MascotTier::Full && draw_h >= 11 {
                 assert!(right.contains("thinking"), "size {w}x{h}: caption missing");
             }
 

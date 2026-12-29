@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use chrono::Local;
 
-const MAX_READ_BYTES: usize = 256 * 1024;
+const MAX_READ_BYTES: usize = 4 * 1024 * 1024;
+const MAX_EDIT_BYTES: usize = 256 * 1024;
 
 const FORBIDDEN_PREFIXES: &[&str] = &["/boot/", "/dev/", "/proc/", "/sys/"];
 const FORBIDDEN_EXACT: &[&str] = &["/etc/shadow", "/etc/gshadow", "/etc/sudoers"];
@@ -52,9 +53,14 @@ pub fn read_file_lines(
     }
 
     let s = start_line.unwrap_or(1).max(1);
-    let e = end_line
-        .unwrap_or_else(|| s.saturating_add(1999))
-        .min(total);
+    let explicit_range = start_line.is_some() || end_line.is_some();
+    let e = if explicit_range {
+        end_line
+            .unwrap_or_else(|| s.saturating_add(1999))
+            .min(total)
+    } else {
+        total
+    };
     let s = s.min(total);
     let width = total.to_string().len().max(4);
 
@@ -93,7 +99,7 @@ pub fn plan_edit(
             anyhow::bail!("{path} is a directory");
         }
         let meta = fs::metadata(&p)?;
-        if meta.len() > MAX_READ_BYTES as u64 {
+        if meta.len() > MAX_EDIT_BYTES as u64 {
             anyhow::bail!("{path} is too large to edit safely");
         }
         let original =

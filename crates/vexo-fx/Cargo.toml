@@ -8,4 +8,5 @@ authors.workspace = true
 
 [dependencies]
 ratatui = { workspace = true }
+unicode-width = { workspace = true }
 vexo-protocol = { path = "../vexo-protocol" }

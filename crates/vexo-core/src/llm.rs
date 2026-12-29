@@ -112,20 +112,42 @@ pub async fn stream_chat_completion(
         "stream_options": { "include_usage": true },
     });
 
-    let mut req = client.post(&url).json(&body);
-    if let Some(key) = api_key {
-        req = req.bearer_auth(key);
+    let mut resp = None;
+    for attempt in 0..3 {
+        let mut r = client.post(&url).json(&body);
+        if let Some(key) = api_key {
+            r = r.bearer_auth(key);
+        }
+        if url.contains("openrouter.ai") {
+            r = r
+                .header("HTTP-Referer", "https://github.com/maxy618/vexo")
+                .header("X-Title", "vexo");
+        }
+        match r.send().await {
+            Ok(res) => {
+                let st = res.status().as_u16();
+                let transient = matches!(st, 429 | 500 | 502 | 503 | 504);
+                if transient && attempt < 2 {
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        750 * (attempt as u64 + 1),
+                    ))
+                    .await;
+                    continue;
+                }
+                resp = Some(res);
+                break;
+            }
+            Err(e) if attempt < 2 => {
+                let _ = e;
+                tokio::time::sleep(std::time::Duration::from_millis(750 * (attempt as u64 + 1)))
+                    .await;
+            }
+            Err(e) => {
+                return Err(anyhow!(e)).with_context(|| format!("request to {url} failed"));
+            }
+        }
     }
-    if url.contains("openrouter.ai") {
-        req = req
-            .header("HTTP-Referer", "https://github.com/maxy618/vexo")
-            .header("X-Title", "vexo");
-    }
-
-    let resp = req
-        .send()
-        .await
-        .with_context(|| format!("request to {url} failed"))?;
+    let resp = resp.ok_or_else(|| anyhow!("request to {url} failed after retries"))?;
 
     let status = resp.status();
     if !status.is_success() {
