@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0c1017"/>
+      <stop offset="55%" stop-color="#111722"/>
+      <stop offset="100%" stop-color="#0e141d"/>
+    </linearGradient>
+    <radialGradient id="glowCyan" cx="14%" cy="12%" r="46%">
+      <stop offset="0%" stop-color="#56d4dd" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#56d4dd" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowAmber" cx="88%" cy="86%" r="44%">
+      <stop offset="0%" stop-color="#eeba58" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#eeba58" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#303846" opacity="0.45"/>
+    </pattern>
+  </defs>
+
+  <rect width="960" height="520" rx="16" fill="url(#bg)"/>
+  <rect width="960" height="520" rx="16" fill="url(#grid)"/>
+  <rect width="960" height="520" rx="16" fill="url(#glowCyan)"/>
+  <rect width="960" height="520" rx="16" fill="url(#glowAmber)"/>
+  <rect x="1" y="1" width="958" height="518" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
+
+  <text x="32" y="41" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">Five Real Sandboxed Tasks · Observed Live Runs</text>
+  <text x="32" y="62" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">nvidia/nemotron-3.5-super-vl:free via OpenRouter · 5/5 passed · real measured steps, latency, and saved context</text>
+
+  <text x="114" y="98" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">TASK</text>
+  <text x="604" y="98" text-anchor="middle" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">RESULT</text>
+  <text x="724" y="98" text-anchor="end" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">STEPS</text>
+  <text x="804" y="98" text-anchor="end" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">TIME</text>
+  <text x="912" y="98" text-anchor="end" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">CTX SAVED</text>
+
+  <g>
+    <rect x="28" y="110" width="904" height="54" rx="12" fill="#141b25" stroke="#2a3444" stroke-opacity="1" stroke-width="1.2"/>
+    <rect x="28" y="120" width="4" height="34" rx="2" fill="#56d4dd"/>
+    <rect x="44" y="123" width="58" height="20" rx="6" fill="#56d4dd" fill-opacity="0.16" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="73" y="137" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">TIER 1</text>
+    <text x="114" y="132" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Locate auth port</text>
+    <text x="114" y="151" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">services/auth/port.conf  ->  9473 reported (12 tool steps)</text>
+    <rect x="570" y="124" width="68" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.75" stroke-width="1.1"/>
+    <text x="604" y="141" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">PASS</text>
+    <text x="724" y="141" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">12 steps</text>
+    <text x="804" y="141" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">19.4s</text>
+    <text x="912" y="141" text-anchor="end" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">0 KB</text>
+  </g>
+  <g>
+    <rect x="28" y="172" width="904" height="54" rx="12" fill="#141b25" stroke="#2a3444" stroke-opacity="1" stroke-width="1.2"/>
+    <rect x="28" y="182" width="4" height="34" rx="2" fill="#56d392"/>
+    <rect x="44" y="185" width="58" height="20" rx="6" fill="#56d392" fill-opacity="0.16" stroke="#56d392" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="73" y="199" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">TIER 2</text>
+    <text x="114" y="194" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Safe edit and verify</text>
+    <text x="114" y="213" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">calc.py (a - b -> a + b via edit_file)  ->  TEST_PASSED</text>
+    <rect x="570" y="186" width="68" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.75" stroke-width="1.1"/>
+    <text x="604" y="203" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">PASS</text>
+    <text x="724" y="203" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">5 steps</text>
+    <text x="804" y="203" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">10.3s</text>
+    <text x="912" y="203" text-anchor="end" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">0 KB</text>
+  </g>
+  <g>
+    <rect x="28" y="234" width="904" height="54" rx="12" fill="#141b25" stroke="#2a3444" stroke-opacity="1" stroke-width="1.2"/>
+    <rect x="28" y="244" width="4" height="34" rx="2" fill="#6cb6ff"/>
+    <rect x="44" y="247" width="58" height="20" rx="6" fill="#6cb6ff" fill-opacity="0.16" stroke="#6cb6ff" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="73" y="261" text-anchor="middle" fill="#6cb6ff" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">TIER 3</text>
+    <text x="114" y="256" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Context Mode on 3,500-line log</text>
+    <text x="114" y="275" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">ctx_search INDEX  ->  ERR_VAULT_4192, redis-cache-03</text>
+    <rect x="570" y="248" width="68" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.75" stroke-width="1.1"/>
+    <text x="604" y="265" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">PASS</text>
+    <text x="724" y="265" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">6 steps</text>
+    <text x="804" y="265" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">22.5s</text>
+    <text x="912" y="265" text-anchor="end" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">243 KB</text>
+  </g>
+  <g>
+    <rect x="28" y="296" width="904" height="54" rx="12" fill="#141b25" stroke="#2a3444" stroke-opacity="1" stroke-width="1.2"/>
+    <rect x="28" y="306" width="4" height="34" rx="2" fill="#c297ff"/>
+    <rect x="44" y="309" width="58" height="20" rx="6" fill="#c297ff" fill-opacity="0.16" stroke="#c297ff" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="73" y="323" text-anchor="middle" fill="#c297ff" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">TIER 4</text>
+    <text x="114" y="318" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Recursive web research</text>
+    <text x="114" y="337" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">6 web calls + ctx index  ->  ratatui.rs, pure Rust TUI</text>
+    <rect x="570" y="310" width="68" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.75" stroke-width="1.1"/>
+    <text x="604" y="327" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">PASS</text>
+    <text x="724" y="327" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">8 steps</text>
+    <text x="804" y="327" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">23.3s</text>
+    <text x="912" y="327" text-anchor="end" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">9.4 KB</text>
+  </g>
+  <g>
+    <rect x="28" y="358" width="904" height="54" rx="12" fill="#19212e" stroke="#eeba58" stroke-opacity="0.75" stroke-width="1.2"/>
+    <rect x="28" y="368" width="4" height="34" rx="2" fill="#eeba58"/>
+    <rect x="44" y="371" width="58" height="20" rx="6" fill="#eeba58" fill-opacity="0.16" stroke="#eeba58" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="73" y="385" text-anchor="middle" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">TIER 5</text>
+    <text x="114" y="380" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Boss SRE stack (6 bugs + 300 KB log)</text>
+    <text x="114" y="399" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">4 todos tracked  ->  found L2841 &amp; L3112, fixed all 6 checks</text>
+    <rect x="560" y="372" width="88" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.75" stroke-width="1.1"/>
+    <text x="604" y="389" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">PASS 6/6</text>
+    <text x="724" y="389" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">39 steps</text>
+    <text x="804" y="389" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">104.9s</text>
+    <text x="912" y="389" text-anchor="end" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">11.3 KB</text>
+  </g>
+
+  <rect x="28" y="430" width="904" height="52" rx="12" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
+  <text x="48" y="452" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">5 / 5 PASS</text>
+  <text x="48" y="470" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">all tiers green</text>
+
+  <text x="238" y="452" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">70 STEPS</text>
+  <text x="238" y="470" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">file, find, ctx, web, bash, todo</text>
+
+  <text x="517" y="452" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">180.4s TOTAL</text>
+  <text x="517" y="470" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">avg 36.1s per task</text>
+
+  <text x="746" y="452" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">264 KB CTX</text>
+  <text x="746" y="470" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">indexed locally via FTS5</text>
+
+  <text x="32" y="502" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Tier 5 ran 39 steps across 6 files, skipped a decoy log entry, found buried specs at lines 2841 and 3112, and hit 6/6 checks.</text>
+</svg>

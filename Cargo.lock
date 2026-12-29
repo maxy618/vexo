@@ -2759,7 +2759,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vexo-cli"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -2771,7 +2771,7 @@ dependencies = [
 
 [[package]]
 name = "vexo-core"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2795,8 +2795,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "vexo-fx"
+version = "0.0.4"
+dependencies = [
+ "ratatui",
+ "vexo-protocol",
+]
+
+[[package]]
 name = "vexo-protocol"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "serde",
  "tokio",
@@ -2804,14 +2812,16 @@ dependencies = [
 
 [[package]]
 name = "vexo-tui"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "anyhow",
  "crossterm",
  "ratatui",
+ "serde_json",
  "tokio",
  "unicode-width",
  "vexo-core",
+ "vexo-fx",
  "vexo-protocol",
 ]
 

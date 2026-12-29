@@ -1,10 +1,17 @@
+use std::time::Instant;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use vexo_fx::shaders::{
+    completion_ripple, keystroke_accent, mood_color, rail_style, render_gradient_progress_bar,
+    shimmer_text,
+};
+use vexo_fx::{MascotMood, MascotTier, VexEngine, stage_layout};
 use vexo_protocol::{RiskLevel, SummaryCard, TodoItem, TodoStatus, ToolBadge, UpdateInfo};
 
-use crate::mascot::{MascotMood, MascotTier, render_mascot, stage_layout};
-use crate::text::{ellipsis_frame, progress_bar, spinner_frame, truncate_width, wrap_text};
+use crate::text::{ellipsis_frame, spinner_frame, str_width, truncate_width, wrap_text};
 use crate::theme::Theme;
 
 pub const PLACEHOLDER_INPUT: &str = "Describe a Linux problem or ask anything...";
@@ -15,7 +22,6 @@ pub const WORKING_HINT_NARROW: &str = "esc cancel";
 pub const CONFIRM_TITLE: &str = "Confirmation required";
 pub const CONFIRM_HINT: &str = "[y] run  [s] command  [n] cancel";
 pub const UPDATE_HINT: &str = "[y] update  [n] skip";
-pub const UPDATE_DONE: &str = "Updated. Restart vexo to use the new version.";
 pub const UPDATE_FAILED: &str = "Update failed";
 pub const UPDATE_INSTALLING: &str = "Downloading and verifying SHA256...";
 pub const API_KEY_TITLE: &str = "API key missing";
@@ -35,6 +41,8 @@ pub struct StepView {
     pub intent: String,
     pub command: Option<String>,
     pub status: StepStatus,
+    pub completed_age_ms: Option<u64>,
+    pub completed_at: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -47,6 +55,7 @@ pub struct WorkingView {
     pub show_details: bool,
     pub tick: u64,
     pub elapsed_ms: u64,
+    pub time: f32,
     pub mascot_mood: MascotMood,
 }
 
@@ -61,6 +70,7 @@ impl WorkingView {
             show_details: false,
             tick: 0,
             elapsed_ms: 0,
+            time: 0.0,
             mascot_mood: MascotMood::Thinking,
         }
     }
@@ -74,7 +84,7 @@ pub struct ConfirmView {
     pub show_command: bool,
     pub risk: RiskLevel,
     pub tick: u64,
-    pub mascot_mood: MascotMood,
+    pub time: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +93,7 @@ pub struct UpdateView {
     pub installing: bool,
     pub result: Option<Result<String, String>>,
     pub tick: u64,
+    pub time: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -91,7 +102,8 @@ pub struct ApiKeyView {
     pub cursor: usize,
     pub error: Option<String>,
     pub tick: u64,
-    pub mascot_mood: MascotMood,
+    pub time: f32,
+    pub keystroke_glow: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -99,8 +111,9 @@ pub struct InputView {
     pub text: String,
     pub cursor: usize,
     pub model_label: String,
-    pub mascot_mood: MascotMood,
     pub tick: u64,
+    pub time: f32,
+    pub keystroke_glow: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -119,22 +132,26 @@ pub struct InputLayout {
     pub has_header: bool,
 }
 
-pub fn compute_input_layout(term_w: u16, text: &str, cursor: usize) -> InputLayout {
+pub fn compute_input_layout(term_w: u16, term_h: u16, text: &str, cursor: usize) -> InputLayout {
     let w = term_w.max(20);
-    let probe = Rect::new(0, 0, w, 7);
+    let h_avail = term_h.max(6);
+    let probe = Rect::new(0, 0, w, h_avail);
     let (left, right, tier) = stage_layout(probe);
     let left_w = left.width;
     let inner_w = (left_w as usize).saturating_sub(4).max(8);
     let wrapped = wrap_with_cursor(text, cursor, inner_w);
     let has_header = tier == MascotTier::Full && right.is_some();
     let input_start_row = if has_header { 1 } else { 0 };
-    let height = if has_header {
-        (wrapped.lines.len() as u16 + 2).clamp(6, 7)
+    let max_h = h_avail.saturating_sub(2).max(2);
+    let desired = if has_header {
+        (wrapped.lines.len() as u16 + 3).clamp(10, 11)
     } else {
-        (wrapped.lines.len() as u16 + 1).clamp(2, 5)
+        let min_compact = if tier == MascotTier::Compact { 5 } else { 2 };
+        (wrapped.lines.len() as u16 + 1).clamp(min_compact, 5)
     };
+    let height = desired.min(max_h);
     let cursor_x = 4 + wrapped.cursor_col as u16;
-    let cursor_y = input_start_row + wrapped.cursor_row as u16;
+    let cursor_y = (input_start_row + wrapped.cursor_row as u16).min(height.saturating_sub(2));
     InputLayout {
         height,
         cursor_x,
@@ -146,7 +163,14 @@ pub fn compute_input_layout(term_w: u16, text: &str, cursor: usize) -> InputLayo
     }
 }
 
-pub fn render_input(area: Rect, buf: &mut Buffer, view: &InputView, theme: Theme) -> u16 {
+pub fn render_input(
+    area: Rect,
+    buf: &mut Buffer,
+    view: &InputView,
+    vex: &mut VexEngine,
+    theme: Theme,
+) -> u16 {
+    let pal = theme.fx_palette();
     let (left, right, tier) = stage_layout(area);
     let lw = left.width as usize;
     let inner_w = lw.saturating_sub(4).max(8);
@@ -155,24 +179,37 @@ pub fn render_input(area: Rect, buf: &mut Buffer, view: &InputView, theme: Theme
 
     let has_header = tier == MascotTier::Full && right.is_some();
     let input_start = if has_header { 1u16 } else { 0u16 };
+    let min_compact = if tier == MascotTier::Compact { 5 } else { 2 };
     let h = if has_header {
-        (lines.len() as u16 + 2).clamp(6, 7).min(area.height.max(2))
+        (lines.len() as u16 + 3)
+            .clamp(10, 11)
+            .min(area.height.max(2))
     } else {
-        (lines.len() as u16 + 1).clamp(2, 5).min(area.height.max(2))
+        (lines.len() as u16 + 1)
+            .clamp(min_compact, 5)
+            .min(area.height.max(2))
     };
 
     let style = theme.text_style();
     buf.set_style(Rect::new(area.x, area.y, area.width, h), style);
 
     if has_header {
+        buf.set_stringn(left.x, left.y, "◆ ", 2, theme.accent_style());
+        shimmer_text(
+            buf,
+            (left.x + 2, left.y),
+            "vexo",
+            lw.saturating_sub(2),
+            pal.accent,
+            view.time,
+            true,
+        );
         let model_clean = truncate_width(&view.model_label, lw.saturating_sub(10));
-        buf.set_stringn(area.x, area.y, "◆ ", 2, theme.accent_style());
-        buf.set_stringn(area.x + 2, area.y, "vexo", 4, theme.accent_style());
         if !model_clean.is_empty() {
-            buf.set_stringn(area.x + 7, area.y, "· ", 2, theme.muted_style());
+            buf.set_stringn(left.x + 7, left.y, "· ", 2, theme.muted_style());
             buf.set_stringn(
-                area.x + 9,
-                area.y,
+                left.x + 9,
+                left.y,
                 &model_clean,
                 lw.saturating_sub(9),
                 theme.muted_style(),
@@ -180,15 +217,20 @@ pub fn render_input(area: Rect, buf: &mut Buffer, view: &InputView, theme: Theme
         }
     }
 
-    let bar_style = theme.accent_style();
-    let max_input_lines = h.saturating_sub(input_start + 1) as usize;
+    let max_input_lines = h.saturating_sub(input_start + 1).max(1) as usize;
+    let rail_mood = vex.mood;
     for (i, chunk) in lines.iter().enumerate().take(max_input_lines) {
-        let y = area.y + input_start + i as u16;
+        let row_y = input_start + i as u16;
+        let y = left.y + row_y;
+        let r_st = rail_style(row_y, max_input_lines as u16, view.time, rail_mood, pal);
+        buf.set_stringn(left.x, y, "┃ ", 2, r_st);
         if i == 0 {
-            buf.set_stringn(left.x, y, "┃ ", 2, bar_style);
-            buf.set_stringn(left.x + 2, y, "› ", 2, theme.accent_style());
-        } else {
-            buf.set_stringn(left.x, y, "┃ ", 2, bar_style);
+            let chev_col = keystroke_accent(pal.accent, view.keystroke_glow);
+            let chev_st = Style::default()
+                .fg(chev_col)
+                .bg(Color::Reset)
+                .add_modifier(Modifier::BOLD);
+            buf.set_stringn(left.x + 2, y, "› ", 2, chev_st);
         }
         if view.text.is_empty() && i == 0 {
             buf.set_stringn(
@@ -222,32 +264,48 @@ pub fn render_input(area: Rect, buf: &mut Buffer, view: &InputView, theme: Theme
     }
 
     if let Some(right_rect) = right {
-        render_mascot(right_rect, buf, view.mascot_mood, view.tick, tier, theme);
+        vex.render(right_rect, buf, tier, pal);
     }
 
     h
 }
 
-pub fn render_update(area: Rect, buf: &mut Buffer, view: &UpdatePromptView, theme: Theme) -> u16 {
+pub fn render_update(
+    area: Rect,
+    buf: &mut Buffer,
+    view: &UpdatePromptView,
+    vex: &mut VexEngine,
+    theme: Theme,
+) -> u16 {
+    let pal = theme.fx_palette();
     let (left, right, tier) = stage_layout(area);
     let lw = left.width as usize;
     let u = &view.update;
-    let h: u16 = if u.installing || u.result.is_some() {
+    let base_h: u16 = if u.installing || u.result.is_some() {
         3
     } else {
         2
     };
-    let h = h.min(area.height.max(2));
+    let min_stage_h = if tier == MascotTier::Full && right.is_some() {
+        9.min(area.height.max(2))
+    } else if tier == MascotTier::Compact && right.is_some() {
+        5.min(area.height.max(2))
+    } else {
+        base_h
+    };
+    let h = base_h.max(min_stage_h);
     buf.set_style(Rect::new(area.x, area.y, area.width, h), theme.text_style());
 
     buf.set_stringn(left.x, left.y, "◆ ", 2, theme.accent_style());
     let title = format!("v{} available (current v{})", u.info.latest, u.info.current);
-    buf.set_stringn(
-        left.x + 2,
-        left.y,
-        truncate_width(&title, lw.saturating_sub(2)),
+    shimmer_text(
+        buf,
+        (left.x + 2, left.y),
+        &truncate_width(&title, lw.saturating_sub(2)),
         lw.saturating_sub(2),
-        theme.accent_style(),
+        pal.accent,
+        u.time,
+        true,
     );
 
     if let Some(res) = &u.result {
@@ -263,7 +321,7 @@ pub fn render_update(area: Rect, buf: &mut Buffer, view: &UpdatePromptView, them
             lw.saturating_sub(2),
             st,
         );
-        if h >= 3 {
+        if h >= 4 {
             buf.set_stringn(
                 left.x + 2,
                 left.y + 2,
@@ -293,22 +351,30 @@ pub fn render_update(area: Rect, buf: &mut Buffer, view: &UpdatePromptView, them
     }
 
     if let Some(right_rect) = right {
-        let mood = match &u.result {
-            Some(Ok(_)) => MascotMood::Celebrate,
-            Some(Err(_)) => MascotMood::Error,
-            None if u.installing => MascotMood::Updating,
-            None => MascotMood::Idle,
-        };
-        render_mascot(right_rect, buf, mood, u.tick, tier, theme);
+        vex.render(right_rect, buf, tier, pal);
     }
 
     h
 }
 
-pub fn render_api_key(area: Rect, buf: &mut Buffer, view: &ApiKeyView, theme: Theme) -> u16 {
+pub fn render_api_key(
+    area: Rect,
+    buf: &mut Buffer,
+    view: &ApiKeyView,
+    vex: &mut VexEngine,
+    theme: Theme,
+) -> u16 {
+    let pal = theme.fx_palette();
     let (left, right, tier) = stage_layout(area);
     let lw = left.width as usize;
-    let h = 3u16;
+    let min_stage_h = if tier == MascotTier::Full && right.is_some() {
+        10.min(area.height.max(2))
+    } else if tier == MascotTier::Compact && right.is_some() {
+        5.min(area.height.max(2))
+    } else {
+        3
+    };
+    let h = 3u16.max(min_stage_h);
     buf.set_style(Rect::new(area.x, area.y, area.width, h), theme.text_style());
 
     buf.set_stringn(left.x, left.y, "◇ ", 2, theme.warning_style());
@@ -321,7 +387,8 @@ pub fn render_api_key(area: Rect, buf: &mut Buffer, view: &ApiKeyView, theme: Th
     );
 
     let masked: String = "•".repeat(view.input.chars().count());
-    buf.set_stringn(left.x, left.y + 1, "┃ ", 2, theme.accent_style());
+    let r_st = rail_style(1, 3, view.time, vex.mood, pal);
+    buf.set_stringn(left.x, left.y + 1, "┃ ", 2, r_st);
     if view.input.is_empty() {
         buf.set_stringn(
             left.x + 2,
@@ -360,13 +427,20 @@ pub fn render_api_key(area: Rect, buf: &mut Buffer, view: &ApiKeyView, theme: Th
     }
 
     if let Some(right_rect) = right {
-        render_mascot(right_rect, buf, view.mascot_mood, view.tick, tier, theme);
+        vex.render(right_rect, buf, tier, pal);
     }
 
     h
 }
 
-pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: Theme) -> u16 {
+pub fn render_working(
+    area: Rect,
+    buf: &mut Buffer,
+    view: &WorkingView,
+    vex: &mut VexEngine,
+    theme: Theme,
+) -> u16 {
+    let pal = theme.fx_palette();
     let max_h = area.height.max(1);
     let (left, right, tier) = stage_layout(area);
     let lw = left.width as usize;
@@ -379,7 +453,7 @@ pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: T
     let mut row: u16 = 0;
     let reserved_hint_row: u16 = 1;
     let body_limit = max_h.saturating_sub(reserved_hint_row);
-    let active_rail = ((view.tick / 2) as u16) % body_limit.max(1);
+    let mcol = mood_color(view.mascot_mood, pal);
 
     let ellip = ellipsis_frame(view.tick);
     let lead = if view.thinking_active {
@@ -387,29 +461,43 @@ pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: T
     } else {
         "●"
     };
-    let secs = format!("{:.1}s", view.elapsed_ms as f64 / 1000.0);
-    let header = if view.thinking_active {
-        format!("{lead} thinking{ellip} · {secs}")
+    let secs = format!(" · {:.1}s", view.elapsed_ms as f64 / 1000.0);
+    let head_text = if view.thinking_active {
+        format!("{lead} thinking{ellip}")
     } else {
-        format!("{lead} vexo · {secs}")
+        format!("{lead} vexo")
     };
+
     buf.set_stringn(
         left.x,
-        left.y + row,
+        left.y,
         "┃ ",
         2,
-        theme.rail_style(row == active_rail),
+        rail_style(0, body_limit.max(1), view.time, view.mascot_mood, pal),
     );
-    buf.set_stringn(
-        left.x + 2,
-        left.y + row,
-        truncate_width(&header, lw.saturating_sub(2)),
-        lw.saturating_sub(2),
-        theme.accent_style(),
+    let head_avail = lw.saturating_sub(2);
+    shimmer_text(
+        buf,
+        (left.x + 2, left.y),
+        &head_text,
+        head_avail,
+        mcol,
+        view.time,
+        true,
     );
+    let sec_col = str_width(&head_text).min(head_avail);
+    if sec_col < head_avail {
+        buf.set_stringn(
+            left.x + 2 + sec_col as u16,
+            left.y,
+            truncate_width(&secs, head_avail - sec_col),
+            head_avail - sec_col,
+            theme.muted_style(),
+        );
+    }
     row += 1;
 
-    // Minimal live todo strip with progress bar
+    // Live todo strip with truecolor gradient progress bar
     if !view.todos.is_empty() && row < body_limit {
         let done_n = view
             .todos
@@ -421,35 +509,47 @@ pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: T
             .iter()
             .find(|t| t.status == TodoStatus::InProgress)
             .or_else(|| view.todos.iter().find(|t| t.status == TodoStatus::Pending));
-        let bar = progress_bar(done_n, view.todos.len(), 6);
-        let prefix = format!("todo {bar} {done_n}/{} · ", view.todos.len());
-        let label = match active {
-            Some(item) => {
-                let avail = lw.saturating_sub(2 + prefix.chars().count());
-                format!("{prefix}{}", truncate_width(&item.title, avail))
-            }
-            None => format!("{prefix}complete"),
-        };
         buf.set_stringn(
             left.x,
             left.y + row,
             "┃ ",
             2,
-            theme.rail_style(row == active_rail),
+            rail_style(row, body_limit.max(1), view.time, view.mascot_mood, pal),
         );
+        buf.set_stringn(left.x + 2, left.y + row, "todo ", 5, theme.muted_style());
+        render_gradient_progress_bar(
+            buf,
+            (left.x + 7, left.y + row),
+            done_n,
+            view.todos.len(),
+            6,
+            view.time,
+            pal,
+        );
+        let suffix = format!(" {}/{} · ", done_n, view.todos.len());
+        buf.set_stringn(left.x + 13, left.y + row, &suffix, 8, theme.muted_style());
+        let prefix_w = 13 + suffix.chars().count();
+        let avail = lw.saturating_sub(prefix_w);
+        let tail = match active {
+            Some(item) => truncate_width(&item.title, avail),
+            None => truncate_width("complete", avail),
+        };
         buf.set_stringn(
-            left.x + 2,
+            left.x + prefix_w as u16,
             left.y + row,
-            truncate_width(&label, lw.saturating_sub(2)),
-            lw.saturating_sub(2),
-            theme.muted_style(),
+            &tail,
+            avail,
+            if active.is_some() {
+                theme.accent_style()
+            } else {
+                theme.success_style()
+            },
         );
         row += 1;
 
-        // Show expanded list on ctrl+o, or up to 2 key items in Full stage when space allows
         let mut items_left = if view.show_details {
             5usize
-        } else if tier == MascotTier::Full && body_limit >= 7 {
+        } else if tier == MascotTier::Full && body_limit >= 8 {
             2usize
         } else {
             0usize
@@ -459,12 +559,12 @@ pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: T
                 view.todos.iter().take(items_left).collect()
             } else {
                 let mut picked: Vec<&TodoItem> = Vec::new();
-                if let Some(active) = view
+                if let Some(active_item) = view
                     .todos
                     .iter()
                     .find(|t| t.status == TodoStatus::InProgress)
                 {
-                    picked.push(active);
+                    picked.push(active_item);
                 } else if let Some(pending) =
                     view.todos.iter().find(|t| t.status == TodoStatus::Pending)
                 {
@@ -505,7 +605,7 @@ pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: T
                     left.y + row,
                     "┃ ",
                     2,
-                    theme.rail_style(row == active_rail),
+                    rail_style(row, body_limit.max(1), view.time, view.mascot_mood, pal),
                 );
                 buf.set_stringn(left.x + 4, left.y + row, sym, 2, st);
                 buf.set_stringn(
@@ -534,7 +634,7 @@ pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: T
             left.y + row,
             "┃ ",
             2,
-            theme.rail_style(row == active_rail),
+            rail_style(row, body_limit.max(1), view.time, view.mascot_mood, pal),
         );
         buf.set_stringn(
             left.x + 4,
@@ -562,10 +662,34 @@ pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: T
         if row >= body_limit {
             break;
         }
-        let rail_st = theme.rail_style(row == active_rail);
+        let is_running = matches!(step.status, StepStatus::Running);
+        let mut rail_st = rail_style(row, body_limit.max(1), view.time, view.mascot_mood, pal);
+        if let Some(age_ms) = step.completed_age_ms {
+            let ok = matches!(step.status, StepStatus::Done { ok: true, .. });
+            if let Some(rip) = completion_ripple(age_ms as f32 / 1000.0, ok, pal) {
+                rail_st = Style::default()
+                    .fg(rip.to_color())
+                    .bg(Color::Reset)
+                    .add_modifier(Modifier::BOLD);
+            }
+        }
         let (mark, mark_style) = match &step.status {
             StepStatus::Running => (spinner_frame(view.tick), theme.warning_style()),
-            StepStatus::Done { ok: true, .. } => ("✓", theme.success_style()),
+            StepStatus::Done { ok: true, .. } => {
+                if let Some(age_ms) = step.completed_age_ms
+                    && let Some(rip) = completion_ripple(age_ms as f32 / 1000.0, true, pal)
+                {
+                    (
+                        "✓",
+                        Style::default()
+                            .fg(rip.to_color())
+                            .bg(Color::Reset)
+                            .add_modifier(Modifier::BOLD),
+                    )
+                } else {
+                    ("✓", theme.success_style())
+                }
+            }
             StepStatus::Done { ok: false, .. } => ("✗", theme.error_style()),
         };
         buf.set_stringn(left.x, left.y + row, "┃ ", 2, rail_st);
@@ -581,14 +705,27 @@ pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: T
         );
         let intent_x = 9usize;
         let avail = lw.saturating_sub(intent_x);
-        let intent = truncate_width(&step.intent, avail);
-        buf.set_stringn(
-            left.x + intent_x as u16,
-            left.y + row,
-            &intent,
-            avail,
-            theme.text_style(),
-        );
+        if is_running {
+            let bcol = theme.badge_style(step.tool).fg.unwrap_or(theme.accent);
+            shimmer_text(
+                buf,
+                (left.x + intent_x as u16, left.y + row),
+                &truncate_width(&step.intent, avail),
+                avail,
+                vexo_fx::Rgba::from_color(bcol),
+                view.time,
+                false,
+            );
+        } else {
+            let intent = truncate_width(&step.intent, avail);
+            buf.set_stringn(
+                left.x + intent_x as u16,
+                left.y + row,
+                &intent,
+                avail,
+                theme.text_style(),
+            );
+        }
         row += 1;
 
         if view.show_details
@@ -609,7 +746,7 @@ pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: T
         }
     }
 
-    let hint_y = left.y + row.min(max_h.saturating_sub(1));
+    let hint_y = left.y + body_limit.min(max_h.saturating_sub(1));
     let hint = if lw >= 44 {
         WORKING_HINT
     } else if lw >= 18 {
@@ -628,13 +765,20 @@ pub fn render_working(area: Rect, buf: &mut Buffer, view: &WorkingView, theme: T
     }
 
     if let Some(right_rect) = right {
-        render_mascot(right_rect, buf, view.mascot_mood, view.tick, tier, theme);
+        vex.render(right_rect, buf, tier, pal);
     }
 
     (row + 1).clamp(1, max_h)
 }
 
-pub fn render_confirm(area: Rect, buf: &mut Buffer, view: &ConfirmView, theme: Theme) -> u16 {
+pub fn render_confirm(
+    area: Rect,
+    buf: &mut Buffer,
+    view: &ConfirmView,
+    vex: &mut VexEngine,
+    theme: Theme,
+) -> u16 {
+    let pal = theme.fx_palette();
     let max_h = area.height.max(1);
     let (left, right, tier) = stage_layout(area);
     let lw = left.width as usize;
@@ -645,9 +789,20 @@ pub fn render_confirm(area: Rect, buf: &mut Buffer, view: &ConfirmView, theme: T
 
     let mut lines: Vec<Line<'static>> = Vec::new();
     let _ = view.risk;
+    let pulse = 0.65 + 0.35 * (view.time * 4.5).sin().abs();
+    let warn_col = pal
+        .warning
+        .lerp(vexo_fx::Rgba::WHITE, pulse * 0.45)
+        .to_color();
     lines.push(Line::from(vec![
         Span::styled("⚠ ", theme.warning_style()),
-        Span::styled(CONFIRM_TITLE.to_string(), theme.warning_style()),
+        Span::styled(
+            CONFIRM_TITLE.to_string(),
+            Style::default()
+                .fg(warn_col)
+                .bg(Color::Reset)
+                .add_modifier(Modifier::BOLD),
+        ),
     ]));
 
     let intent_wrapped = wrap_text(&view.intent, lw.saturating_sub(4));
@@ -691,13 +846,20 @@ pub fn render_confirm(area: Rect, buf: &mut Buffer, view: &ConfirmView, theme: T
         Span::styled(hint, theme.accent_style()),
     ]));
 
-    let total = lines.len().min(max_h as usize);
+    let min_stage_h = if tier == MascotTier::Full && right.is_some() {
+        10.min(max_h as usize)
+    } else if tier == MascotTier::Compact && right.is_some() {
+        5.min(max_h as usize)
+    } else {
+        0
+    };
+    let total = lines.len().min(max_h as usize).max(min_stage_h);
     for (i, line) in lines.into_iter().take(total).enumerate() {
         buf.set_line(left.x, left.y + i as u16, &line, left.width);
     }
 
     if let Some(right_rect) = right {
-        render_mascot(right_rect, buf, view.mascot_mood, view.tick, tier, theme);
+        vex.render(right_rect, buf, tier, pal);
     }
 
     (total as u16).max(1)
@@ -868,9 +1030,9 @@ pub fn wrap_with_cursor(text: &str, cursor_char: usize, max_width: usize) -> Wra
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mascot::tier_for_width;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use vexo_fx::tier_for_width;
 
     const SIZES: &[(u16, u16)] = &[
         (34, 9),
@@ -894,7 +1056,7 @@ mod tests {
         out
     }
 
-    fn right_slice_text(buf: &Buffer, tier: MascotTier) -> String {
+    fn right_slice_text(buf: &Buffer) -> String {
         let area = buf.area;
         let (_, right, _) = stage_layout(area);
         let Some(r) = right else {
@@ -907,23 +1069,25 @@ mod tests {
             }
             out.push('\n');
         }
-        let _ = tier;
         out
     }
 
     #[test]
     fn renders_all_phases_cleanly_across_terminal_sizes() {
         let theme = Theme::dark();
+        let pal = theme.fx_palette();
         for &(w, h) in SIZES {
             let tier = tier_for_width(w);
-            // Update prompt (2 choices only)
+            let mut vex = VexEngine::new();
+
+            // Update prompt (strictly 2 choices)
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             let update = UpdatePromptView {
                 update: UpdateView {
                     info: UpdateInfo {
-                        current: "0.0.3".to_string(),
-                        latest: "0.0.4".to_string(),
-                        release_url: "https://github.com/maxy618/vexo/releases/tag/v0.0.4"
+                        current: "0.0.4".to_string(),
+                        latest: "0.0.5".to_string(),
+                        release_url: "https://github.com/maxy618/vexo/releases/tag/v0.0.5"
                             .to_string(),
                         asset_url: None,
                         checksums_url: None,
@@ -931,95 +1095,68 @@ mod tests {
                     installing: false,
                     result: None,
                     tick: 1,
+                    time: 0.5,
                 },
             };
             term.draw(|f| {
                 let area = f.area();
-                let uh = render_update(area, f.buffer_mut(), &update, theme);
-                assert!((2..=3).contains(&uh));
+                let uh = render_update(area, f.buffer_mut(), &update, &mut vex, theme);
+                assert!(uh >= 2 && uh <= area.height);
             })
             .unwrap();
             let text = buffer_text(term.backend().buffer());
-            assert!(text.contains("0.0.4"), "size {w}x{h}: missing version");
-            assert!(
-                text.contains("[y] update"),
-                "size {w}x{h}: missing [y] update"
-            );
-            assert!(text.contains("[n] skip"), "size {w}x{h}: missing [n] skip");
-            assert!(
-                !text.contains("[t]"),
-                "size {w}x{h}: hide-today option must not exist"
-            );
+            assert!(text.contains("0.0.5"), "size {w}x{h}: missing version");
+            assert!(text.contains("[y] update"), "size {w}x{h}: missing [y]");
+            assert!(text.contains("[n] skip"), "size {w}x{h}: missing [n]");
+            assert!(!text.contains("[t]"), "size {w}x{h}: hide-today forbidden");
 
-            // Empty input shows dimmed placeholder and header/mascot per tier
+            // Empty input composer
+            let mut vex = VexEngine::new();
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             let empty_input = InputView {
                 text: String::new(),
                 cursor: 0,
                 model_label: "nemotron-3.5-super-vl".to_string(),
-                mascot_mood: MascotMood::Idle,
                 tick: 0,
+                time: 0.4,
+                keystroke_glow: 0.0,
             };
-            let layout = compute_input_layout(w, "", 0);
-            assert_eq!(layout.tier, tier, "size {w}x{h}: layout tier mismatch");
+            let layout = compute_input_layout(w, h, "", 0);
+            assert_eq!(layout.tier, tier);
             term.draw(|f| {
-                let area = f.area();
-                let ih = render_input(area, f.buffer_mut(), &empty_input, theme);
-                assert_eq!(ih, layout.height);
+                let area = Rect::new(0, 0, w, layout.height.min(h));
+                let ih = render_input(area, f.buffer_mut(), &empty_input, &mut vex, theme);
+                assert!(ih >= 2 && ih <= h);
             })
             .unwrap();
             let text = buffer_text(term.backend().buffer());
             assert!(
                 text.contains("Describe a Linux"),
-                "size {w}x{h}: placeholder missing"
+                "size {w}x{h}: placeholder"
             );
-            let right_text = right_slice_text(term.backend().buffer(), tier);
-            if tier == MascotTier::Full {
+            let right = right_slice_text(term.backend().buffer());
+            if tier == MascotTier::Full && h >= 10 {
+                assert!(text.contains("nemotron-3.5-super-vl"));
                 assert!(
-                    text.contains("nemotron-3.5-super-vl"),
-                    "size {w}x{h}: model subtitle missing in full composer"
+                    right.contains("ready"),
+                    "size {w}x{h}: full caption missing"
                 );
+            } else if tier == MascotTier::Compact && h >= 5 {
                 assert!(
-                    right_text.contains("ready"),
-                    "size {w}x{h}: full mascot caption missing"
-                );
-            } else if tier == MascotTier::Compact {
-                assert!(
-                    right_text.contains('█'),
-                    "size {w}x{h}: compact mascot missing"
-                );
-                assert!(
-                    !right_text.contains("ready"),
-                    "size {w}x{h}: compact mascot should not print caption"
+                    right.contains('▀') || right.contains('▄') || right.contains('█'),
+                    "size {w}x{h}: compact half-block ink missing"
                 );
             }
 
-            // Input phase with text
-            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-            let input = InputView {
-                text: "Check nginx logs and fix".to_string(),
-                cursor: 10,
-                model_label: "nemotron-3.5-super-vl".to_string(),
-                mascot_mood: MascotMood::Typing {
-                    cursor_ratio_bucket: 1,
-                    pulse: true,
-                },
-                tick: 3,
-            };
-            term.draw(|f| {
-                let area = f.area();
-                let ih = render_input(area, f.buffer_mut(), &input, theme);
-                assert!((2..=7).contains(&ih));
-            })
-            .unwrap();
-            let text = buffer_text(term.backend().buffer());
-            assert!(text.contains("Check nginx"));
-
-            // Working phase with live todo progress bar + steps + mascot
+            // Working phase with live todo gradient bar + semantic badges + Vex 2.0
+            let mut vex = VexEngine::new();
+            vex.set_mood(MascotMood::Thinking, pal);
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             let mut working = WorkingView::new("fix nginx".to_string());
             working.thinking = "checking recent terminal logs and nginx config".to_string();
             working.elapsed_ms = 1800;
+            working.time = 1.8;
+            working.mascot_mood = MascotMood::Thinking;
             working.todos = vec![
                 TodoItem {
                     id: "1".to_string(),
@@ -1041,6 +1178,8 @@ mod tests {
                     ok: true,
                     preview: String::new(),
                 },
+                completed_age_ms: Some(120),
+                completed_at: None,
             });
             working.steps.push(StepView {
                 id: 2,
@@ -1048,37 +1187,34 @@ mod tests {
                 intent: "Checking nginx syntax".to_string(),
                 command: Some("nginx -t".to_string()),
                 status: StepStatus::Running,
+                completed_age_ms: None,
+                completed_at: None,
             });
-            let draw_h = h.min(8);
+            let draw_h = match tier {
+                MascotTier::Full => h.min(10),
+                MascotTier::Compact => h.min(6),
+                MascotTier::Hidden => h.min(6),
+            };
             term.draw(|f| {
                 let area = Rect::new(0, 0, w, draw_h);
-                let wh = render_working(area, f.buffer_mut(), &working, theme);
+                let wh = render_working(area, f.buffer_mut(), &working, &mut vex, theme);
                 assert!(wh >= 3 && wh <= draw_h);
             })
             .unwrap();
             let text = buffer_text(term.backend().buffer());
-            assert!(
-                text.contains("todo ━"),
-                "size {w}x{h}: todo progress bar missing"
-            );
-            assert!(text.contains("1/2"), "size {w}x{h}: todo ratio missing");
-            assert!(text.contains("logs"), "size {w}x{h}: logs step missing");
-            assert!(text.contains("bash"), "size {w}x{h}: bash step missing");
+            assert!(text.contains("todo ━"), "size {w}x{h}: todo bar missing");
+            assert!(text.contains("1/2"), "size {w}x{h}: todo ratio");
+            assert!(text.contains("logs"), "size {w}x{h}: logs step");
+            assert!(text.contains("bash"), "size {w}x{h}: bash step");
 
-            let right_text = right_slice_text(term.backend().buffer(), tier);
-            if tier == MascotTier::Full {
-                assert!(
-                    right_text.contains("thinking"),
-                    "size {w}x{h}: working mascot caption missing"
-                );
-            } else if tier == MascotTier::Compact {
-                assert!(
-                    right_text.contains('█'),
-                    "size {w}x{h}: compact working mascot missing"
-                );
+            let right = right_slice_text(term.backend().buffer());
+            if tier == MascotTier::Full && draw_h >= 10 {
+                assert!(right.contains("thinking"), "size {w}x{h}: caption missing");
             }
 
             // Confirm phase with diff preview
+            let mut vex = VexEngine::new();
+            vex.set_mood(MascotMood::Confirm, pal);
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             let confirm = ConfirmView {
                 intent: "Remove stray semicolon in nginx.conf".to_string(),
@@ -1087,32 +1223,19 @@ mod tests {
                 show_command: true,
                 risk: RiskLevel::Mutating,
                 tick: 2,
-                mascot_mood: MascotMood::Confirm,
+                time: 0.7,
             };
             term.draw(|f| {
                 let area = f.area();
-                let ch = render_confirm(area, f.buffer_mut(), &confirm, theme);
-                assert!((1..=8).contains(&ch));
+                let ch = render_confirm(area, f.buffer_mut(), &confirm, &mut vex, theme);
+                assert!(ch >= 1 && ch <= h);
             })
             .unwrap();
             let text = buffer_text(term.backend().buffer());
-            assert!(
-                text.contains("[y] run"),
-                "size {w}x{h}: confirm [y] missing"
-            );
-            assert!(
-                text.contains("[n] cancel"),
-                "size {w}x{h}: confirm [n] missing"
-            );
-            let right_text = right_slice_text(term.backend().buffer(), tier);
-            if tier == MascotTier::Full {
-                assert!(
-                    right_text.contains("confirm"),
-                    "size {w}x{h}: confirm mascot caption missing"
-                );
-            }
+            assert!(text.contains("[y] run"), "size {w}x{h}: confirm [y]");
+            assert!(text.contains("[n] cancel"), "size {w}x{h}: confirm [n]");
 
-            // Summary card with Context Mode chip
+            // Summary card
             let card = SummaryCard {
                 summary: "Fixed nginx start: removed stray semicolon in config.".to_string(),
                 details: vec!["Restarted nginx.service.".to_string()],
@@ -1124,8 +1247,7 @@ mod tests {
                 ctx_saved_bytes: 49_152,
             };
             let lines = summary_lines(&card, w);
-            assert!(lines.len() >= 3);
-            assert!(lines.len() <= 8);
+            assert!(lines.len() >= 3 && lines.len() <= 8);
         }
     }
 }

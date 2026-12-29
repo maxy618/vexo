@@ -108,4 +108,29 @@ impl Theme {
     pub fn mascot_dim_style(self) -> Style {
         Style::default().fg(self.mascot_dim).bg(self.bg)
     }
+
+    pub fn fx_palette(self) -> vexo_fx::FxPalette {
+        use vexo_fx::Rgba;
+        vexo_fx::FxPalette {
+            accent: Rgba::from_color(self.accent),
+            success: Rgba::from_color(self.success),
+            warning: Rgba::from_color(self.warning),
+            error: Rgba::from_color(self.error),
+            web: Rgba::from_color(self.web_badge),
+            file: Rgba::from_color(self.file_badge),
+            find: Rgba::from_color(self.find_badge),
+            text: Rgba::from_color(self.text),
+            muted: Rgba::from_color(self.muted),
+            dim: Rgba::from_color(self.dim),
+            rail_dim: Rgba::from_color(self.rail_dim),
+            shell_hi: Rgba::from_rgb(224, 244, 255),
+            shell_mid: Rgba::from_rgb(154, 200, 226),
+            shell_lo: Rgba::from_rgb(62, 95, 124),
+            shell_rim: Rgba::from_rgb(34, 52, 70),
+            shell_spec: Rgba::from_rgb(246, 252, 255),
+            visor_bg: Rgba::from_rgb(9, 15, 26),
+            visor_rim: Rgba::from_rgb(48, 70, 96),
+            visor_gloss: Rgba::from_rgb(140, 195, 230),
+        }
+    }
 }

@@ -2,15 +2,16 @@
 resolver = "2"
 members = [
     "crates/vexo-protocol",
+    "crates/vexo-fx",
     "crates/vexo-core",
     "crates/vexo-tui",
     "crates/vexo-cli",
 ]
 
 [workspace.package]
-version = "0.0.3"
+version = "0.0.4"
 edition = "2024"
-license = "MIT"
+license-file = "LICENSE"
 repository = "https://github.com/maxy618/vexo"
 authors = ["Maxim <maxy618>"]
 

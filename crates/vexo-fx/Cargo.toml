@@ -1,0 +1,11 @@
+[package]
+name = "vexo-fx"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+ratatui = { workspace = true }
+vexo-protocol = { path = "../vexo-protocol" }

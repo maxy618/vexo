@@ -1,0 +1,420 @@
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+
+use crate::color::Rgba;
+
+#[derive(Debug, Clone)]
+pub struct SubpixelCanvas {
+    width: usize,
+    height: usize,
+    pixels: Vec<Rgba>,
+}
+
+impl SubpixelCanvas {
+    pub fn new(width: usize, height: usize) -> Self {
+        let mut canvas = Self {
+            width: 0,
+            height: 0,
+            pixels: Vec::new(),
+        };
+        canvas.resize(width, height);
+        canvas
+    }
+
+    pub fn resize(&mut self, width: usize, height: usize) {
+        if self.width == width && self.height == height {
+            self.clear();
+            return;
+        }
+        self.width = width;
+        self.height = height;
+        self.pixels = vec![Rgba::TRANSPARENT; width * height];
+    }
+
+    pub fn clear(&mut self) {
+        self.pixels.fill(Rgba::TRANSPARENT);
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    #[inline]
+    pub fn pixel(&self, x: usize, y: usize) -> Rgba {
+        if x < self.width && y < self.height {
+            self.pixels[y * self.width + x]
+        } else {
+            Rgba::TRANSPARENT
+        }
+    }
+
+    #[inline]
+    pub fn blend_px(&mut self, x: i32, y: i32, src: Rgba) {
+        if x < 0 || y < 0 || x as usize >= self.width || y as usize >= self.height {
+            return;
+        }
+        if src.a <= 0.001 {
+            return;
+        }
+        let idx = y as usize * self.width + x as usize;
+        let dst = self.pixels[idx];
+        if src.a >= 0.999 || dst.a <= 0.001 {
+            self.pixels[idx] = src.with_alpha(src.a.clamp(0.0, 1.0));
+            return;
+        }
+        let a = src.a.clamp(0.0, 1.0);
+        let out_a = a + dst.a * (1.0 - a);
+        if out_a <= 0.001 {
+            self.pixels[idx] = Rgba::TRANSPARENT;
+            return;
+        }
+        let r = (src.r * a + dst.r * dst.a * (1.0 - a)) / out_a;
+        let g = (src.g * a + dst.g * dst.a * (1.0 - a)) / out_a;
+        let b = (src.b * a + dst.b * dst.a * (1.0 - a)) / out_a;
+        self.pixels[idx] = Rgba::new(r, g, b, out_a);
+    }
+
+    #[inline]
+    pub fn add_glow_px(&mut self, x: i32, y: i32, glow: Rgba) {
+        if x < 0 || y < 0 || x as usize >= self.width || y as usize >= self.height {
+            return;
+        }
+        if glow.a <= 0.001 {
+            return;
+        }
+        let idx = y as usize * self.width + x as usize;
+        let dst = self.pixels[idx];
+        let k = glow.a.clamp(0.0, 1.0);
+        let r = (dst.r + glow.r * k).clamp(0.0, 1.0);
+        let g = (dst.g + glow.g * k).clamp(0.0, 1.0);
+        let b = (dst.b + glow.b * k).clamp(0.0, 1.0);
+        let a = dst.a.max(k.min(0.92));
+        self.pixels[idx] = Rgba::new(r, g, b, a);
+    }
+
+    pub fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, col: Rgba) {
+        if radius <= 0.0 || col.a <= 0.001 {
+            return;
+        }
+        let min_x = ((cx - radius - 1.0).floor() as i32).max(0);
+        let max_x = ((cx + radius + 1.0).ceil() as i32).min(self.width as i32 - 1);
+        let min_y = ((cy - radius - 1.0).floor() as i32).max(0);
+        let max_y = ((cy + radius + 1.0).ceil() as i32).min(self.height as i32 - 1);
+        for y in min_y..=max_y {
+            let dy = y as f32 - cy;
+            for x in min_x..=max_x {
+                let dx = x as f32 - cx;
+                let d = (dx * dx + dy * dy).sqrt();
+                let cov = (radius - d + 0.5).clamp(0.0, 1.0);
+                if cov > 0.002 {
+                    self.blend_px(x, y, col.with_alpha(col.a * cov));
+                }
+            }
+        }
+    }
+
+    pub fn fill_circle_glow(&mut self, cx: f32, cy: f32, radius: f32, col: Rgba) {
+        if radius <= 0.0 || col.a <= 0.001 {
+            return;
+        }
+        let min_x = ((cx - radius).floor() as i32).max(0);
+        let max_x = ((cx + radius).ceil() as i32).min(self.width as i32 - 1);
+        let min_y = ((cy - radius).floor() as i32).max(0);
+        let max_y = ((cy + radius).ceil() as i32).min(self.height as i32 - 1);
+        for y in min_y..=max_y {
+            let dy = (y as f32 - cy) / radius;
+            for x in min_x..=max_x {
+                let dx = (x as f32 - cx) / radius;
+                let d2 = dx * dx + dy * dy;
+                if d2 < 1.0 {
+                    let falloff = (1.0 - d2).powi(2);
+                    self.add_glow_px(x, y, col.with_alpha(col.a * falloff));
+                }
+            }
+        }
+    }
+
+    pub fn fill_ellipse(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, col: Rgba) {
+        if rx <= 0.0 || ry <= 0.0 || col.a <= 0.001 {
+            return;
+        }
+        let min_x = ((cx - rx - 1.0).floor() as i32).max(0);
+        let max_x = ((cx + rx + 1.0).ceil() as i32).min(self.width as i32 - 1);
+        let min_y = ((cy - ry - 1.0).floor() as i32).max(0);
+        let max_y = ((cy + ry + 1.0).ceil() as i32).min(self.height as i32 - 1);
+        let inv_rx = 1.0 / rx;
+        let inv_ry = 1.0 / ry;
+        for y in min_y..=max_y {
+            let ny = (y as f32 - cy) * inv_ry;
+            for x in min_x..=max_x {
+                let nx = (x as f32 - cx) * inv_rx;
+                let d = (nx * nx + ny * ny).sqrt();
+                let edge = (1.0 - d) * rx.min(ry) + 0.5;
+                let cov = edge.clamp(0.0, 1.0);
+                if cov > 0.002 {
+                    self.blend_px(x, y, col.with_alpha(col.a * cov));
+                }
+            }
+        }
+    }
+
+    pub fn fill_ellipse_glow(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, col: Rgba) {
+        if rx <= 0.0 || ry <= 0.0 || col.a <= 0.001 {
+            return;
+        }
+        let min_x = ((cx - rx).floor() as i32).max(0);
+        let max_x = ((cx + rx).ceil() as i32).min(self.width as i32 - 1);
+        let min_y = ((cy - ry).floor() as i32).max(0);
+        let max_y = ((cy + ry).ceil() as i32).min(self.height as i32 - 1);
+        let inv_rx = 1.0 / rx;
+        let inv_ry = 1.0 / ry;
+        for y in min_y..=max_y {
+            let ny = (y as f32 - cy) * inv_ry;
+            for x in min_x..=max_x {
+                let nx = (x as f32 - cx) * inv_rx;
+                let d2 = nx * nx + ny * ny;
+                if d2 < 1.0 {
+                    let falloff = (1.0 - d2).powi(2);
+                    self.add_glow_px(x, y, col.with_alpha(col.a * falloff));
+                }
+            }
+        }
+    }
+
+    pub fn stroke_ring(&mut self, cx: f32, cy: f32, radius: f32, thickness: f32, col: Rgba) {
+        if radius <= 0.0 || thickness <= 0.0 || col.a <= 0.001 {
+            return;
+        }
+        let outer = radius + thickness * 0.5;
+        let min_x = ((cx - outer - 1.0).floor() as i32).max(0);
+        let max_x = ((cx + outer + 1.0).ceil() as i32).min(self.width as i32 - 1);
+        let min_y = ((cy - outer - 1.0).floor() as i32).max(0);
+        let max_y = ((cy + outer + 1.0).ceil() as i32).min(self.height as i32 - 1);
+        for y in min_y..=max_y {
+            let dy = y as f32 - cy;
+            for x in min_x..=max_x {
+                let dx = x as f32 - cx;
+                let d = (dx * dx + dy * dy).sqrt();
+                let sd = (d - radius).abs() - thickness * 0.5;
+                let cov = (0.5 - sd).clamp(0.0, 1.0);
+                if cov > 0.002 {
+                    self.blend_px(x, y, col.with_alpha(col.a * cov));
+                }
+            }
+        }
+    }
+
+    pub fn fill_rounded_rect_shaded(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        half_w: f32,
+        half_h: f32,
+        radius: f32,
+        shader: impl Fn(f32, f32, f32) -> Rgba,
+    ) {
+        let min_x = ((cx - half_w - 1.0).floor() as i32).max(0);
+        let max_x = ((cx + half_w + 1.0).ceil() as i32).min(self.width as i32 - 1);
+        let min_y = ((cy - half_h - 1.0).floor() as i32).max(0);
+        let max_y = ((cy + half_h + 1.0).ceil() as i32).min(self.height as i32 - 1);
+        for y in min_y..=max_y {
+            let dy = y as f32 - cy;
+            for x in min_x..=max_x {
+                let dx = x as f32 - cx;
+                let sd = sd_round_box(dx, dy, half_w, half_h, radius);
+                let cov = (0.5 - sd).clamp(0.0, 1.0);
+                if cov > 0.002 {
+                    let nx = (dx / half_w.max(0.5)).clamp(-1.0, 1.0);
+                    let ny = (dy / half_h.max(0.5)).clamp(-1.0, 1.0);
+                    let col = shader(nx, ny, sd);
+                    if col.a > 0.001 {
+                        self.blend_px(x, y, col.with_alpha(col.a * cov));
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn fill_triangle_shaded(
+        &mut self,
+        a: (f32, f32),
+        b: (f32, f32),
+        c: (f32, f32),
+        shader: impl Fn(f32, f32, f32) -> Rgba,
+    ) {
+        let min_x = (a.0.min(b.0).min(c.0) - 1.0).floor() as i32;
+        let max_x = (a.0.max(b.0).max(c.0) + 1.0).ceil() as i32;
+        let min_y = (a.1.min(b.1).min(c.1) - 1.0).floor() as i32;
+        let max_y = (a.1.max(b.1).max(c.1) + 1.0).ceil() as i32;
+        let min_x = min_x.max(0);
+        let max_x = max_x.min(self.width as i32 - 1);
+        let min_y = min_y.max(0);
+        let max_y = max_y.min(self.height as i32 - 1);
+
+        let area = edge_fn(a, b, c);
+        if area.abs() < 1e-5 {
+            return;
+        }
+        let inv_area = 1.0 / area;
+        for y in min_y..=max_y {
+            let py = y as f32;
+            for x in min_x..=max_x {
+                let px = x as f32;
+                let w0 = edge_fn(b, c, (px, py)) * inv_area;
+                let w1 = edge_fn(c, a, (px, py)) * inv_area;
+                let w2 = edge_fn(a, b, (px, py)) * inv_area;
+                let min_w = w0.min(w1).min(w2);
+                let cov = (min_w * 1.4 + 0.5).clamp(0.0, 1.0);
+                if cov > 0.002 {
+                    let col = shader(w0, w1, w2);
+                    if col.a > 0.001 {
+                        self.blend_px(x, y, col.with_alpha(col.a * cov));
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn draw_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, col: Rgba) {
+        if col.a <= 0.001 {
+            return;
+        }
+        let half_t = (thickness * 0.5).max(0.35);
+        let pad = half_t + 1.5;
+        let min_x = (x0.min(x1) - pad).floor().max(0.0) as i32;
+        let max_x = (x0.max(x1) + pad).ceil().min(self.width as f32 - 1.0) as i32;
+        let min_y = (y0.min(y1) - pad).floor().max(0.0) as i32;
+        let max_y = (y0.max(y1) + pad).ceil().min(self.height as f32 - 1.0) as i32;
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let d = sd_segment((x as f32, y as f32), (x0, y0), (x1, y1));
+                let cov = (0.5 + half_t - d).clamp(0.0, 1.0);
+                if cov > 0.002 {
+                    self.blend_px(x, y, col.with_alpha(col.a * cov));
+                }
+            }
+        }
+    }
+
+    pub fn blit_to_buffer(&self, area: Rect, buf: &mut Buffer) {
+        let rows = self.height / 2;
+        let style_plain = Style::default().bg(Color::Reset);
+        for row in 0..rows {
+            let y = area.y + row as u16;
+            if y >= area.y + area.height {
+                break;
+            }
+            for x in 0..self.width {
+                let col_x = area.x + x as u16;
+                if col_x >= area.x + area.width {
+                    break;
+                }
+                let top = self.pixel(x, row * 2);
+                let bot = self.pixel(x, row * 2 + 1);
+                let top_on = top.a >= 0.14;
+                let bot_on = bot.a >= 0.14;
+                match (top_on, bot_on) {
+                    (false, false) => {}
+                    (true, false) => {
+                        let st = Style::default().fg(top.to_color()).bg(Color::Reset);
+                        buf.set_stringn(col_x, y, "▀", 1, st);
+                    }
+                    (false, true) => {
+                        let st = Style::default().fg(bot.to_color()).bg(Color::Reset);
+                        buf.set_stringn(col_x, y, "▄", 1, st);
+                    }
+                    (true, true) => {
+                        if top.rgb_distance(bot) <= 6 {
+                            let st = Style::default().fg(top.to_color()).bg(Color::Reset);
+                            buf.set_stringn(col_x, y, "█", 1, st);
+                        } else {
+                            let st = Style::default().fg(top.to_color()).bg(bot.to_color());
+                            buf.set_stringn(col_x, y, "▀", 1, st);
+                        }
+                    }
+                }
+            }
+        }
+        let _ = (style_plain, Modifier::BOLD);
+    }
+}
+
+fn sd_round_box(dx: f32, dy: f32, hw: f32, hh: f32, r: f32) -> f32 {
+    let r = r.min(hw).min(hh).max(0.0);
+    let qx = dx.abs() - (hw - r);
+    let qy = dy.abs() - (hh - r);
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+fn edge_fn(a: (f32, f32), b: (f32, f32), p: (f32, f32)) -> f32 {
+    (p.0 - a.0) * (b.1 - a.1) - (p.1 - a.1) * (b.0 - a.0)
+}
+
+fn sd_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let pax = p.0 - a.0;
+    let pay = p.1 - a.1;
+    let bax = b.0 - a.0;
+    let bay = b.1 - a.1;
+    let denom = bax * bax + bay * bay;
+    let h = if denom > 1e-6 {
+        ((pax * bax + pay * bay) / denom).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dx = pax - bax * h;
+    let dy = pay - bay * h;
+    (dx * dx + dy * dy).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blits_half_blocks_and_preserves_transparency() {
+        let mut canvas = SubpixelCanvas::new(3, 2);
+        let red = Rgba::from_rgb(255, 0, 0);
+        let blue = Rgba::from_rgb(0, 0, 255);
+        canvas.blend_px(0, 0, red);
+        canvas.blend_px(1, 1, blue);
+        canvas.blend_px(2, 0, red);
+        canvas.blend_px(2, 1, red);
+
+        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 2));
+        canvas.blit_to_buffer(Rect::new(0, 0, 4, 2), &mut buf);
+
+        assert_eq!(buf[(0, 0)].symbol(), "▀");
+        assert_eq!(buf[(0, 0)].fg, Color::Rgb(255, 0, 0));
+        assert_eq!(buf[(0, 0)].bg, Color::Reset);
+
+        assert_eq!(buf[(1, 0)].symbol(), "▄");
+        assert_eq!(buf[(1, 0)].fg, Color::Rgb(0, 0, 255));
+        assert_eq!(buf[(1, 0)].bg, Color::Reset);
+
+        assert_eq!(buf[(2, 0)].symbol(), "█");
+        assert_eq!(buf[(2, 0)].fg, Color::Rgb(255, 0, 0));
+        assert_eq!(buf[(2, 0)].bg, Color::Reset);
+
+        assert_eq!(buf[(3, 0)].symbol(), " ");
+    }
+
+    #[test]
+    fn draws_shaded_shapes_within_bounds() {
+        let mut canvas = SubpixelCanvas::new(16, 12);
+        canvas.fill_rounded_rect_shaded(8.0, 6.0, 5.0, 3.0, 1.5, |_, _, _| {
+            Rgba::from_rgb(120, 180, 220)
+        });
+        canvas.stroke_ring(8.0, 6.0, 4.0, 0.8, Rgba::WHITE.with_alpha(0.5));
+        canvas.fill_triangle_shaded((2.0, 2.0), (5.0, 1.0), (4.0, 4.0), |_, _, _| {
+            Rgba::from_rgb(86, 212, 221)
+        });
+        assert!(canvas.pixel(8, 6).a > 0.8);
+    }
+}

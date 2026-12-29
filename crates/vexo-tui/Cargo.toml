@@ -2,7 +2,7 @@
 name = "vexo-tui"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 authors.workspace = true
 
@@ -13,4 +13,8 @@ ratatui = { workspace = true }
 tokio = { workspace = true }
 unicode-width = { workspace = true }
 vexo-core = { path = "../vexo-core" }
+vexo-fx = { path = "../vexo-fx" }
 vexo-protocol = { path = "../vexo-protocol" }
+
+[dev-dependencies]
+serde_json = { workspace = true }

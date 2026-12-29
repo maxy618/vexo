@@ -1,38 +1,41 @@
 #!/usr/bin/env python3
+import json
+import os
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
 ASSETS.mkdir(parents=True, exist_ok=True)
-SCRATCH = Path(
-    "/home/maxim/.gemini/antigravity/brain/799d0248-0bf0-4ccc-ab79-b273ffd8fb9c/scratch"
-)
+SCRATCH = Path(os.environ.get("VEXO_DEMO_DIR", str(Path("/tmp/vexo-demo"))))
 SCRATCH.mkdir(parents=True, exist_ok=True)
 
-FONT_REG = "/home/maxim/.local/share/fonts/jetbrains-mono-nerd/JetBrainsMonoNerdFont-Regular.ttf"
-FONT_BOLD = "/home/maxim/.local/share/fonts/jetbrains-mono-nerd/JetBrainsMonoNerdFont-Bold.ttf"
+FONT_REG = os.environ.get(
+    "VEXO_FONT_REG",
+    "/home/maxim/.local/share/fonts/jetbrains-mono-nerd/JetBrainsMonoNerdFont-Regular.ttf",
+)
+FONT_BOLD = os.environ.get(
+    "VEXO_FONT_BOLD",
+    "/home/maxim/.local/share/fonts/jetbrains-mono-nerd/JetBrainsMonoNerdFont-Bold.ttf",
+)
 
-BG = (13, 16, 22)
-CARD_BG = (18, 23, 31)
-CHROME_BG = (21, 26, 35)
-BORDER = (45, 52, 64)
+BG = (11, 14, 20)
+CARD_BG = (16, 21, 30)
+CHROME_BG = (20, 25, 35)
+BORDER = (42, 50, 66)
 TEXT = (230, 237, 243)
 MUTED = (139, 148, 158)
 DIM = (96, 106, 119)
-RAIL_DIM = (54, 72, 86)
 ACCENT = (86, 212, 221)
 SUCCESS = (86, 211, 146)
 WARNING = (238, 186, 88)
 ERROR = (242, 114, 114)
-WEB_BADGE = (110, 188, 255)
-FILE_BADGE = (186, 152, 255)
-FIND_BADGE = (92, 224, 198)
-MASCOT_BODY = (168, 206, 224)
-MASCOT_DIM = (96, 112, 128)
+FIND = (92, 224, 198)
 BTN_RED = (255, 95, 86)
 BTN_YELLOW = (255, 189, 46)
 BTN_GREEN = (39, 201, 63)
+
+BLOCK_CHARS = {"▀", "▄", "█"}
 
 
 def load_fonts(size: int):
@@ -40,6 +43,12 @@ def load_fonts(size: int):
         ImageFont.truetype(FONT_REG, size),
         ImageFont.truetype(FONT_BOLD, size),
     )
+
+
+def rgb_or_none(val):
+    if val is None:
+        return None
+    return (int(val[0]), int(val[1]), int(val[2]))
 
 
 def draw_window(width: int, height: int, title: str, fonts) -> Image.Image:
@@ -50,1042 +59,424 @@ def draw_window(width: int, height: int, title: str, fonts) -> Image.Image:
     draw.rounded_rectangle(
         [1, 1, width - 2, height - 2], radius=12, fill=BG, outline=BORDER, width=2
     )
-
-    bar_h = 38
-    draw.rounded_rectangle([1, 1, width - 2, bar_h + 12], radius=12, fill=CHROME_BG)
+    bar_h = 34
+    draw.rounded_rectangle([1, 1, width - 2, bar_h + 10], radius=12, fill=CHROME_BG)
     draw.rectangle([1, bar_h - 1, width - 2, bar_h + 1], fill=BORDER)
-
     for idx, color in enumerate([BTN_RED, BTN_YELLOW, BTN_GREEN]):
-        cx = 22 + idx * 22
+        cx = 20 + idx * 20
         cy = bar_h // 2
-        draw.ellipse([cx - 6, cy - 6, cx + 6, cy + 6], fill=color)
-
+        draw.ellipse([cx - 5, cy - 5, cx + 5, cy + 5], fill=color)
     tw = draw.textlength(title, font=reg)
-    draw.text(((width - tw) / 2, 10), title, font=reg, fill=MUTED)
+    draw.text(((width - tw) / 2, 9), title, font=reg, fill=MUTED)
     return img
 
 
-def compose_base(
-    lines, width: int, height: int, fonts, title="maxim@linux: ~", line_height=24
-):
-    img = draw_window(width, height, title, fonts)
-    draw = ImageDraw.Draw(img)
-    reg, bold = fonts
-    y = 50
-    for segments, _ in lines:
-        x = 24
-        for seg in segments:
-            text, color = seg[0], seg[1]
-            if len(seg) > 2 and isinstance(seg[2], bool):
-                sf = bold if seg[2] else reg
-            elif len(seg) > 2 and seg[2] is not None:
-                sf = seg[2]
-            else:
-                sf = reg
-            draw.text((x, y), text, font=sf, fill=color)
-            x += draw.textlength(text, font=sf)
-        y += line_height
-    return img
-
-
-# Exact glyph-faithful mascot renderer matching crates/vexo-tui/src/mascot.rs
-def mascot_frame_data(mood: str, tick: int):
-    if mood == "idle":
-        blink_phase = tick % 42
-        double_blink = 42 <= (tick % 168) <= 44
-        if blink_phase <= 1 or double_blink:
-            visor = "█ ─   ─ █"
-        elif 14 <= (tick % 60) <= 21:
-            visor = "█ ●  ●  █"
-        elif 36 <= (tick % 60) <= 43:
-            visor = "█  ●  ● █"
-        else:
-            visor = "█ ●   ● █"
-        ears = "▄▀▄▄▄▄▄▀▄"
-        if tick % 52 in (12, 13):
-            ears = "▄▁▄▄▄▄▄▀▄"
-        elif tick % 52 in (38, 39):
-            ears = "▄▀▄▄▄▄▄▁▄"
-        aura_l = "·" if 14 <= (tick % 60) <= 21 else ""
-        aura_r = "·" if 36 <= (tick % 60) <= 43 else ""
-        return (
-            ears,
-            visor,
-            "▀▄  ─  ▄▀",
-            ACCENT,
-            MASCOT_BODY,
-            MUTED,
-            "ready",
-            0,
-            aura_l,
-            aura_r,
-        )
-    if mood == "typing":
-        chars = ["█●    ● █", "█ ●   ● █", "█  ●   ●█"]
-        visor = chars[tick % len(chars)]
-        ears = "▄▀▄▄▄▄▄▀▄" if tick % 2 == 0 else "▄█▄▄▄▄▄█▄"
-        aura_l = ">" if tick % 2 == 0 else " "
-        return (
-            ears,
-            visor,
-            "▀▄  o  ▄▀",
-            ACCENT,
-            MASCOT_BODY,
-            ACCENT,
-            "typing",
-            0,
-            aura_l,
-            "",
-        )
-    if mood == "awake":
-        chin = "▀▄  o  ▄▀" if tick % 2 == 0 else "▀▄  ─  ▄▀"
-        return (
-            "▛▀▄▄▄▄▄▀▜",
-            "█ ◉   ◉ █",
-            chin,
-            ACCENT,
-            MASCOT_BODY,
-            ACCENT,
-            "awake",
-            -1 if tick % 2 == 0 else 0,
-            "",
-            "!",
-        )
-    if mood == "sleepy":
-        chin = "▀▄  ·  ▄▀" if tick % 2 == 0 else "▀▄  o  ▄▀"
-        z_phase = tick % 3
-        aura_r = ["z", "zZ", "zZz"][z_phase]
-        return (
-            "▁▄▄▄▄▄▄▄▁",
-            "█ ─   ─ █",
-            chin,
-            MASCOT_DIM,
-            MASCOT_DIM,
-            MUTED,
-            "dozing",
-            0,
-            "",
-            aura_r,
-        )
-    if mood == "thinking":
-        phase = tick % 4
-        visors = ["█ ▘   ▘ █", "█ ●   ● █", "█ ▝   ▝ █", "█  ◉ ◉  █"]
-        sparks = [("◇", "·"), ("·", "◇"), ("o", "·"), ("*", "o")]
-        bob = -1 if ((tick // 2) % 2) == 0 else 0
-        return (
-            "▄▀▄▄▄▄▄▀▄",
-            visors[phase],
-            "▀▄  ~  ▄▀",
-            ACCENT,
-            MASCOT_BODY,
-            ACCENT,
-            "thinking",
-            bob,
-            sparks[phase][0],
-            sparks[phase][1],
-        )
-    if mood == "web":
-        visor = "█ ◎   ◎ █" if (tick // 2) % 2 == 0 else "█  ◎ ◎  █"
-        wave = tick % 3
-        r_arc = [")", "))", ")))"][wave]
-        l_arc = ["", " (", "(("][wave]
-        return (
-            "▄▀▄▄▄▄▄▀▄",
-            visor,
-            "▀▄  o  ▄▀",
-            WEB_BADGE,
-            MASCOT_BODY,
-            WEB_BADGE,
-            "radar",
-            0,
-            l_arc,
-            r_arc,
-        )
-    if mood == "find":
-        visors = ["█ ◂ ──◂ █", "█ ▸─ ─◂ █", "█ ▸── ▸ █"]
-        sparks = [("◇", "·"), ("·", "◇"), ("·", "◇")]
-        p = tick % 3
-        return (
-            "▄▀▄▄▄▄▄▀▄",
-            visors[p],
-            "▀▄  ·  ▄▀",
-            FIND_BADGE,
-            MASCOT_BODY,
-            FIND_BADGE,
-            "scanning",
-            0,
-            sparks[p][0],
-            sparks[p][1],
-        )
-    if mood == "bash":
-        visor = "█ ▪   ▪ █" if tick % 4 == 0 else "█ ■   ■ █"
-        cmd = [">_", ">", "_"][tick % 3]
-        return (
-            "▄▀▄▄▄▄▄▀▄",
-            visor,
-            "▀▄ ━━━ ▄▀",
-            WARNING,
-            MASCOT_BODY,
-            WARNING,
-            "running",
-            0,
-            "",
-            cmd,
-        )
-    if mood == "editing":
-        visor = "█ ●   ─ █" if (tick // 2) % 2 == 0 else "█ ─   ● █"
-        sym = ["*", "+", "·"][tick % 3]
-        return (
-            "▄▀▄▄▄▄▄▀▄",
-            visor,
-            "▀▄  ·  ▄▀",
-            FILE_BADGE,
-            MASCOT_BODY,
-            FILE_BADGE,
-            "editing",
-            0,
-            "·",
-            sym,
-        )
-    if mood == "planning":
-        visor = "█ ▴   ▴ █" if tick % 2 == 0 else "█ ◉   ◉ █"
-        return (
-            "▛▀▄▄▄▄▄▀▜",
-            visor,
-            "▀▄ ╰─╯ ▄▀",
-            SUCCESS,
-            MASCOT_BODY,
-            SUCCESS,
-            "planning",
-            -1 if tick % 2 == 0 else 0,
-            "",
-            "✓" if tick % 2 == 0 else "·",
-        )
-    if mood == "confirm":
-        chin = "▀▄  o  ▄▀" if tick % 2 == 0 else "▀▄  ~  ▄▀"
-        return (
-            "▛▀▄▄▄▄▄▀▜",
-            "█ ◉   ◉ █",
-            chin,
-            WARNING,
-            MASCOT_BODY,
-            WARNING,
-            "confirm",
-            0,
-            "",
-            "!" if tick % 2 == 0 else " ",
-        )
-    if mood == "updating":
-        visor = "█ ▘   ▝ █" if (tick // 2) % 2 == 0 else "█ ◉   ◉ █"
-        drops = ["↓", "↓", "·", " "]
-        return (
-            "▄▀▄▄▄▄▄▀▄",
-            visor,
-            "▀▄  ·  ▄▀",
-            ACCENT,
-            MASCOT_BODY,
-            ACCENT,
-            "updating",
-            0,
-            "",
-            drops[tick % 4],
-        )
-    if mood == "celebrate":
-        visor = "█ ▴   ▴ █" if tick % 2 == 0 else "█ ◉   ◉ █"
-        ls = "*" if tick % 2 == 0 else "·"
-        rs = ["+", "*", "·", "*"][tick % 4]
-        return (
-            "▛▀▄▄▄▄▄▀▜",
-            visor,
-            "▀▄ ╰─╯ ▄▀",
-            SUCCESS,
-            MASCOT_BODY,
-            SUCCESS,
-            "done!",
-            -1 if tick % 2 == 0 else 0,
-            ls,
-            rs,
-        )
-    # error
-    return (
-        "▁▄▄▄▄▄▄▄▁",
-        "█ ×   × █",
-        "▀▄ ╭─╮ ▄▀",
-        ERROR,
-        MASCOT_BODY,
-        ERROR,
-        "oops",
-        0,
-        "",
-        "×",
-    )
-
-
-def draw_mascot_stage(
+def paint_buffer(
     draw: ImageDraw.ImageDraw,
-    origin_x: int,
-    origin_y: int,
-    mood: str,
-    tick: int,
+    buf: dict,
+    ox: int,
+    oy: int,
     fonts,
-    col_w: int = 12,
-    row_h: int = 19,
-    show_caption: bool = True,
+    cell_w: int,
+    cell_h: int,
+    clear_bg: tuple[int, int, int] = BG,
 ):
-    _reg, bold = fonts
-    ears, visor, chin, eye_color, body_color, mood_color, caption, bob, aura_l, aura_r = (
-        mascot_frame_data(mood, tick)
-    )
-    del col_w, row_h
+    reg, bold = fonts
+    half_h = cell_h // 2
+    y_text_off = max(1, (cell_h - int(reg.size * 1.28)) // 2)
+    cells = buf["cells"]
+    w = buf["w"]
+    h = buf["h"]
+    for row in range(h):
+        y = oy + row * cell_h
+        for col in range(w):
+            sym, fg_raw, bg_raw, is_bold, is_italic = cells[row][col]
+            fg = rgb_or_none(fg_raw)
+            bg = rgb_or_none(bg_raw)
+            x = ox + col * cell_w
 
-    cell_w = max(1, int(round(draw.textlength("█", font=bold))))
-    cell_h = max(12, int(round(bold.size * 1.16)))
-    stage_w = 18 * cell_w
-    base_x = origin_x + (stage_w - 9 * cell_w) // 2
-    base_y = origin_y + (1 + bob) * cell_h
+            if bg is not None:
+                draw.rectangle([x, y, x + cell_w - 1, y + cell_h - 1], fill=bg)
 
-    def draw_cells(x: int, y: int, text: str, colors):
-        for i, ch in enumerate(text):
-            draw.text((x + i * cell_w, y), ch, font=bold, fill=colors[i])
+            if sym in (" ", ""):
+                continue
 
-    if aura_l:
-        lx = base_x - len(aura_l) * cell_w
-        ly = base_y + cell_h
-        draw_cells(lx, ly, aura_l, [mood_color] * len(aura_l))
-    if aura_r:
-        rx = base_x + 10 * cell_w
-        if mood == "sleepy":
-            ly = base_y + 2
-        elif mood in ("planning", "celebrate", "editing", "awake"):
-            ly = base_y
-        else:
-            ly = base_y + cell_h
-        draw_cells(rx, ly, aura_r, [mood_color] * len(aura_r))
+            if sym == "▀":
+                c = fg if fg is not None else MUTED
+                draw.rectangle([x, y, x + cell_w - 1, y + half_h - 1], fill=c)
+                if bg is None:
+                    draw.rectangle(
+                        [x, y + half_h, x + cell_w - 1, y + cell_h - 1], fill=clear_bg
+                    )
+                continue
+            if sym == "▄":
+                c = fg if fg is not None else MUTED
+                draw.rectangle([x, y + half_h, x + cell_w - 1, y + cell_h - 1], fill=c)
+                if bg is None:
+                    draw.rectangle([x, y, x + cell_w - 1, y + half_h - 1], fill=clear_bg)
+                continue
+            if sym == "█":
+                c = fg if fg is not None else MUTED
+                draw.rectangle([x, y, x + cell_w - 1, y + cell_h - 1], fill=c)
+                continue
 
-    draw_cells(base_x, base_y, ears, [body_color] * len(ears))
-
-    vy = base_y + cell_h
-    v_colors = [
-        body_color if (i == 0 or i == len(visor) - 1) else eye_color
-        for i in range(len(visor))
-    ]
-    draw_cells(base_x, vy, visor, v_colors)
-
-    cy = base_y + 2 * cell_h
-    c_colors = [
-        body_color if (i < 2 or i >= len(chin) - 2) else mood_color
-        for i in range(len(chin))
-    ]
-    draw_cells(base_x, cy, chin, c_colors)
-
-    if show_caption:
-        cap_y = origin_y + 5 * cell_h + 4
-        tw = draw.textlength(caption, font=bold)
-        cx = origin_x + (stage_w - tw) / 2
-        draw.text((cx, cap_y), caption, font=bold, fill=mood_color)
+            if fg is None:
+                fg = TEXT
+            font = bold if is_bold else reg
+            draw.text((x, y + y_text_off), sym, font=font, fill=fg)
 
 
-def quantize_frame(img: Image.Image) -> Image.Image:
-    return img.quantize(colors=128, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+def draw_shell_prefix(draw, ox, oy, lines, fonts, cell_w, cell_h):
+    reg, bold = fonts
+    y_text_off = max(1, (cell_h - int(reg.size * 1.28)) // 2)
+    for idx, segs in enumerate(lines):
+        y = oy + idx * cell_h
+        x = ox
+        for text, col in segs:
+            draw.text((x, y + y_text_off), text, font=reg, fill=col)
+            x += int(round(draw.textlength(text, font=reg)))
+    return oy + len(lines) * cell_h
 
 
-def save_gif(frames, path: Path, durations, loop=0):
-    qframes = [quantize_frame(f) for f in frames]
+def quantize_frame(img: Image.Image, colors: int = 160) -> Image.Image:
+    return img.quantize(colors=colors, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+
+
+def save_gif(frames, path: Path, durations, colors=160, loop=0):
+    qframes = [quantize_frame(f, colors) for f in frames]
     qframes[0].save(
         path,
         save_all=True,
         append_images=qframes[1:],
         duration=durations,
         loop=loop,
-        optimize=False,
+        optimize=True,
         disposal=2,
     )
 
 
-def build_hero_gif():
-    w, h = 980, 524
-    fonts = load_fonts(15)
-    small_fonts = load_fonts(13)
-    reg, _ = fonts
+def render_tui_demo(
+    json_name: str,
+    gif_name: str,
+    scratch_pngs: list[tuple[str, int]],
+    shell_prefix_lines,
+    summary_lines,
+    summary_hold_ms: int,
+    font_size: int = 15,
+    frame_stride: int = 1,
+):
+    data = json.loads((SCRATCH / json_name).read_text())
+    w_cells = data["width"]
+    h_cells = data["height"]
 
-    shell_error = [
-        ([("maxim@linux:~$ ", SUCCESS), ("systemctl start nginx", TEXT)], False),
-        (
-            [
-                (
-                    "Job for nginx.service failed because the control process exited with error code.",
-                    ERROR,
-                )
-            ],
-            False,
-        ),
-        (
-            [
-                (
-                    'See "systemctl status nginx.service" and "journalctl -xeu nginx.service".',
-                    MUTED,
-                )
-            ],
-            False,
-        ),
-    ]
-    prompt_full = "check the error above and fix nginx"
-    vexo_line = [("maxim@linux:~$ ", SUCCESS), ("vexo", TEXT)]
+    fonts = load_fonts(font_size)
+    reg, _ = fonts
+    cell_w = max(7, int(round(reg.getlength("M"))))
+    cell_h = max(14, int(round(font_size * 1.18)))
+    pad_x = 20
+    win_w = pad_x * 2 + w_cells * cell_w + 28
+    top_y = 46
+    shell_rows = len(shell_prefix_lines) + 1  # +1 for `maxim@linux:~$ vexo`
+    total_rows = shell_rows + h_cells + len(summary_lines) + 1
+    win_h = top_y + total_rows * cell_h + 28
+
     frames = []
     durations = []
+    total_ms = 0
 
-    # 1. Shell prompt typing `vexo`
-    for i in range(1, 5):
-        typed = "vexo"[:i]
-        lines = shell_error + [([("maxim@linux:~$ ", SUCCESS), (typed, TEXT)], False)]
-        frames.append(compose_base(lines, w, h, fonts))
-        durations.append(110)
-    durations[-1] = 340
-
-    # 2. Inline composer with header + living Vex typing/tracking
-    for idx, i in enumerate(range(0, len(prompt_full) + 1, 5)):
-        sub = prompt_full[:i]
-        img = compose_base(shell_error + [(vexo_line, False)], w, h, fonts)
+    def make_base():
+        img = draw_window(win_w, win_h, "maxim@linux: ~", fonts)
         draw = ImageDraw.Draw(img)
-        y0 = 50 + (len(shell_error) + 1) * 24
-        draw.text((24, y0), "◆ ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 18, y0), "vexo", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 64, y0), "· nemotron-3.5-super-vl", font=reg, fill=MUTED)
-        draw.text((24, y0 + 24), "┃ ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 18, y0 + 24), "› ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 36, y0 + 24), sub, font=reg, fill=TEXT)
-        draw.text((24 + 18, y0 + 5 * 24), "enter send · esc exit", font=reg, fill=MUTED)
-        # Place mascot in right stage (w >= 640 -> right stage cols 0..18 at x = w - 18*12 - 20)
-        draw_mascot_stage(
-            draw,
-            origin_x=w - 18 * 12 - 22,
-            origin_y=y0 - 4,
-            mood="typing",
-            tick=idx,
-            fonts=small_fonts,
-            col_w=12,
-            row_h=17,
-            show_caption=True,
+        y_after = draw_shell_prefix(
+            draw, pad_x, top_y, shell_prefix_lines, fonts, cell_w, cell_h
         )
-        frames.append(img)
-        durations.append(55)
-    durations[-1] = 380
+        # `vexo` line
+        y_off = max(1, (cell_h - int(reg.size * 1.28)) // 2)
+        draw.text((pad_x, y_after + y_off), "maxim@linux:~$ vexo", font=reg, fill=SUCCESS)
+        return img, y_after + cell_h
 
-    # 3. Working: thinking... + travelling rail + orbiting mascot
-    for tick in range(4):
-        ell = "." * (tick % 4)
-        img = compose_base(shell_error + [(vexo_line, False)], w, h, fonts)
+    base_img, tui_y = make_base()
+
+    # Compress durations gently so GIF stays crisp while keeping comfortable reading pace
+    raw_durs = data["durations"]
+    for idx, frame in enumerate(data["frames"]):
+        if frame_stride > 1 and idx % frame_stride != 0:
+            continue
+        img = base_img.copy()
         draw = ImageDraw.Draw(img)
-        y0 = 50 + (len(shell_error) + 1) * 24
-        rows = [
-            ("thinking", f"{['·', '•', '●', '•'][tick]} thinking{ell} · 1.2s", ACCENT, True),
-            ("todo", "todo ━━──── 0/3 · Inspect nginx config", MUTED, False),
-            ("thought", "  Reading error logs and server_name directive...", DIM, False),
-            ("hint", "ctrl+o details · esc cancel", MUTED, False),
-        ]
-        for r_i, (kind, txt, col, bold_f) in enumerate(rows):
-            ry = y0 + r_i * 24
-            if kind != "hint":
-                rail_col = ACCENT if r_i == (tick % 3) else RAIL_DIM
-                draw.text((24, ry), "┃ ", font=fonts[1], fill=rail_col)
-                draw.text((24 + 24, ry), txt, font=fonts[1] if bold_f else reg, fill=col)
-            else:
-                draw.text((24 + 18, ry), txt, font=reg, fill=col)
-        draw_mascot_stage(
-            draw,
-            origin_x=w - 18 * 12 - 22,
-            origin_y=y0 - 4,
-            mood="thinking",
-            tick=tick,
-            fonts=small_fonts,
-            col_w=12,
-            row_h=18,
-            show_caption=True,
-        )
+        paint_buffer(draw, frame["buf"], pad_x, tui_y, fonts, cell_w, cell_h)
+        phase = frame.get("phase", "")
+        if frame_stride > 1:
+            dur = raw_durs[idx] * frame_stride
+            if phase == "confirm":
+                dur = 180
+            elif phase in ("compose", "composer"):
+                dur = 160
+            elif phase == "celebrate":
+                dur = 150
+        else:
+            dur = max(raw_durs[idx], 140)
+            if phase == "confirm":
+                dur = 190
+            elif phase in ("compose", "composer"):
+                dur = 160
+            elif phase == "celebrate":
+                dur = 150
         frames.append(img)
-        durations.append(180)
+        durations.append(dur)
+        total_ms += dur
 
-    # 4. Semantic tool badges + file editing wink
-    for tick in range(3):
-        img = compose_base(shell_error + [(vexo_line, False)], w, h, fonts)
-        draw = ImageDraw.Draw(img)
-        y0 = 50 + (len(shell_error) + 1) * 24
-        draw.text((24, y0), "┃ ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 24, y0), "● vexo · 2.4s", font=fonts[1], fill=ACCENT)
-        draw.text((24, y0 + 24), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text(
-            (24 + 24, y0 + 24),
-            "todo ━━━╸── 1/3 · Fix syntax in nginx.conf",
-            font=reg,
-            fill=MUTED,
-        )
-        draw.text((24, y0 + 48), "┃ ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 24, y0 + 48), "✓ ", font=fonts[1], fill=SUCCESS)
-        draw.text((24 + 48, y0 + 48), "logs ", font=fonts[1], fill=FIND_BADGE)
-        draw.text((24 + 96, y0 + 48), "Reading recent terminal output", font=reg, fill=TEXT)
-        draw.text((24, y0 + 72), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text((24 + 24, y0 + 72), "✓ ", font=fonts[1], fill=SUCCESS)
-        draw.text((24 + 48, y0 + 72), "ctx  ", font=fonts[1], fill=FIND_BADGE)
-        draw.text(
-            (24 + 96, y0 + 72),
-            "Searching indexed context: server_name",
-            font=reg,
-            fill=TEXT,
-        )
-        draw.text((24, y0 + 96), "┃ ", font=fonts[1], fill=ACCENT)
-        sp = ["·", "•", "●"][tick % 3]
-        draw.text((24 + 24, y0 + 96), f"{sp} ", font=fonts[1], fill=WARNING)
-        draw.text((24 + 48, y0 + 96), "file ", font=fonts[1], fill=FILE_BADGE)
-        draw.text((24 + 96, y0 + 96), "Editing /etc/nginx/nginx.conf", font=reg, fill=TEXT)
-        draw.text((24 + 18, y0 + 120), "ctrl+o details · esc cancel", font=reg, fill=MUTED)
-        draw_mascot_stage(
-            draw,
-            origin_x=w - 18 * 12 - 22,
-            origin_y=y0 - 4,
-            mood="editing",
-            tick=tick,
-            fonts=small_fonts,
-            col_w=12,
-            row_h=18,
-            show_caption=True,
-        )
-        frames.append(img)
-        durations.append(190)
+    # Collapsed summary frame
+    sum_img = draw_window(win_w, win_h, "maxim@linux: ~", fonts)
+    sdraw = ImageDraw.Draw(sum_img)
+    y_end = draw_shell_prefix(
+        sdraw, pad_x, top_y, shell_prefix_lines, fonts, cell_w, cell_h
+    )
+    y_off = max(1, (cell_h - int(reg.size * 1.28)) // 2)
+    sdraw.text((pad_x, y_end + y_off), "maxim@linux:~$ vexo", font=reg, fill=SUCCESS)
+    y_sum = y_end + cell_h
+    for idx, segs in enumerate(summary_lines):
+        x = pad_x
+        for text, col, is_bold in segs:
+            f = fonts[1] if is_bold else reg
+            sdraw.text((x, y_sum + idx * cell_h + y_off), text, font=f, fill=col)
+            x += int(round(sdraw.textlength(text, font=f)))
+    sdraw.text(
+        (pad_x, y_sum + len(summary_lines) * cell_h + y_off),
+        "maxim@linux:~$ ",
+        font=reg,
+        fill=SUCCESS,
+    )
 
-    # 5. Amber alert confirmation modal with Vex `confirm`
-    for tick in range(3):
-        img = compose_base(shell_error + [(vexo_line, False)], w, h, fonts)
-        draw = ImageDraw.Draw(img)
-        y0 = 50 + (len(shell_error) + 1) * 24
-        draw.text((24, y0), "┃ ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 24, y0), "● vexo · 3.1s", font=fonts[1], fill=ACCENT)
-        draw.text((24, y0 + 24), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text(
-            (24 + 24, y0 + 24),
-            "todo ━━━━╸─ 2/3 · Verify nginx config",
-            font=reg,
-            fill=MUTED,
-        )
-        draw.text((24, y0 + 48), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text((24 + 24, y0 + 48), "✓ ", font=fonts[1], fill=SUCCESS)
-        draw.text((24 + 48, y0 + 48), "file ", font=fonts[1], fill=FILE_BADGE)
-        draw.text((24 + 96, y0 + 48), "Edited /etc/nginx/nginx.conf", font=reg, fill=TEXT)
-        draw.text((24, y0 + 72), "⚠ ", font=fonts[1], fill=WARNING)
-        draw.text((24 + 18, y0 + 72), "Confirmation required", font=fonts[1], fill=WARNING)
-        draw.text((24, y0 + 96), "│ ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 18, y0 + 96), "Remove stray semicolon in nginx.conf", font=reg, fill=TEXT)
-        draw.text((24, y0 + 120), "│ ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 18, y0 + 120), "- L14: server_name example.local;;", font=reg, fill=ERROR)
-        draw.text((24, y0 + 144), "│ ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 18, y0 + 144), "+ L14: server_name example.local;", font=reg, fill=SUCCESS)
-        draw.text((24 + 18, y0 + 168), "[y] run  [s] command  [n] cancel", font=fonts[1], fill=ACCENT)
-        draw_mascot_stage(
-            draw,
-            origin_x=w - 18 * 12 - 22,
-            origin_y=y0 - 4,
-            mood="confirm",
-            tick=tick,
-            fonts=small_fonts,
-            col_w=12,
-            row_h=18,
-            show_caption=True,
-        )
-        frames.append(img)
-        durations.append(240)
+    frames.append(sum_img)
+    durations.append(summary_hold_ms)
+    total_ms += summary_hold_ms
 
-    # 6. Bash verification with `>_` spark
-    for tick in range(3):
-        img = compose_base(shell_error + [(vexo_line, False)], w, h, fonts)
-        draw = ImageDraw.Draw(img)
-        y0 = 50 + (len(shell_error) + 1) * 24
-        draw.text((24, y0), "┃ ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 24, y0), "● vexo · 4.1s", font=fonts[1], fill=ACCENT)
-        draw.text((24, y0 + 24), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text(
-            (24 + 24, y0 + 24),
-            "todo ━━━━━━ 3/3 · complete",
-            font=reg,
-            fill=SUCCESS,
-        )
-        draw.text((24, y0 + 48), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text((24 + 24, y0 + 48), "✓ ", font=fonts[1], fill=SUCCESS)
-        draw.text((24 + 48, y0 + 48), "logs ", font=fonts[1], fill=FIND_BADGE)
-        draw.text((24 + 96, y0 + 48), "Reading recent terminal output", font=reg, fill=TEXT)
-        draw.text((24, y0 + 72), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text((24 + 24, y0 + 72), "✓ ", font=fonts[1], fill=SUCCESS)
-        draw.text((24 + 48, y0 + 72), "file ", font=fonts[1], fill=FILE_BADGE)
-        draw.text((24 + 96, y0 + 72), "Edited /etc/nginx/nginx.conf", font=reg, fill=TEXT)
-        draw.text((24, y0 + 96), "┃ ", font=fonts[1], fill=ACCENT)
-        sp = ["·", "•", "●"][tick % 3]
-        draw.text((24 + 24, y0 + 96), f"{sp} ", font=fonts[1], fill=WARNING)
-        draw.text((24 + 48, y0 + 96), "bash ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 96, y0 + 96), "Testing nginx config", font=reg, fill=TEXT)
-        draw.text((24 + 18, y0 + 120), "ctrl+o details · esc cancel", font=reg, fill=MUTED)
-        draw_mascot_stage(
-            draw,
-            origin_x=w - 18 * 12 - 22,
-            origin_y=y0 - 4,
-            mood="bash",
-            tick=tick,
-            fonts=small_fonts,
-            col_w=12,
-            row_h=18,
-            show_caption=True,
-        )
-        frames.append(img)
-        durations.append(190)
+    save_gif(frames, ASSETS / gif_name, durations, colors=140)
+    print(f"{gif_name}: {len(frames)} frames, {total_ms/1000:.1f}s total, {win_w}x{win_h}")
+    for png_name, fidx in scratch_pngs:
+        sampled = fidx // frame_stride
+        frames[min(sampled, len(frames) - 1)].save(SCRATCH / png_name)
 
-    # 7. Brief celebration hop before collapse
-    for tick in range(3):
-        img = compose_base(shell_error + [(vexo_line, False)], w, h, fonts)
-        draw = ImageDraw.Draw(img)
-        y0 = 50 + len(shell_error) * 24
-        draw.text((24, y0), "┃ ", font=fonts[1], fill=SUCCESS)
-        draw.text((24 + 24, y0), "✓ vexo · 4.2s", font=fonts[1], fill=SUCCESS)
-        draw.text((24, y0 + 24), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text(
-            (24 + 24, y0 + 24),
-            "todo ━━━━━━ 3/3 · complete",
-            font=reg,
-            fill=SUCCESS,
-        )
-        draw.text((24, y0 + 48), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text((24 + 24, y0 + 48), "✓ ", font=fonts[1], fill=SUCCESS)
-        draw.text((24 + 48, y0 + 48), "bash ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 96, y0 + 48), "Testing nginx config", font=reg, fill=TEXT)
-        draw.text((24, y0 + 72), "┃ ", font=fonts[1], fill=SUCCESS)
-        draw.text(
-            (24 + 24, y0 + 72),
-            "✓ nginx: configuration file /etc/nginx/nginx.conf test is successful",
-            font=reg,
-            fill=SUCCESS,
-        )
-        draw_mascot_stage(
-            draw,
-            origin_x=w - 18 * 12 - 22,
-            origin_y=y0 - 4,
-            mood="celebrate",
-            tick=tick,
-            fonts=small_fonts,
-            col_w=12,
-            row_h=18,
-            show_caption=True,
-        )
-        frames.append(img)
-        durations.append(140)
 
-    # 8. Collapsed final summary card
-    summary_lines = shell_error + [
-        (vexo_line, False),
-        ([("◆ ", ACCENT), ("vexo", ACCENT, True), (" · done (4.2s)", MUTED)], False),
-        (
-            [
-                (
-                    "  Fixed nginx: removed the stray semicolon in /etc/nginx/nginx.conf:14",
-                    TEXT,
-                )
-            ],
-            False,
-        ),
-        (
-            [
-                (
-                    "  and verified the config before restarting the service.",
-                    TEXT,
-                )
-            ],
-            False,
-        ),
-        (
-            [
-                (
-                    "  · 5 steps (logs, ctx, file, bash ×2) · saved 48 KB ctx · vexo trace #1",
-                    MUTED,
-                )
-            ],
-            False,
-        ),
-        ([("maxim@linux:~$ ", SUCCESS)], False),
+def build_hero_gif():
+    shell = [
+        [("maxim@linux:~$ ", SUCCESS), ("systemctl start nginx", TEXT)],
+        [
+            (
+                "Job for nginx.service failed because the control process exited with error code.",
+                ERROR,
+            )
+        ],
+        [
+            (
+                'See "systemctl status nginx.service" and "journalctl -xeu nginx.service".',
+                MUTED,
+            )
+        ],
     ]
-    frames.append(compose_base(summary_lines, w, h, fonts))
-    durations.append(2600)
+    summary = [
+        [("◆ ", ACCENT, True), ("vexo", ACCENT, True), (" · done (4.2s)", MUTED, False)],
+        [
+            (
+                "  Fixed nginx startup: removed the stray semicolon in /etc/nginx/nginx.conf:14",
+                TEXT,
+                False,
+            )
+        ],
+        [
+            (
+                "  and verified syntax before restarting the service.",
+                TEXT,
+                False,
+            )
+        ],
+        [
+            (
+                "  · 5 steps (logs, ctx, file, bash ×2) · saved 48 KB ctx · vexo trace #1",
+                MUTED,
+                False,
+            )
+        ],
+    ]
+    # Find interesting frame indices by phase from JSON
+    data = json.loads((SCRATCH / "demo_hero.json").read_text())
+    frames = data["frames"]
+    idx_typing = next(i for i, fr in enumerate(frames) if fr["phase"] == "typing") + 14
+    idx_thinking = next(i for i, fr in enumerate(frames) if fr["phase"] == "thinking") + 10
+    idx_scan = next(i for i, fr in enumerate(frames) if fr["phase"] == "scan") + 10
+    idx_edit = next(i for i, fr in enumerate(frames) if fr["phase"] == "edit") + 10
+    idx_confirm = next(i for i, fr in enumerate(frames) if fr["phase"] == "confirm") + 12
+    idx_bash = next(i for i, fr in enumerate(frames) if fr["phase"] == "bash") + 10
+    idx_celebrate = next(i for i, fr in enumerate(frames) if fr["phase"] == "celebrate") + 4
 
-    save_gif(frames, ASSETS / "vexo-hero.gif", durations)
-    frames[8].save(SCRATCH / "hero_composer.png")
-    frames[14].save(SCRATCH / "hero_working.png")
-    frames[-1].save(SCRATCH / "hero_summary.png")
+    render_tui_demo(
+        "demo_hero.json",
+        "vexo-hero.gif",
+        [
+            ("hero_typing.png", idx_typing),
+            ("hero_thinking.png", idx_thinking),
+            ("hero_scan.png", idx_scan),
+            ("hero_edit.png", idx_edit),
+            ("hero_confirm.png", idx_confirm),
+            ("hero_celebrate.png", idx_celebrate),
+        ],
+        shell,
+        summary,
+        summary_hold_ms=4200,
+        font_size=15,
+        frame_stride=2,
+    )
 
 
 def build_todo_web_gif():
-    w, h = 980, 472
-    fonts = load_fonts(15)
-    small_fonts = load_fonts(13)
-    reg, _ = fonts
-    vexo_line = [("maxim@linux:~$ ", SUCCESS), ("vexo", TEXT)]
-    frames = []
-    durations = []
-
-    # 1. Composer opened
-    img = compose_base([(vexo_line, False)], w, h, fonts)
-    draw = ImageDraw.Draw(img)
-    y0 = 74
-    draw.text((24, y0), "◆ ", font=fonts[1], fill=ACCENT)
-    draw.text((24 + 18, y0), "vexo", font=fonts[1], fill=ACCENT)
-    draw.text((24 + 64, y0), "· nemotron-3.5-super-vl", font=reg, fill=MUTED)
-    draw.text((24, y0 + 24), "┃ ", font=fonts[1], fill=ACCENT)
-    draw.text((24 + 18, y0 + 24), "› ", font=fonts[1], fill=ACCENT)
-    draw.text(
-        (24 + 36, y0 + 24),
-        "research ratatui inline TUI and update README",
-        font=reg,
-        fill=TEXT,
-    )
-    draw.text((24 + 18, y0 + 5 * 24), "enter send · esc exit", font=reg, fill=MUTED)
-    draw_mascot_stage(
-        draw,
-        origin_x=w - 18 * 12 - 22,
-        origin_y=y0 - 4,
-        mood="typing",
-        tick=1,
-        fonts=small_fonts,
-        col_w=12,
-        row_h=17,
-        show_caption=True,
-    )
-    frames.append(img)
-    durations.append(700)
-
-    # 2. Web radar search + live todo bar
-    for tick in range(3):
-        img = compose_base([(vexo_line, False)], w, h, fonts)
-        draw = ImageDraw.Draw(img)
-        y0 = 74
-        draw.text((24, y0), "┃ ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 24, y0), "● vexo · 1.4s", font=fonts[1], fill=ACCENT)
-        draw.text((24, y0 + 24), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text(
-            (24 + 24, y0 + 24),
-            "todo ━━╸─── 1/4 · Search web for Ratatui docs",
-            font=reg,
-            fill=MUTED,
-        )
-        draw.text((24, y0 + 48), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text((24 + 24, y0 + 48), "✓ ", font=fonts[1], fill=SUCCESS)
-        draw.text((24 + 48, y0 + 48), "todo ", font=fonts[1], fill=SUCCESS)
-        draw.text((24 + 96, y0 + 48), "Updating task checklist", font=reg, fill=TEXT)
-        draw.text((24, y0 + 72), "┃ ", font=fonts[1], fill=ACCENT)
-        sp = ["·", "•", "●"][tick % 3]
-        draw.text((24 + 24, y0 + 72), f"{sp} ", font=fonts[1], fill=WARNING)
-        draw.text((24 + 48, y0 + 72), "web  ", font=fonts[1], fill=WEB_BADGE)
-        draw.text((24 + 96, y0 + 72), "Searching web: ratatui inline viewport", font=reg, fill=TEXT)
-        draw.text((24 + 18, y0 + 96), "ctrl+o details · esc cancel", font=reg, fill=MUTED)
-        draw_mascot_stage(
-            draw,
-            origin_x=w - 18 * 12 - 22,
-            origin_y=y0 - 4,
-            mood="web",
-            tick=tick,
-            fonts=small_fonts,
-            col_w=12,
-            row_h=18,
-            show_caption=True,
-        )
-        frames.append(img)
-        durations.append(210)
-
-    # 3. Expanded todo + ctx_search scanner (`▸ ▸`)
-    for tick in range(3):
-        img = compose_base([(vexo_line, False)], w, h, fonts)
-        draw = ImageDraw.Draw(img)
-        y0 = 74
-        draw.text((24, y0), "┃ ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 24, y0), "● vexo · 3.0s", font=fonts[1], fill=ACCENT)
-        draw.text((24, y0 + 24), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text(
-            (24 + 24, y0 + 24),
-            "todo ━━━━╸─ 2/4 · Fetch and index Ratatui docs",
-            font=reg,
-            fill=MUTED,
-        )
-        draw.text((24, y0 + 48), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text((24 + 48, y0 + 48), "✓ ", font=fonts[1], fill=SUCCESS)
-        draw.text((24 + 72, y0 + 48), "Search web for Ratatui docs", font=reg, fill=TEXT)
-        draw.text((24, y0 + 72), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text((24 + 48, y0 + 72), "● ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 72, y0 + 72), "Fetch and index Ratatui docs", font=fonts[1], fill=ACCENT)
-        draw.text((24, y0 + 96), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text((24 + 48, y0 + 96), "○ ", font=fonts[1], fill=MUTED)
-        draw.text((24 + 72, y0 + 96), "Update README section", font=reg, fill=MUTED)
-        draw.text((24, y0 + 120), "┃ ", font=fonts[1], fill=ACCENT)
-        sp = ["·", "•", "●"][tick % 3]
-        draw.text((24 + 24, y0 + 120), f"{sp} ", font=fonts[1], fill=WARNING)
-        draw.text((24 + 48, y0 + 120), "ctx  ", font=fonts[1], fill=FIND_BADGE)
-        draw.text(
-            (24 + 96, y0 + 120),
-            "Searching indexed context: inline viewport",
-            font=reg,
-            fill=TEXT,
-        )
-        draw.text((24 + 18, y0 + 144), "ctrl+o details · esc cancel", font=reg, fill=MUTED)
-        draw_mascot_stage(
-            draw,
-            origin_x=w - 18 * 12 - 22,
-            origin_y=y0 - 4,
-            mood="find",
-            tick=tick,
-            fonts=small_fonts,
-            col_w=12,
-            row_h=18,
-            show_caption=True,
-        )
-        frames.append(img)
-        durations.append(210)
-
-    # 4. Recursive fetch + edit_file wink
-    for tick in range(3):
-        img = compose_base([(vexo_line, False)], w, h, fonts)
-        draw = ImageDraw.Draw(img)
-        y0 = 74
-        draw.text((24, y0), "┃ ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 24, y0), "● vexo · 5.4s", font=fonts[1], fill=ACCENT)
-        draw.text((24, y0 + 24), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text(
-            (24 + 24, y0 + 24),
-            "todo ━━━━━━━━ 4/4 · Update README section",
-            font=reg,
-            fill=SUCCESS,
-        )
-        draw.text((24, y0 + 48), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text((24 + 24, y0 + 48), "✓ ", font=fonts[1], fill=SUCCESS)
-        draw.text((24 + 48, y0 + 48), "web  ", font=fonts[1], fill=WEB_BADGE)
-        draw.text(
-            (24 + 96, y0 + 48),
-            "Fetching docs.rs/ratatui (depth 2)",
-            font=reg,
-            fill=TEXT,
-        )
-        draw.text((24, y0 + 72), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text((24 + 24, y0 + 72), "✓ ", font=fonts[1], fill=SUCCESS)
-        draw.text((24 + 48, y0 + 72), "ctx  ", font=fonts[1], fill=FIND_BADGE)
-        draw.text((24 + 96, y0 + 72), "Indexed 31 KB docs into ctx_1", font=reg, fill=TEXT)
-        draw.text((24, y0 + 96), "┃ ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 24, y0 + 96), "● ", font=fonts[1], fill=ACCENT)
-        draw.text((24 + 48, y0 + 96), "file ", font=fonts[1], fill=FILE_BADGE)
-        draw.text((24 + 96, y0 + 96), "Editing README.md", font=reg, fill=TEXT)
-        draw.text((24, y0 + 120), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text(
-            (24 + 24, y0 + 120),
-            "- Built with ratatui inline viewport",
-            font=reg,
-            fill=ERROR,
-        )
-        draw.text((24, y0 + 144), "┃ ", font=fonts[1], fill=RAIL_DIM)
-        draw.text(
-            (24 + 24, y0 + 144),
-            "+ Built with ratatui 0.30 synchronized output",
-            font=reg,
-            fill=SUCCESS,
-        )
-        draw_mascot_stage(
-            draw,
-            origin_x=w - 18 * 12 - 22,
-            origin_y=y0 - 4,
-            mood="editing",
-            tick=tick,
-            fonts=small_fonts,
-            col_w=12,
-            row_h=18,
-            show_caption=True,
-        )
-        frames.append(img)
-        durations.append(230)
-
-    # 5. Collapsed summary
+    shell = []
     summary = [
-        (vexo_line, False),
-        ([("◆ ", ACCENT), ("vexo", ACCENT, True), (" · done (6.8s)", MUTED)], False),
-        (
-            [
-                (
-                    "  Researched Ratatui inline viewport docs recursively and updated README.md",
-                    TEXT,
-                )
-            ],
-            False,
-        ),
-        ([("  with the verified API details.", TEXT)], False),
-        (
-            [
-                (
-                    "  · 5 steps (web ×2, ctx, file, todo) · saved 31 KB ctx · vexo trace #14",
-                    MUTED,
-                )
-            ],
-            False,
-        ),
-        ([("maxim@linux:~$ ", SUCCESS)], False),
+        [("◆ ", ACCENT, True), ("vexo", ACCENT, True), (" · done (6.8s)", MUTED, False)],
+        [
+            (
+                "  Researched Ratatui inline viewport docs and updated README.md",
+                TEXT,
+                False,
+            )
+        ],
+        [("  with the verified API details.", TEXT, False)],
+        [
+            (
+                "  · 5 steps (web ×2, ctx, file, todo ×2) · saved 31 KB ctx · vexo trace #14",
+                MUTED,
+                False,
+            )
+        ],
     ]
-    frames.append(compose_base(summary, w, h, fonts))
-    durations.append(2600)
+    data = json.loads((SCRATCH / "demo_todo_web.json").read_text())
+    frames = data["frames"]
+    idx_plan = next(i for i, fr in enumerate(frames) if fr["phase"] == "plan") + 8
+    idx_web = next(i for i, fr in enumerate(frames) if fr["phase"] == "web") + 10
+    idx_ctx = next(i for i, fr in enumerate(frames) if fr["phase"] == "ctx") + 10
+    idx_edit = next(i for i, fr in enumerate(frames) if fr["phase"] == "edit") + 10
+    idx_celebrate = next(i for i, fr in enumerate(frames) if fr["phase"] == "celebrate") + 5
 
-    save_gif(frames, ASSETS / "vexo-todo-web.gif", durations)
-    frames[5].save(SCRATCH / "todo_web_working.png")
-    frames[-1].save(SCRATCH / "todo_web_summary.png")
+    render_tui_demo(
+        "demo_todo_web.json",
+        "vexo-todo-web.gif",
+        [
+            ("todo_web_plan.png", idx_plan),
+            ("todo_web_radar.png", idx_web),
+            ("todo_web_ctx.png", idx_ctx),
+            ("todo_web_edit.png", idx_edit),
+            ("todo_web_celebrate.png", idx_celebrate),
+        ],
+        shell,
+        summary,
+        summary_hold_ms=4200,
+        font_size=15,
+        frame_stride=2,
+    )
 
 
 def build_update_gif():
-    w, h = 980, 232
-    fonts = load_fonts(15)
-    small_fonts = load_fonts(13)
-    reg, _ = fonts
-    frames = []
-    durations = []
+    shell = []
+    summary = []
+    data = json.loads((SCRATCH / "demo_update.json").read_text())
+    frames = data["frames"]
+    idx_prompt = 8
+    idx_dl = next(i for i, fr in enumerate(frames) if fr["phase"] == "downloading") + 14
+    idx_done = next(i for i, fr in enumerate(frames) if fr["phase"] == "updated") + 6
 
-    base = [
-        ([("maxim@linux:~$ ", SUCCESS), ("vexo", TEXT)], False),
-        ([("◆ ", ACCENT), ("v0.0.4 available (current v0.0.3)", ACCENT, True)], False),
-        ([("  ", MUTED), ("[y] update  [n] skip", MUTED)], False),
-    ]
-    img = compose_base(base, w, h, fonts)
-    draw = ImageDraw.Draw(img)
-    draw_mascot_stage(
-        draw,
-        origin_x=w - 18 * 12 - 22,
-        origin_y=46,
-        mood="awake",
-        tick=0,
-        fonts=small_fonts,
-        col_w=12,
-        row_h=18,
-        show_caption=True,
+    render_tui_demo(
+        "demo_update.json",
+        "vexo-update.gif",
+        [
+            ("update_prompt.png", idx_prompt),
+            ("update_downloading.png", idx_dl),
+            ("update_done.png", idx_done),
+        ],
+        shell,
+        summary,
+        summary_hold_ms=2000,
+        font_size=15,
     )
-    frames.append(img)
-    durations.append(900)
-
-    for tick in range(4):
-        sp = ["·", "•", "●", "•"][tick % 4]
-        lines = [
-            ([("maxim@linux:~$ ", SUCCESS), ("vexo", TEXT)], False),
-            ([("◆ ", ACCENT), ("v0.0.4 available (current v0.0.3)", ACCENT, True)], False),
-            ([("  ", WARNING), (f"{sp} Downloading and verifying SHA256...", WARNING)], False),
-        ]
-        img = compose_base(lines, w, h, fonts)
-        draw = ImageDraw.Draw(img)
-        draw_mascot_stage(
-            draw,
-            origin_x=w - 18 * 12 - 22,
-            origin_y=46,
-            mood="updating",
-            tick=tick,
-            fonts=small_fonts,
-            col_w=12,
-            row_h=18,
-            show_caption=True,
-        )
-        frames.append(img)
-        durations.append(180)
-
-    for tick in range(3):
-        done_lines = [
-            ([("maxim@linux:~$ ", SUCCESS), ("vexo", TEXT)], False),
-            ([("◆ ", ACCENT), ("v0.0.4 available (current v0.0.3)", ACCENT, True)], False),
-            ([("  ", SUCCESS), ("✓ Updated to v0.0.4.", SUCCESS)], False),
-            ([("  ", MUTED), ("enter continue", MUTED)], False),
-        ]
-        img = compose_base(done_lines, w, h, fonts)
-        draw = ImageDraw.Draw(img)
-        draw_mascot_stage(
-            draw,
-            origin_x=w - 18 * 12 - 22,
-            origin_y=46,
-            mood="celebrate",
-            tick=tick,
-            fonts=small_fonts,
-            col_w=12,
-            row_h=18,
-            show_caption=True,
-        )
-        frames.append(img)
-        durations.append(170)
-
-    durations[-1] = 2200
-    save_gif(frames, ASSETS / "vexo-update.gif", durations)
-    frames[2].save(SCRATCH / "update_prompt.png")
-    frames[-1].save(SCRATCH / "update_done.png")
 
 
 def build_mascot_gif():
-    w, h = 980, 248
-    fonts = load_fonts(14)
-    small_fonts = load_fonts(13)
-    label_fonts = load_fonts(11)
+    data = json.loads((SCRATCH / "demo_mascot.json").read_text())
+    panel_w = data["panel_w"]
+    panel_h = data["panel_h"]
+    panels = data["panels"]
+
+    font_size = 14
+    fonts = load_fonts(font_size)
+    small_fonts = load_fonts(11)
     reg, _ = fonts
-    bold = label_fonts[1]
+    cell_w = max(7, int(round(reg.getlength("M"))))  # ~8
+    cell_h = max(14, int(round(font_size * 1.18)))  # ~17
 
-    img = Image.new("RGB", (w, h), BG)
-    draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle([1, 1, w - 2, h - 2], radius=14, fill=BG, outline=BORDER, width=2)
-
-    title = "vexo · reactive inline terminal companion"
-    tw = draw.textlength(title, font=reg)
-    draw.text(((w - tw) / 2, 14), title, font=reg, fill=MUTED)
-    draw.line([24, 42, w - 24, 42], fill=BORDER, width=1)
-
-    cards = [
-        ("idle", "blink & glance", ACCENT),
-        ("typing", "tracks cursor", ACCENT),
-        ("sleepy", "wakes on key", MUTED),
-        ("web", "radar waves", WEB_BADGE),
-        ("bash", "shell sparks", WARNING),
-        ("celebrate", "victory hop", SUCCESS),
-    ]
-
-    margin_x = 24
+    cols = 4
+    rows = 2
     gap = 10
-    card_w = (w - margin_x * 2 - gap * (len(cards) - 1)) // len(cards)
-    card_y = 54
-    card_h = 174
+    margin = 16
+    header_h = 48
 
-    for i, (mood, _sub, accent) in enumerate(cards):
-        cx = margin_x + i * (card_w + gap)
+    pw = panel_w * cell_w + 8
+    ph = panel_h * cell_h + 26
+    win_w = margin * 2 + cols * pw + (cols - 1) * gap
+    win_h = header_h + rows * ph + (rows - 1) * gap + margin
+
+    def make_shell():
+        img = Image.new("RGB", (win_w, win_h), BG)
+        draw = ImageDraw.Draw(img)
         draw.rounded_rectangle(
-            [cx, card_y, cx + card_w, card_y + card_h],
-            radius=10,
-            fill=CARD_BG,
-            outline=(34, 42, 56),
-            width=1,
+            [1, 1, win_w - 2, win_h - 2], radius=14, fill=BG, outline=BORDER, width=2
         )
-        draw.ellipse([cx + 10, card_y + 10, cx + 16, card_y + 16], fill=accent)
+        title = "vexo-fx  ·  Vex 2.0 truecolor spring + particle + shader engine"
+        tw = draw.textlength(title, font=reg)
+        draw.text(((win_w - tw) / 2, 14), title, font=reg, fill=MUTED)
+        draw.line([margin, 38, win_w - margin, 38], fill=BORDER, width=1)
 
-    base_frame = img.copy()
-    cell_w = max(1, int(round(draw.textlength("█", font=small_fonts[1]))))
-
-    frames = []
-    durations = []
-    total_ticks = 12
-    for tick in range(total_ticks):
-        frame = base_frame.copy()
-        d = ImageDraw.Draw(frame)
-        for i, (mood, sub, _accent) in enumerate(cards):
-            cx = margin_x + i * (card_w + gap)
-            ox = cx + (card_w - 18 * cell_w) // 2
-            oy = card_y + 28
-            draw_mascot_stage(
-                d,
-                origin_x=ox,
-                origin_y=oy,
-                mood=mood,
-                tick=tick,
-                fonts=small_fonts,
-                show_caption=True,
+        for idx, pinfo in enumerate(panels):
+            r = idx // cols
+            c = idx % cols
+            px = margin + c * (pw + gap)
+            py = header_h + r * (ph + gap)
+            draw.rounded_rectangle(
+                [px, py, px + pw, py + ph], radius=9, fill=CARD_BG, outline=(30, 39, 54), width=1
             )
-            sw = d.textlength(sub, font=bold)
-            d.text((cx + (card_w - sw) / 2, card_y + card_h - 20), sub, font=bold, fill=MUTED)
-        frames.append(frame)
-        durations.append(350 if tick == 0 else 130)
+            sub = pinfo["sub"]
+            sw = draw.textlength(sub, font=small_fonts[0])
+            draw.text(
+                (px + (pw - sw) / 2, py + panel_h * cell_h + 12),
+                sub,
+                font=small_fonts[0],
+                fill=DIM,
+            )
+        return img
 
-    save_gif(frames, ASSETS / "vexo-mascot.gif", durations)
-    frames[2].save(SCRATCH / "mascot_strip.png")
+    base = make_shell()
+    raw_durs = data["durations"]
+    gif_frames = []
+    out_durs = []
+    # Keep every 2nd frame (crisp 150ms pacing ~6.7fps = smooth loop) or all 50 at 90ms
+    for idx, fr in enumerate(data["frames"]):
+        if idx % 2 != 0:
+            continue
+        img = base.copy()
+        draw = ImageDraw.Draw(img)
+        for pidx, pbuf in enumerate(fr["panels"]):
+            r = pidx // cols
+            c = pidx % cols
+            px = margin + c * (pw + gap) + 4
+            py = header_h + r * (ph + gap) + 4
+            paint_buffer(
+                draw, pbuf, px, py, fonts, cell_w, cell_h, clear_bg=CARD_BG
+            )
+        gif_frames.append(img)
+        out_durs.append(170)
+    save_gif(gif_frames, ASSETS / "vexo-mascot.gif", out_durs, colors=192, loop=0)
+    total_s = sum(out_durs) / 1000.0
+    print(f"vexo-mascot.gif: {len(gif_frames)} frames, {total_s:.1f}s loop, {win_w}x{win_h}")
+    gif_frames[6].save(SCRATCH / "mascot_strip.png")
+    gif_frames[17].save(SCRATCH / "mascot_strip_wake.png")
 
 
 def build_context_mode_svg():
@@ -1188,10 +579,153 @@ def build_context_mode_svg():
     (ASSETS / "context-mode.svg").write_text(svg)
 
 
+def build_benchmarks_svg():
+    tiers = [
+        (
+            "TIER 1",
+            "#56d4dd",
+            "Locate auth port",
+            "services/auth/port.conf  ->  9473 reported (12 tool steps)",
+            "PASS",
+            12,
+            "19.4s",
+            "0 KB",
+            False,
+        ),
+        (
+            "TIER 2",
+            "#56d392",
+            "Safe edit and verify",
+            "calc.py (a - b -> a + b via edit_file)  ->  TEST_PASSED",
+            "PASS",
+            5,
+            "10.3s",
+            "0 KB",
+            False,
+        ),
+        (
+            "TIER 3",
+            "#6cb6ff",
+            "Context Mode on 3,500-line log",
+            "ctx_search INDEX  ->  ERR_VAULT_4192, redis-cache-03",
+            "PASS",
+            6,
+            "22.5s",
+            "243 KB",
+            True,
+        ),
+        (
+            "TIER 4",
+            "#c297ff",
+            "Recursive web research",
+            "6 web calls + ctx index  ->  ratatui.rs, pure Rust TUI",
+            "PASS",
+            8,
+            "23.3s",
+            "9.4 KB",
+            True,
+        ),
+        (
+            "TIER 5",
+            "#eeba58",
+            "Boss SRE stack (6 bugs + 300 KB log)",
+            "4 todos tracked  ->  found L2841 &amp; L3112, fixed all 6 checks",
+            "PASS 6/6",
+            39,
+            "104.9s",
+            "11.3 KB",
+            True,
+        ),
+    ]
+
+    rows_svg = []
+    for idx, (tag, col, title, detail, status, steps, secs, ctx, has_ctx) in enumerate(tiers):
+        cy = 110 + idx * 62
+        is_boss = idx == 4
+        border = "#eeba58" if is_boss else "#2a3444"
+        border_op = "0.75" if is_boss else "1"
+        fill = "#19212e" if is_boss else "#141b25"
+        ctx_fill = "#56d392" if has_ctx else "#606a77"
+        steps_lbl = f"{steps} steps"
+        badge_w = 88 if is_boss else 68
+        badge_x = 604 - badge_w / 2
+        rows_svg.append(
+            f'''  <g>
+    <rect x="28" y="{cy}" width="904" height="54" rx="12" fill="{fill}" stroke="{border}" stroke-opacity="{border_op}" stroke-width="1.2"/>
+    <rect x="28" y="{cy + 10}" width="4" height="34" rx="2" fill="{col}"/>
+    <rect x="44" y="{cy + 13}" width="58" height="20" rx="6" fill="{col}" fill-opacity="0.16" stroke="{col}" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="73" y="{cy + 27}" text-anchor="middle" fill="{col}" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">{tag}</text>
+    <text x="114" y="{cy + 22}" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{title}</text>
+    <text x="114" y="{cy + 41}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">{detail}</text>
+    <rect x="{badge_x:.0f}" y="{cy + 14}" width="{badge_w}" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.75" stroke-width="1.1"/>
+    <text x="604" y="{cy + 31}" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">{status}</text>
+    <text x="724" y="{cy + 31}" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">{steps_lbl}</text>
+    <text x="804" y="{cy + 31}" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">{secs}</text>
+    <text x="912" y="{cy + 31}" text-anchor="end" fill="{ctx_fill}" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">{ctx}</text>
+  </g>'''
+        )
+
+    svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0c1017"/>
+      <stop offset="55%" stop-color="#111722"/>
+      <stop offset="100%" stop-color="#0e141d"/>
+    </linearGradient>
+    <radialGradient id="glowCyan" cx="14%" cy="12%" r="46%">
+      <stop offset="0%" stop-color="#56d4dd" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#56d4dd" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowAmber" cx="88%" cy="86%" r="44%">
+      <stop offset="0%" stop-color="#eeba58" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#eeba58" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#303846" opacity="0.45"/>
+    </pattern>
+  </defs>
+
+  <rect width="960" height="520" rx="16" fill="url(#bg)"/>
+  <rect width="960" height="520" rx="16" fill="url(#grid)"/>
+  <rect width="960" height="520" rx="16" fill="url(#glowCyan)"/>
+  <rect width="960" height="520" rx="16" fill="url(#glowAmber)"/>
+  <rect x="1" y="1" width="958" height="518" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
+
+  <text x="32" y="41" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">Five Real Sandboxed Tasks · Observed Live Runs</text>
+  <text x="32" y="62" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">nvidia/nemotron-3.5-super-vl:free via OpenRouter · 5/5 passed · real measured steps, latency, and saved context</text>
+
+  <text x="114" y="98" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">TASK</text>
+  <text x="604" y="98" text-anchor="middle" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">RESULT</text>
+  <text x="724" y="98" text-anchor="end" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">STEPS</text>
+  <text x="804" y="98" text-anchor="end" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">TIME</text>
+  <text x="912" y="98" text-anchor="end" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">CTX SAVED</text>
+
+{chr(10).join(rows_svg)}
+
+  <rect x="28" y="430" width="904" height="52" rx="12" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
+  <text x="48" y="452" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">5 / 5 PASS</text>
+  <text x="48" y="470" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">all tiers green</text>
+
+  <text x="238" y="452" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">70 STEPS</text>
+  <text x="238" y="470" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">file, find, ctx, web, bash, todo</text>
+
+  <text x="517" y="452" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">180.4s TOTAL</text>
+  <text x="517" y="470" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">avg 36.1s per task</text>
+
+  <text x="746" y="452" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">264 KB CTX</text>
+  <text x="746" y="470" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">indexed locally via FTS5</text>
+
+  <text x="32" y="502" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Tier 5 ran 39 steps across 6 files, skipped a decoy log entry, found buried specs at lines 2841 and 3112, and hit 6/6 checks.</text>
+</svg>
+'''
+    (ASSETS / "benchmarks.svg").write_text(svg)
+
+
 if __name__ == "__main__":
     build_hero_gif()
     build_todo_web_gif()
     build_update_gif()
     build_mascot_gif()
     build_context_mode_svg()
-    print("Rendered v0.0.3 assets")
+    build_benchmarks_svg()
+    print("Rendered v0.0.4 real-engine assets")
