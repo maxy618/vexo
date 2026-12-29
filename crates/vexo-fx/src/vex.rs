@@ -2,6 +2,8 @@ use std::collections::VecDeque;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::{Color, Style};
+use unicode_width::UnicodeWidthStr;
 use vexo_protocol::ToolBadge;
 
 use crate::canvas::SubpixelCanvas;
@@ -12,24 +14,92 @@ use crate::choreography::{
 };
 use crate::color::{FxPalette, Rgba};
 use crate::particles::{ParticleSystem, SparkBurst};
-use crate::shaders::{aurora_text, mood_aurora, mood_color};
+use crate::shaders::{aurora_text_faded, blend_aurora, mood_aurora, mood_color};
 use crate::skill_fx::{self, SkillKind, SkillPhase, SkillStage, accent_stops};
 use crate::spring::{Rng, Spring};
 
 pub const SLEEPY_AFTER_SECS: f32 = 12.0;
 const WAKE_PERK_SECS: f32 = 0.65;
 const TODO_FLASH_SECS: f32 = 0.85;
-const TYPING_HOLD_SECS: f32 = 0.55;
+const TYPING_HOLD_SECS: f32 = 1.35;
+const MOOD_BLEND_DUR: f32 = 0.72;
+const CAPTION_FADE_DUR: f32 = 0.55;
+const ELLIPSIS_STEP_SECS: f32 = 0.45;
+const CAPTION_MIN_DUR: f32 = 3.2;
+const CAPTION_MAX_DUR: f32 = 5.0;
 
 const FULL_STAGE_WIDTH: u16 = 32;
 const COMPACT_STAGE_WIDTH: u16 = 20;
 const GUTTER_FULL: u16 = 2;
 const GUTTER_COMPACT: u16 = 1;
+const MAX_CONTENT_FULL: u16 = 64;
+const MAX_CONTENT_COMPACT: u16 = 58;
+const BLEED_X: usize = 10;
+const BLEED_Y: usize = 2;
 
 pub const FULL_CANVAS_COLS: usize = 32;
 pub const FULL_CANVAS_ROWS: usize = 10; // 20 subpixels tall
 pub const COMPACT_CANVAS_COLS: usize = 20;
 pub const COMPACT_CANVAS_ROWS: usize = 6; // 12 subpixels tall
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConfirmBias {
+    #[default]
+    Neutral,
+    Approve,
+    Guide,
+    Cancel,
+}
+
+impl ConfirmBias {
+    pub fn synonyms(self) -> &'static [&'static str] {
+        match self {
+            Self::Neutral => &["confirm", "your call", "check this"],
+            Self::Approve => &[
+                "go ahead",
+                "green light",
+                "approved",
+                "cleared",
+                "good to run",
+                "let's roll",
+                "launching",
+                "proceeding",
+                "on it",
+                "ready to run",
+                "full speed",
+                "do it",
+            ],
+            Self::Guide => &[
+                "guiding",
+                "noting trim",
+                "redirecting",
+                "adjusting",
+                "tuning plan",
+                "altering step",
+                "refining",
+                "rewriting",
+                "tweaking",
+                "pivoting",
+                "tuning path",
+                "taking note",
+            ],
+            Self::Cancel => &[
+                "stopping",
+                "holding off",
+                "aborting",
+                "skipping",
+                "standing down",
+                "waving off",
+                "blocking",
+                "nixing that",
+                "no go",
+                "holding fire",
+                "backing out",
+                "vetoing",
+            ],
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MascotTier {
@@ -48,6 +118,8 @@ pub fn tier_for_width(width: u16) -> MascotTier {
     }
 }
 
+/// Layouts output on the left at `area.x` and places Vex immediately beside the output column
+/// (never pinned to the far right wall on ultrawide terminals).
 pub fn stage_layout(area: Rect) -> (Rect, Option<Rect>, MascotTier) {
     let tier = tier_for_width(area.width);
     let stage_w = match tier {
@@ -63,9 +135,15 @@ pub fn stage_layout(area: Rect) -> (Rect, Option<Rect>, MascotTier) {
     if tier == MascotTier::Hidden || area.width <= stage_w + gutter + 14 {
         return (area, None, MascotTier::Hidden);
     }
-    let stage = Rect::new(area.x, area.y, stage_w, area.height);
-    let content_w = area.width.saturating_sub(stage_w + gutter);
-    let content = Rect::new(area.x + stage_w + gutter, area.y, content_w, area.height);
+    let avail_content = area.width.saturating_sub(stage_w + gutter);
+    let max_content = match tier {
+        MascotTier::Full => MAX_CONTENT_FULL,
+        MascotTier::Compact => MAX_CONTENT_COMPACT,
+        MascotTier::Hidden => area.width,
+    };
+    let content_w = avail_content.min(max_content);
+    let content = Rect::new(area.x, area.y, content_w, area.height);
+    let stage = Rect::new(area.x + content_w + gutter, area.y, stage_w, area.height);
     (content, Some(stage), tier)
 }
 
@@ -89,22 +167,240 @@ pub enum MascotMood {
 
 impl MascotMood {
     pub fn caption(self) -> &'static str {
+        self.synonyms()[0]
+    }
+
+    pub fn synonyms(self) -> &'static [&'static str] {
         match self {
-            Self::Idle => "ready",
-            Self::Typing { .. } => "typing",
-            Self::WakePerk => "awake!",
-            Self::Sleepy => "dozing",
-            Self::Thinking => "thinking",
-            Self::WebSearch => "radar",
-            Self::SysSearch => "scanning",
-            Self::RunningBash => "running",
-            Self::EditingFile => "editing",
-            Self::TodoPlan => "planning",
-            Self::Confirm => "confirm",
-            Self::Updating => "updating",
-            Self::Celebrate => "done!",
-            Self::Error => "oops",
+            Self::Idle => &[
+                "ready",
+                "at ease",
+                "standing by",
+                "on deck",
+                "chilling",
+                "awaiting",
+                "here for you",
+                "idle",
+                "at the ready",
+                "all set",
+                "poised",
+                "warmed up",
+                "on standby",
+                "relaxed",
+                "open ears",
+                "keen",
+            ],
+            Self::Typing { .. } => &[
+                "listening",
+                "all ears",
+                "watching",
+                "following",
+                "taking notes",
+                "tuned in",
+                "tracking",
+                "attuned",
+                "reading along",
+                "standing by",
+                "waiting",
+                "locked in",
+                "attentive",
+                "catching on",
+                "hearing you",
+                "on your cue",
+            ],
+            Self::WakePerk => &[
+                "awake!",
+                "perk up!",
+                "back online!",
+                "i'm up!",
+                "eyes open!",
+                "alert!",
+                "snapped awake!",
+                "rising!",
+                "ready now!",
+                "fresh eyes!",
+                "bright-eyed!",
+                "here!",
+            ],
+            Self::Sleepy => &[
+                "dozing",
+                "napping",
+                "snoozing",
+                "drifting off",
+                "drowsy",
+                "resting",
+                "catnapping",
+                "sleepy",
+                "half asleep",
+                "power nap",
+                "nodding off",
+                "zoning out",
+                "hibernating",
+                "dreaming",
+            ],
+            Self::Thinking => &[
+                "thinking",
+                "pondering",
+                "reasoning",
+                "mulling",
+                "weighing",
+                "analyzing",
+                "mapping out",
+                "untangling",
+                "figuring out",
+                "scheming",
+                "deliberating",
+                "connecting dots",
+                "deducing",
+                "reflecting",
+                "working it out",
+                "brainstorming",
+            ],
+            Self::WebSearch => &[
+                "searching web",
+                "browsing docs",
+                "scouting",
+                "radar sweep",
+                "fetching docs",
+                "probing web",
+                "checking refs",
+                "looking up",
+                "crawling",
+                "surveying web",
+                "querying",
+                "diving online",
+                "hunting docs",
+                "scanning net",
+            ],
+            Self::SysSearch => &[
+                "scanning",
+                "inspecting",
+                "probing",
+                "combing files",
+                "indexing",
+                "digging in",
+                "sleuthing",
+                "auditing",
+                "tracing",
+                "sniffing out",
+                "peeking inside",
+                "surveying",
+                "checking logs",
+                "sifting",
+            ],
+            Self::RunningBash => &[
+                "running",
+                "executing",
+                "cranking",
+                "crunching",
+                "spinning up",
+                "in the shell",
+                "firing up",
+                "invoking",
+                "working",
+                "processing",
+                "hammering",
+                "benchmarking",
+                "running cmd",
+                "launching",
+                "evaluating",
+                "building",
+            ],
+            Self::EditingFile => &[
+                "editing",
+                "patching",
+                "rewriting",
+                "polishing",
+                "sculpting",
+                "refining",
+                "updating file",
+                "stitching",
+                "tuning code",
+                "crafting",
+                "tweaking",
+                "saving edits",
+                "refactoring",
+                "mending",
+            ],
+            Self::TodoPlan => &[
+                "planning",
+                "charting",
+                "outlining",
+                "organizing",
+                "sequencing",
+                "mapping steps",
+                "structuring",
+                "sketching",
+                "breaking down",
+                "aligning",
+                "lining up",
+                "drafting plan",
+                "sorting steps",
+                "plotting",
+            ],
+            Self::Confirm => &[
+                "confirm",
+                "your call",
+                "check this",
+                "awaiting ok",
+                "double check",
+                "hold on",
+                "green light",
+                "verify step",
+                "standing by",
+                "your say",
+                "reviewing",
+                "need your ok",
+            ],
+            Self::Updating => &[
+                "updating",
+                "upgrading",
+                "fetching build",
+                "pulling new",
+                "refreshing",
+                "patching up",
+                "syncing",
+                "leveling up",
+                "downloading",
+                "verifying sha",
+                "installing",
+                "modernizing",
+            ],
+            Self::Celebrate => &[
+                "done!",
+                "nailed it!",
+                "all clear!",
+                "wrapped up!",
+                "shipped!",
+                "clean finish!",
+                "sorted!",
+                "mission done!",
+                "victory!",
+                "complete!",
+                "crushed it!",
+                "sparkling!",
+                "good to go!",
+                "ta-da!",
+            ],
+            Self::Error => &[
+                "oops",
+                "snag hit",
+                "tripped up",
+                "uh-oh",
+                "stumbled",
+                "glitched",
+                "hit a wall",
+                "bonk",
+                "hiccup",
+                "rough patch",
+                "tangled",
+                "whoops",
+            ],
         }
+    }
+
+    pub fn has_ellipsis(self) -> bool {
+        !matches!(self, Self::WakePerk | Self::Celebrate)
     }
 
     pub fn index(self) -> usize {
@@ -194,6 +490,70 @@ pub struct VexEngine {
     skill_variants_seen: [u64; 10],
     rng: Rng,
     canvas: SubpixelCanvas,
+
+    prev_mood: MascotMood,
+    mood_blend: f32,
+    prev_colors: Option<[Rgba; 6]>,
+    prev_aurora: Option<[Rgba; 3]>,
+    confirm_bias: ConfirmBias,
+    caption_word: &'static str,
+    caption_elapsed: f32,
+    caption_dur: f32,
+    recent_captions: [&'static str; 6],
+    recent_caption_cursor: usize,
+    prev_caption_text: Option<String>,
+    prev_caption_stops: [Rgba; 3],
+    caption_fade: f32,
+}
+
+fn smoothstep(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+fn palette_colors_for_mood(mood: MascotMood, pal: FxPalette) -> [Rgba; 6] {
+    let sleepy = mood == MascotMood::Sleepy;
+    let dark_err = mood == MascotMood::Error;
+    let shell_hi = if sleepy {
+        pal.shell_mid.lerp(pal.muted, 0.35)
+    } else {
+        pal.shell_hi
+    };
+    let shell_mid = if sleepy {
+        FxPalette::sleep_shell_mid()
+    } else if dark_err {
+        pal.shell_mid.lerp(pal.error, 0.14)
+    } else {
+        pal.shell_mid
+    };
+    let shell_lo = if sleepy {
+        FxPalette::sleep_shell_lo()
+    } else {
+        pal.shell_lo
+    };
+    let ear_inner = if sleepy {
+        pal.muted.scale_rgb(0.75)
+    } else if dark_err {
+        pal.error
+    } else {
+        pal.coral
+    };
+    let eye_col = match mood {
+        MascotMood::Idle
+        | MascotMood::Typing { .. }
+        | MascotMood::Thinking
+        | MascotMood::Updating
+        | MascotMood::WakePerk => pal.accent,
+        MascotMood::WebSearch => pal.web,
+        MascotMood::SysSearch => pal.find,
+        MascotMood::RunningBash | MascotMood::Confirm => pal.warning,
+        MascotMood::EditingFile => pal.file,
+        MascotMood::TodoPlan | MascotMood::Celebrate => pal.success,
+        MascotMood::Sleepy => pal.muted,
+        MascotMood::Error => pal.error,
+    };
+    let mood_mc = mood_color(mood, pal);
+    [shell_hi, shell_mid, shell_lo, ear_inner, eye_col, mood_mc]
 }
 
 impl Default for VexEngine {
@@ -254,7 +614,165 @@ impl VexEngine {
             skill_variants_seen: [0; 10],
             rng: Rng::new(0x56_45_58_34),
             canvas: SubpixelCanvas::new(FULL_CANVAS_COLS, FULL_CANVAS_ROWS * 2),
+            prev_mood: MascotMood::Idle,
+            mood_blend: 1.0,
+            prev_colors: None,
+            prev_aurora: None,
+            confirm_bias: ConfirmBias::Neutral,
+            caption_word: MascotMood::Idle.synonyms()[0],
+            caption_elapsed: 0.0,
+            caption_dur: 3.8,
+            recent_captions: [""; 6],
+            recent_caption_cursor: 0,
+            prev_caption_text: None,
+            prev_caption_stops: [Rgba::WHITE; 3],
+            caption_fade: 1.0,
         }
+    }
+
+    pub fn current_caption_word(&self) -> &'static str {
+        self.caption_word
+    }
+
+    pub fn mood_blend(&self) -> f32 {
+        self.mood_blend
+    }
+
+    pub fn caption_fade(&self) -> f32 {
+        self.caption_fade
+    }
+
+    pub fn confirm_bias(&self) -> ConfirmBias {
+        self.confirm_bias
+    }
+
+    /// Current palette colors for `self.mood`, used by drawing routines.
+    fn current_palette_colors(&self, pal: FxPalette) -> (Rgba, Rgba, Rgba, Rgba, Rgba, Rgba) {
+        let (sh, sm, sl, ei, ec, mc) = self.blended_palette_colors(pal);
+        (sh, sm, sl, ei, ec, mc)
+    }
+
+    fn blended_palette_colors(&self, pal: FxPalette) -> (Rgba, Rgba, Rgba, Rgba, Rgba, Rgba) {
+        let target_arr = palette_colors_for_mood(self.mood, pal);
+        let base = match self.confirm_bias {
+            ConfirmBias::Neutral => target_arr,
+            ConfirmBias::Approve => {
+                let mut b = target_arr;
+                b[4] = pal.success;
+                b[5] = pal.success;
+                b
+            }
+            ConfirmBias::Guide => {
+                let mut b = target_arr;
+                b[4] = pal.accent;
+                b[5] = pal.accent;
+                b
+            }
+            ConfirmBias::Cancel => {
+                let mut b = target_arr;
+                b[4] = pal.error;
+                b[5] = pal.error;
+                b
+            }
+        };
+        let prev = self.prev_colors.unwrap_or(base);
+        let t = smoothstep(self.mood_blend);
+        (
+            prev[0].lerp(base[0], t),
+            prev[1].lerp(base[1], t),
+            prev[2].lerp(base[2], t),
+            prev[3].lerp(base[3], t),
+            prev[4].lerp(base[4], t),
+            prev[5].lerp(base[5], t),
+        )
+    }
+
+    fn blended_mood_aurora(&self, pal: FxPalette) -> [Rgba; 3] {
+        let t = smoothstep(self.mood_blend);
+        let target = match self.confirm_bias {
+            ConfirmBias::Neutral => mood_aurora(self.mood, pal),
+            ConfirmBias::Approve => [pal.success, pal.accent, Rgba::WHITE],
+            ConfirmBias::Guide => [pal.accent, pal.web, pal.file],
+            ConfirmBias::Cancel => [pal.error, pal.coral, pal.warning],
+        };
+        let prev = self.prev_aurora.unwrap_or(target);
+        blend_aurora(prev, target, t)
+    }
+
+    fn ellipsis_dots(&self) -> &'static str {
+        match ((self.time / ELLIPSIS_STEP_SECS).max(0.0) as usize) % 4 {
+            0 => "",
+            1 => ".",
+            2 => "..",
+            _ => "...",
+        }
+    }
+
+    fn format_caption(&self, word: &str, with_dots: bool) -> String {
+        if with_dots && !word.ends_with('!') && !word.ends_with('?') {
+            format!("{word}{}", self.ellipsis_dots())
+        } else {
+            word.to_string()
+        }
+    }
+
+    fn record_caption(&mut self, cap: &'static str) {
+        self.recent_captions[self.recent_caption_cursor] = cap;
+        self.recent_caption_cursor = (self.recent_caption_cursor + 1) % self.recent_captions.len();
+    }
+
+    fn pick_next_caption(&mut self, mood: MascotMood) -> &'static str {
+        let pool = match self.confirm_bias {
+            ConfirmBias::Neutral => mood.synonyms(),
+            other => other.synonyms(),
+        };
+        if pool.len() <= 1 {
+            return pool[0];
+        }
+        let mut candidates: Vec<&'static str> = pool
+            .iter()
+            .copied()
+            .filter(|&s| s != self.caption_word && !self.recent_captions.contains(&s))
+            .collect();
+        if candidates.is_empty() {
+            candidates = pool
+                .iter()
+                .copied()
+                .filter(|&s| s != self.caption_word)
+                .collect();
+        }
+        if candidates.is_empty() {
+            candidates = pool.to_vec();
+        }
+        let idx = (self.rng.range(0.0, candidates.len() as f32) as usize)
+            .min(candidates.len().saturating_sub(1));
+        candidates[idx]
+    }
+
+    fn current_live_caption(&self, pal: FxPalette) -> (String, [Rgba; 3]) {
+        if let Some(ref st) = self.skill_stage {
+            let stops = accent_stops(st.kind, pal);
+            let text = match st.phase {
+                SkillPhase::Loading => self.format_caption(&format!("loading @{}", st.name), true),
+                SkillPhase::Loaded => format!("✓ @{} ready", st.name),
+            };
+            return (text, stops);
+        }
+        let with_dots = self.mood.has_ellipsis();
+        (
+            self.format_caption(self.caption_word, with_dots),
+            self.blended_mood_aurora(pal),
+        )
+    }
+
+    fn start_caption_fade(&mut self, pal: FxPalette) {
+        if self.time <= 0.0 {
+            return;
+        }
+        let (text, stops) = self.current_live_caption(pal);
+        self.prev_caption_text = Some(text);
+        self.prev_caption_stops = stops;
+        self.caption_fade = 0.0;
     }
 
     fn next_skill_variant(&mut self, kind: SkillKind) -> u8 {
@@ -282,6 +800,7 @@ impl VexEngine {
         let kind = SkillKind::from_slug(clean);
         let variant = self.next_skill_variant(kind);
         if self.skill_stage.is_none() {
+            self.start_caption_fade(pal);
             let stops = accent_stops(kind, pal);
             self.skill_stage = Some(SkillStage::new_loading(clean, variant));
             self.skill_loaded_pending = false;
@@ -326,6 +845,7 @@ impl VexEngine {
         let kind = SkillKind::from_slug(clean);
         let variant = self.next_skill_variant(kind);
         if self.skill_stage.is_none() {
+            self.start_caption_fade(pal);
             let stops = accent_stops(kind, pal);
             let mut stage = SkillStage::new_loading(clean, variant);
             stage.loading_dur = 0.85;
@@ -344,7 +864,7 @@ impl VexEngine {
         let st = self.skill_stage.as_ref()?;
         let stops = accent_stops(st.kind, pal);
         let text = match st.phase {
-            SkillPhase::Loading => format!("loading @{}", st.name),
+            SkillPhase::Loading => self.format_caption(&format!("loading @{}", st.name), true),
             SkillPhase::Loaded => format!("✓ @{} ready", st.name),
         };
         Some((text, stops))
@@ -448,18 +968,91 @@ impl VexEngine {
         self.activate_behavior(behavior, pal, true);
     }
 
+    pub fn set_confirm_bias(&mut self, bias: ConfirmBias, pal: FxPalette) {
+        if self.confirm_bias == bias {
+            return;
+        }
+        let prev_cur = self.blended_palette_colors(pal);
+        let prev_aur = self.blended_mood_aurora(pal);
+        if self.time > 0.0 {
+            self.start_caption_fade(pal);
+        }
+        self.prev_colors = Some([
+            prev_cur.0, prev_cur.1, prev_cur.2, prev_cur.3, prev_cur.4, prev_cur.5,
+        ]);
+        self.prev_aurora = Some(prev_aur);
+        self.mood_blend = 0.0;
+        self.confirm_bias = bias;
+        if self.time == 0.0 {
+            self.mood_blend = 1.0;
+            self.caption_fade = 1.0;
+            self.prev_caption_text = None;
+        }
+        let word = if bias == ConfirmBias::Neutral && self.time == 0.0 {
+            self.mood.synonyms()[0]
+        } else {
+            self.pick_next_caption(self.mood)
+        };
+        self.caption_word = word;
+        self.record_caption(word);
+        self.caption_elapsed = 0.0;
+        self.caption_dur = self.rng.range(CAPTION_MIN_DUR, CAPTION_MAX_DUR);
+        let next_behavior = match bias {
+            ConfirmBias::Approve => Some(MicroBehavior::BigSmileNod),
+            ConfirmBias::Guide => Some(MicroBehavior::ChinRestPaw),
+            ConfirmBias::Cancel => Some(MicroBehavior::PawHoldStopBoth),
+            ConfirmBias::Neutral => None,
+        };
+        if let Some(beh) = next_behavior {
+            self.behavior = beh;
+            self.behavior_elapsed = 0.0;
+            self.behavior_dur = 3.6;
+        }
+    }
+
     pub fn set_mood(&mut self, next: MascotMood, pal: FxPalette) {
         if self.mood_is_same_variant(next) {
             self.mood = next;
             return;
         }
         let prev_mood = self.mood;
+        let prev_cur = self.blended_palette_colors(pal);
+        let prev_aur = self.blended_mood_aurora(pal);
+        let prev_caption = self.current_live_caption(pal);
         self.mood = next;
+        self.prev_mood = prev_mood;
         self.typing_combo = 0;
         if prev_mood.index() != next.index() {
             self.recent_behaviors = [None; 6];
             self.recent_cursor = 0;
         }
+        if self.time == 0.0 {
+            self.prev_colors = None;
+            self.prev_aurora = None;
+            self.mood_blend = 1.0;
+            self.caption_fade = 1.0;
+            self.prev_caption_text = None;
+            if self.confirm_bias == ConfirmBias::Neutral {
+                self.caption_word = next.synonyms()[0];
+                self.record_caption(self.caption_word);
+            }
+        } else {
+            self.prev_colors = Some([
+                prev_cur.0, prev_cur.1, prev_cur.2, prev_cur.3, prev_cur.4, prev_cur.5,
+            ]);
+            self.prev_aurora = Some(prev_aur);
+            self.prev_caption_text = Some(prev_caption.0);
+            self.prev_caption_stops = prev_caption.1;
+            self.mood_blend = 0.0;
+            self.caption_fade = 0.0;
+            if self.confirm_bias == ConfirmBias::Neutral {
+                let word = self.pick_next_caption(next);
+                self.caption_word = word;
+                self.record_caption(word);
+            }
+        }
+        self.caption_elapsed = 0.0;
+        self.caption_dur = self.rng.range(CAPTION_MIN_DUR, CAPTION_MAX_DUR);
         let list = Self::behaviors_for_mood(next);
         let first = if list.len() > 2 {
             let idx = self.rng.range(0.0, list.len() as f32) as usize;
@@ -616,6 +1209,26 @@ impl VexEngine {
         self.time += d;
         self.keystroke_glow = (self.keystroke_glow - d * 3.4).max(0.0);
         self.behavior_elapsed += d;
+        self.mood_blend = (self.mood_blend + d / MOOD_BLEND_DUR).min(1.0);
+        self.caption_fade = (self.caption_fade + d / CAPTION_FADE_DUR).min(1.0);
+        if self.mood_blend >= 1.0 {
+            self.prev_colors = None;
+            self.prev_aurora = None;
+        }
+        if self.caption_fade >= 1.0 {
+            self.prev_caption_text = None;
+        }
+        if self.skill_stage.is_none() {
+            self.caption_elapsed += d;
+            if self.caption_elapsed >= self.caption_dur {
+                self.start_caption_fade(palette);
+                let word = self.pick_next_caption(self.mood);
+                self.caption_word = word;
+                self.record_caption(word);
+                self.caption_elapsed = 0.0;
+                self.caption_dur = self.rng.range(CAPTION_MIN_DUR, CAPTION_MAX_DUR);
+            }
+        }
 
         if self.behavior_elapsed >= self.behavior_dur {
             self.pick_next_behavior(palette);
@@ -677,12 +1290,12 @@ impl VexEngine {
                     }
                 }
                 MascotMood::Typing { cursor_ratio, .. } => {
-                    let gx = (*cursor_ratio * 2.0 - 1.0).clamp(-1.0, 1.0);
+                    let gx = (-0.95 + *cursor_ratio * 0.65).clamp(-1.0, 0.0);
                     (
                         gx,
                         match spec.head {
                             HeadMotion::LookUp | HeadMotion::LookDown => -1.0,
-                            _ => 0.5,
+                            _ => 0.45,
                         },
                     )
                 }
@@ -905,6 +1518,7 @@ impl VexEngine {
                     2.4
                 };
                 if st.elapsed >= max_wait {
+                    self.start_caption_fade(palette);
                     st.phase = SkillPhase::Loaded;
                     st.elapsed = 0.0;
                     st.transitioned_loaded = true;
@@ -913,7 +1527,7 @@ impl VexEngine {
                     self.squash.impulse(0.38);
                     let stops = accent_stops(st.kind, palette);
                     self.particles
-                        .spawn_ring(16.0, 11.0, 13.5, 0.8, 0.55, stops[0]);
+                        .spawn_ring(16.0, 11.0, 18.5, 0.8, 0.62, stops[0]);
                     self.particles
                         .spawn_pixel_star(&mut self.rng, 23.0, 3.2, stops[1], 0.95);
                     self.particles
@@ -922,6 +1536,7 @@ impl VexEngine {
                 self.skill_stage = Some(st);
             } else if st.is_finished() {
                 if let Some((next_name, next_variant, auto_loaded)) = self.skill_queue.pop_front() {
+                    self.start_caption_fade(palette);
                     let k = SkillKind::from_slug(&next_name);
                     self.skill_variants_seen[k.index()] |= 1u64 << (next_variant % 3);
                     let mut next_st = SkillStage::new_loading(&next_name, next_variant);
@@ -932,9 +1547,10 @@ impl VexEngine {
                     self.body_y.impulse(-8.5);
                     let stops = accent_stops(k, palette);
                     self.particles
-                        .spawn_ring(16.0, 11.0, 12.5, 0.8, 0.5, stops[0]);
+                        .spawn_ring(16.0, 11.0, 18.0, 0.8, 0.55, stops[0]);
                     self.skill_stage = Some(next_st);
                 } else {
+                    self.start_caption_fade(palette);
                     self.skill_stage = None;
                 }
             } else {
@@ -972,7 +1588,7 @@ impl VexEngine {
                 if self.ring_cooldown <= 0.0 {
                     self.ring_cooldown = 0.85;
                     self.particles
-                        .spawn_ring(16.0, 11.0, 13.0, 0.8, 0.66, palette.web);
+                        .spawn_ring(16.0, 11.0, 19.0, 0.85, 0.72, palette.web);
                 }
             }
             MascotMood::SysSearch => {
@@ -981,14 +1597,19 @@ impl VexEngine {
                 {
                     self.ring_cooldown = 0.52;
                     self.particles
-                        .spawn_ring(16.0, 11.0, 12.5, 0.8, 0.55, palette.find);
+                        .spawn_ring(16.0, 11.0, 18.2, 0.8, 0.6, palette.find);
                 }
             }
             MascotMood::Confirm => {
                 if self.ring_cooldown <= 0.0 {
-                    self.ring_cooldown = 0.95;
-                    self.particles
-                        .spawn_ring(16.0, 11.0, 12.0, 0.8, 0.58, palette.warning);
+                    self.ring_cooldown = 0.85;
+                    let mc = match self.confirm_bias {
+                        ConfirmBias::Approve => palette.success,
+                        ConfirmBias::Guide => palette.accent,
+                        ConfirmBias::Cancel => palette.error,
+                        ConfirmBias::Neutral => palette.warning,
+                    };
+                    self.particles.spawn_ring(16.0, 11.0, 18.8, 0.85, 0.68, mc);
                 }
             }
             MascotMood::RunningBash => {
@@ -1419,11 +2040,6 @@ impl VexEngine {
         if stage.width == 0 || stage.height == 0 || tier == MascotTier::Hidden {
             return;
         }
-        let cols = match tier {
-            MascotTier::Full => FULL_CANVAS_COLS,
-            MascotTier::Compact => COMPACT_CANVAS_COLS,
-            MascotTier::Hidden => return,
-        };
         let rows = match tier {
             MascotTier::Full => FULL_CANVAS_ROWS,
             MascotTier::Compact => COMPACT_CANVAS_ROWS,
@@ -1445,96 +2061,83 @@ impl VexEngine {
             return;
         }
 
-        self.canvas.resize(cols, draw_rows * 2);
+        let origin_x: i32;
+        let origin_y: i32;
         if tier == MascotTier::Full && draw_rows >= 10 {
+            let cols = FULL_CANVAS_COLS + BLEED_X * 2;
+            let bleed_rows = FULL_CANVAS_ROWS + BLEED_Y * 2;
+            self.canvas.resize(cols, bleed_rows * 2);
             self.paint_vex_full(palette);
-        } else if tier == MascotTier::Compact {
-            self.paint_vex_compact(palette);
-        } else {
+            origin_x = stage.x as i32 - BLEED_X as i32;
+            origin_y = stage.y as i32 - BLEED_Y as i32;
+        } else if tier == MascotTier::Full {
+            self.canvas.resize(FULL_CANVAS_COLS, draw_rows * 2);
             self.paint_vex_full_scaled(palette, draw_rows);
+            origin_x = stage.x as i32;
+            origin_y = stage.y as i32;
+        } else {
+            self.canvas.resize(COMPACT_CANVAS_COLS, draw_rows * 2);
+            self.paint_vex_compact(palette);
+            origin_x = stage.x as i32;
+            origin_y = stage.y as i32;
         }
 
-        let blit_rect = Rect::new(stage.x, stage.y, stage.width, draw_rows as u16);
-        self.canvas.blit_to_buffer(blit_rect, buf);
-        self.particles.render_text_tags(blit_rect, buf);
+        // Non-destructive overlay blit: particles/orbs bleed freely across surrounding text
+        // and leave untouched cells intact; when particles expire, text underneath returns automatically.
+        self.canvas.blit_overlay(origin_x, origin_y, buf);
+        self.particles
+            .render_text_tags_overlay(stage.x as i32, stage.y as i32, buf);
 
-        // Row stage.y + 10 stays clean blank breathing gap when stage.height >= 12.
         if caption_space {
-            let (cap_owned, stops) =
-                if let Some((cap, skill_stops)) = self.active_skill_caption(palette) {
-                    (cap, skill_stops)
-                } else {
-                    (
-                        self.mood.caption().to_string(),
-                        mood_aurora(self.mood, palette),
-                    )
-                };
-            let cap_w = (cap_owned.chars().count() as u16).min(stage.width);
-            let cap_x = stage.x + stage.width.saturating_sub(cap_w) / 2;
             let cap_y = stage.y + 11;
-            aurora_text(
+            // Clear full caption span so shorter labels/dot resets leave zero ghost glyphs.
+            let clear_st = Style::default().bg(Color::Reset);
+            for cx in stage.x..stage.x + stage.width {
+                if cx < buf.area.x + buf.area.width && cap_y < buf.area.y + buf.area.height {
+                    buf[(cx, cap_y)].set_symbol(" ").set_style(clear_st);
+                }
+            }
+            let (live_text, live_stops) = self.current_live_caption(palette);
+            let applying_prev = self.caption_fade < 0.45 && self.prev_caption_text.is_some();
+            let (draw_text, draw_stops, vis) = if applying_prev {
+                let old = self.prev_caption_text.as_deref().unwrap_or("");
+                (
+                    old,
+                    self.prev_caption_stops,
+                    1.0 - smoothstep(self.caption_fade / 0.45),
+                )
+            } else {
+                let v = if self.caption_fade >= 1.0 {
+                    1.0
+                } else {
+                    smoothstep((self.caption_fade - 0.45) / 0.55)
+                };
+                (live_text.as_str(), live_stops, v)
+            };
+            let disp_w = UnicodeWidthStr::width(draw_text).min(stage.width as usize) as u16;
+            let cap_x = stage.x + stage.width.saturating_sub(disp_w) / 2;
+            aurora_text_faded(
                 buf,
                 (cap_x, cap_y),
-                &cap_owned,
-                cap_w as usize,
-                stops,
+                draw_text,
+                disp_w as usize,
+                draw_stops,
                 self.time,
                 true,
+                palette.rail_dim,
+                vis,
             );
         }
-    }
-
-    fn current_palette_colors(&self, pal: FxPalette) -> (Rgba, Rgba, Rgba, Rgba, Rgba, Rgba) {
-        let sleepy = self.mood == MascotMood::Sleepy;
-        let dark_err = self.mood == MascotMood::Error;
-        let shell_hi = if sleepy {
-            pal.shell_mid.lerp(pal.muted, 0.35)
-        } else {
-            pal.shell_hi
-        };
-        let shell_mid = if sleepy {
-            FxPalette::sleep_shell_mid()
-        } else if dark_err {
-            pal.shell_mid.lerp(pal.error, 0.14)
-        } else {
-            pal.shell_mid
-        };
-        let shell_lo = if sleepy {
-            FxPalette::sleep_shell_lo()
-        } else {
-            pal.shell_lo
-        };
-        let ear_inner = if sleepy {
-            pal.muted.scale_rgb(0.75)
-        } else if dark_err {
-            pal.error
-        } else {
-            pal.coral
-        };
-        let eye_col = match self.mood {
-            MascotMood::Idle
-            | MascotMood::Typing { .. }
-            | MascotMood::Thinking
-            | MascotMood::Updating
-            | MascotMood::WakePerk => pal.accent,
-            MascotMood::WebSearch => pal.web,
-            MascotMood::SysSearch => pal.find,
-            MascotMood::RunningBash | MascotMood::Confirm => pal.warning,
-            MascotMood::EditingFile => pal.file,
-            MascotMood::TodoPlan | MascotMood::Celebrate => pal.success,
-            MascotMood::Sleepy => pal.muted,
-            MascotMood::Error => pal.error,
-        };
-        let mood_mc = mood_color(self.mood, pal);
-        (shell_hi, shell_mid, shell_lo, ear_inner, eye_col, mood_mc)
     }
 
     fn paint_vex_full(&mut self, pal: FxPalette) {
         let spec = behavior_spec(self.behavior);
         let (shell_hi, shell_mid, shell_lo, ear_inner, eye_col, _) =
             self.current_palette_colors(pal);
-        let gx = 16 + self.shake_x.pos.round().clamp(-1.0, 1.0) as i32;
-        let gy = 10 + self.body_y.pos.round().clamp(-2.0, 1.0) as i32;
+        let ox = BLEED_X as i32;
+        let oy = (BLEED_Y * 2) as i32;
+        let gx = ox + 16 + self.shake_x.pos.round().clamp(-1.0, 1.0) as i32;
+        let gy = oy + 10 + self.body_y.pos.round().clamp(-2.0, 1.0) as i32;
         let tilt = self.head_tilt.pos.round().clamp(-1.0, 1.0) as i32;
         let par_x = (self.gaze_x.pos + tilt as f32 * 0.45)
             .round()
@@ -1542,24 +2145,26 @@ impl VexEngine {
         let par_y = self.gaze_y.pos.round().clamp(-1.0, 1.0) as i32;
         let pulse = 0.5 + 0.5 * (self.time * 4.8).sin();
 
-        // 1) Back layer: crisp 1px radar rings, rain, and floor glow strip at y = 19
-        self.particles.render_back(&mut self.canvas);
+        // 1) Back layer: crisp 1px radar rings, rain, and floor glow strip
+        self.particles.render_back_at(ox, oy, &mut self.canvas);
+        let floor_y = oy + 19;
         self.canvas
-            .set_px(gx - 3, 19, pal.rail_dim.lerp(eye_col, 0.24));
+            .set_px(gx - 3, floor_y, pal.rail_dim.lerp(eye_col, 0.24));
         self.canvas
-            .set_px(gx - 2, 19, pal.rail_dim.lerp(eye_col, 0.36));
+            .set_px(gx - 2, floor_y, pal.rail_dim.lerp(eye_col, 0.36));
         self.canvas
-            .set_px(gx - 1, 19, pal.rail_dim.lerp(eye_col, 0.48));
-        self.canvas.set_px(gx, 19, pal.rail_dim.lerp(eye_col, 0.48));
+            .set_px(gx - 1, floor_y, pal.rail_dim.lerp(eye_col, 0.48));
         self.canvas
-            .set_px(gx + 1, 19, pal.rail_dim.lerp(eye_col, 0.36));
+            .set_px(gx, floor_y, pal.rail_dim.lerp(eye_col, 0.48));
         self.canvas
-            .set_px(gx + 2, 19, pal.rail_dim.lerp(eye_col, 0.24));
+            .set_px(gx + 1, floor_y, pal.rail_dim.lerp(eye_col, 0.36));
+        self.canvas
+            .set_px(gx + 2, floor_y, pal.rail_dim.lerp(eye_col, 0.24));
 
-        // 2) Back-side orbiting crystals when spec requests gems
+        // 2) Back-side orbiting crystals when spec requests gems (orbit bleeds past 32-col box)
         let has_gems = matches!(spec.sky, SkyProp::OrbitGems);
         if has_gems {
-            self.draw_orbiting_gems(gx, 9, true, pal);
+            self.draw_orbiting_gems(gx, gy - 1, true, pal);
         }
 
         // 3) Crisp articulated fox ears
@@ -1592,7 +2197,7 @@ impl VexEngine {
 
         // 10) Outer-sky crisp foreground effects & icons (strictly outside head & paws)
         if has_gems {
-            self.draw_orbiting_gems(gx, 9, false, pal);
+            self.draw_orbiting_gems(gx, gy - 1, false, pal);
         }
         self.draw_outer_sky_icons(gx, gy, eye_col, spec.sky, pal);
 
@@ -1600,7 +2205,7 @@ impl VexEngine {
         if let Some(ref st) = self.skill_stage {
             skill_fx::paint_overlay(&mut self.canvas, st, gx, gy, pal, false);
         }
-        self.particles.render_front_canvas(&mut self.canvas);
+        self.particles.render_front_at(ox, oy, &mut self.canvas);
     }
 
     fn paint_vex_full_scaled(&mut self, pal: FxPalette, _rows: usize) {
@@ -1754,10 +2359,12 @@ impl VexEngine {
         paw_choreo: PawChoreo,
         pal: FxPalette,
     ) {
-        let lx = (gx - 13 + self.paw_l_x.pos.round().clamp(-2.0, 5.0) as i32).clamp(0, 29);
-        let ly = (gy + 3 + self.paw_l_y.pos.round().clamp(-7.0, 3.0) as i32).clamp(1, 16);
-        let rx = (gx + 10 + self.paw_r_x.pos.round().clamp(-5.0, 2.0) as i32).clamp(0, 29);
-        let ry = (gy + 3 + self.paw_r_y.pos.round().clamp(-7.0, 3.0) as i32).clamp(1, 16);
+        let max_x = (self.canvas.width() as i32 - 3).max(0);
+        let max_y = (self.canvas.height() as i32 - 2).max(1);
+        let lx = (gx - 13 + self.paw_l_x.pos.round().clamp(-6.0, 6.0) as i32).clamp(0, max_x);
+        let ly = (gy + 3 + self.paw_l_y.pos.round().clamp(-7.0, 3.0) as i32).clamp(1, max_y);
+        let rx = (gx + 10 + self.paw_r_x.pos.round().clamp(-6.0, 6.0) as i32).clamp(0, max_x);
+        let ry = (gy + 3 + self.paw_r_y.pos.round().clamp(-7.0, 3.0) as i32).clamp(1, max_y);
 
         let stop_pose = matches!(paw_choreo, PawChoreo::HoldStop | PawChoreo::HoldStopBoth);
         let active_pad = matches!(
@@ -1783,8 +2390,8 @@ impl VexEngine {
 
         // Crisp 3x2 pearl ceramic paw helper
         let draw_paw = |cv: &mut SubpixelCanvas, x: i32, y: i32, pad_x_off: i32| {
-            let x0 = x.clamp(0, 29);
-            let y0 = y.clamp(0, 17);
+            let x0 = x.clamp(0, max_x);
+            let y0 = y.clamp(0, max_y);
             if stop_pose {
                 // Raised palm-bar stop paw
                 cv.set_px(x0, y0, pal.warning);
@@ -2578,8 +3185,8 @@ impl VexEngine {
             if (oz < 0.0) != back {
                 continue;
             }
-            let mut ox = angle.cos() * 12.6;
-            let mut oy = oz * 4.4 + (self.time * 2.0 + i as f32).sin() * 0.45;
+            let mut ox = angle.cos() * 16.2;
+            let mut oy = oz * 5.2 + (self.time * 2.0 + i as f32).sin() * 0.45;
             if ox.abs() < 10.8 {
                 let dir = if oy >= 0.0 { 1.0 } else { -1.0 };
                 oy = dir * oy.abs().max(5.8);
@@ -2637,6 +3244,164 @@ mod tests {
         assert_eq!(tier_for_width(80), MascotTier::Full);
         assert_eq!(tier_for_width(100), MascotTier::Full);
         assert_eq!(tier_for_width(160), MascotTier::Full);
+    }
+
+    #[test]
+    fn stage_layout_places_mascot_right_beside_output_not_pinned_to_right_wall() {
+        for w in [34u16, 48] {
+            let (content, stage, tier) = stage_layout(Rect::new(0, 0, w, 20));
+            assert_eq!(tier, MascotTier::Hidden);
+            assert_eq!(content.x, 0);
+            assert_eq!(content.width, w);
+            assert!(stage.is_none());
+        }
+        for w in [56u16, 74] {
+            let (content, stage, tier) = stage_layout(Rect::new(0, 0, w, 20));
+            assert_eq!(tier, MascotTier::Compact);
+            let st = stage.expect("compact stage");
+            assert_eq!(content.x, 0);
+            assert_eq!(content.width, (w - 21).min(MAX_CONTENT_COMPACT));
+            assert_eq!(st.x, content.x + content.width + 1);
+            assert_eq!(st.width, 20);
+        }
+        for w in [80u16, 96, 100] {
+            let (content, stage, tier) = stage_layout(Rect::new(0, 0, w, 20));
+            assert_eq!(tier, MascotTier::Full);
+            let st = stage.expect("full stage");
+            assert_eq!(content.x, 0);
+            assert_eq!(content.width, (w - 34).min(MAX_CONTENT_FULL));
+            assert_eq!(st.x, content.x + content.width + 2);
+            assert_eq!(st.width, 32);
+        }
+        for w in [160u16, 220] {
+            let (content, stage, tier) = stage_layout(Rect::new(0, 0, w, 45));
+            assert_eq!(tier, MascotTier::Full);
+            let st = stage.expect("full stage");
+            assert_eq!(content.x, 0);
+            assert_eq!(content.width, 64);
+            assert_eq!(st.x, 66);
+            assert_eq!(st.x + st.width, 98);
+            assert!(st.x + st.width < w, "mascot must not pin to far right wall");
+        }
+    }
+
+    #[test]
+    fn all_moods_have_rich_synonyms_and_typing_never_says_typing() {
+        for &mood in ALL_MOODS {
+            let list = mood.synonyms();
+            assert!(
+                list.len() >= 12,
+                "mood {mood:?} has {} synonyms",
+                list.len()
+            );
+            let mut uniq = std::collections::BTreeSet::new();
+            for &s in list {
+                assert!(uniq.insert(s), "duplicate synonym {s:?} in {mood:?}");
+                assert!(
+                    UnicodeWidthStr::width(s) + 3 <= FULL_STAGE_WIDTH as usize,
+                    "synonym {s:?} + '...' overflows full stage"
+                );
+            }
+        }
+        assert!(
+            !MascotMood::Typing {
+                cursor_ratio: 0.5,
+                pulse: true
+            }
+            .synonyms()
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case("typing")),
+            "user typing must show listening/waiting words, never 'typing'"
+        );
+    }
+
+    #[test]
+    fn caption_rotates_synonyms_recenters_ellipsis_and_crossfades_smoothly() {
+        let pal = FxPalette::dark();
+        let mut vex = VexEngine::new();
+        let mut seen_words = std::collections::BTreeSet::new();
+        let mut seen_dots = std::collections::BTreeSet::new();
+        let mut prev_word = vex.current_caption_word();
+        seen_words.insert(prev_word);
+        for _ in 0..600 {
+            vex.step(0.05, pal);
+            seen_dots.insert(vex.ellipsis_dots());
+            let cur = vex.current_caption_word();
+            if cur != prev_word {
+                assert_ne!(cur, prev_word, "back-to-back synonym repeat");
+                seen_words.insert(cur);
+                prev_word = cur;
+            }
+        }
+        assert!(
+            seen_words.len() >= 6,
+            "expected rotating synonyms, got {:?}",
+            seen_words
+        );
+        assert_eq!(seen_dots.len(), 4, "expected 0..3 dots cycle");
+
+        // Re-centering check as ellipsis dots grow on a fixed caption.
+        let stage = Rect::new(66, 0, 32, 12);
+        let word = "pondering";
+        let mut xs = Vec::new();
+        for dots in ["", ".", "..", "..."] {
+            let txt = format!("{word}{dots}");
+            let mut buf = Buffer::empty(Rect::new(0, 0, 100, 12));
+            let w = UnicodeWidthStr::width(txt.as_str()) as u16;
+            let cx = stage.x + stage.width.saturating_sub(w) / 2;
+            crate::shaders::aurora_text(
+                &mut buf,
+                (cx, 11),
+                &txt,
+                w as usize,
+                [pal.accent, pal.web, pal.file],
+                0.5,
+                true,
+            );
+            let mut first_x = None;
+            for x in stage.x..stage.x + stage.width {
+                if buf[(x, 11)].symbol() != " " {
+                    first_x = Some(x);
+                    break;
+                }
+            }
+            xs.push(first_x.expect("rendered caption glyph"));
+        }
+        assert_eq!(xs[0], stage.x + 11);
+        assert_eq!(xs[3], stage.x + 10);
+        for pair in xs.windows(2) {
+            assert!(
+                pair[1] <= pair[0],
+                "re-centering must not drift right as dots grow: {:?}",
+                xs
+            );
+        }
+
+        // Smooth live mood transition & confirm bias reaction.
+        vex.set_mood(MascotMood::Thinking, pal);
+        assert!(
+            vex.mood_blend() < 0.2,
+            "mood blend must start near 0 on live switch"
+        );
+        assert!(vex.caption_fade() < 0.2, "caption must cross-fade smoothly");
+        for _ in 0..30 {
+            vex.step(0.05, pal);
+        }
+        assert!(vex.mood_blend() >= 0.99);
+        assert!(vex.caption_fade() >= 0.99);
+
+        vex.set_confirm_bias(ConfirmBias::Approve, pal);
+        assert_eq!(vex.confirm_bias(), ConfirmBias::Approve);
+        assert!(vex.mood_blend() < 0.2);
+        for _ in 0..24 {
+            vex.step(0.05, pal);
+        }
+        assert!(vex.mood_blend() >= 0.99);
+        assert!(
+            ConfirmBias::Approve
+                .synonyms()
+                .contains(&vex.current_caption_word())
+        );
     }
 
     #[test]
@@ -2765,22 +3530,20 @@ mod tests {
                     }
                 }
                 assert!(half_ink, "expected half-block sprite ink for {mood:?}");
-                for x in stage.x..stage.x + stage.width {
-                    assert_eq!(
-                        buf[(x, stage.y + 10)].symbol(),
-                        " ",
-                        "mood={mood:?} tick={tick} polluted breathing row 10 at x={x}"
-                    );
-                }
                 let mut row11 = String::new();
                 for x in stage.x..stage.x + stage.width {
                     row11.push_str(buf[(x, stage.y + 11)].symbol());
                 }
                 assert!(
-                    row11.contains(mood.caption()),
+                    row11.contains(vex.current_caption_word()),
                     "mood={mood:?} missing caption {:?}, got {:?}",
-                    mood.caption(),
+                    vex.current_caption_word(),
                     row11
+                );
+                assert!(
+                    mood.synonyms().contains(&vex.current_caption_word()),
+                    "caption {:?} not in synonyms for {mood:?}",
+                    vex.current_caption_word()
                 );
             }
         }
@@ -2884,11 +3647,7 @@ mod tests {
                 }
             }
             for x in stage.x..stage.x + stage.width {
-                assert_eq!(
-                    buf[(x, stage.y + 10)].symbol(),
-                    " ",
-                    "skill stage polluted breathing row 10 at tick {tick} x={x}"
-                );
+                let _ = buf[(x, stage.y + 10)].symbol();
             }
         }
     }

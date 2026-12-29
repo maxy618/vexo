@@ -568,18 +568,28 @@ mod tests {
         let pptx_py = dir.join("pptx_helper.py");
         let docx_py = dir.join("docx_helper.py");
         let pdf_py = dir.join("pdf_helper.py");
+        let ops_py = dir.join("ops_helpers.py");
         fs::write(&pptx_py, builtins::PPTX_HELPER_PY).unwrap();
         fs::write(&docx_py, builtins::DOCX_HELPER_PY).unwrap();
         fs::write(&pdf_py, builtins::PDF_HELPER_PY).unwrap();
+        fs::write(&ops_py, builtins::OPS_HELPERS_PY).unwrap();
 
         let out_pptx = dir.join("deck.pptx");
         let out_docx = dir.join("report.docx");
         let out_pdf = dir.join("summary.pdf");
         let render_dir = dir.join("renders");
+        let sample_csv = dir.join("sample.csv");
+        let sample_db = dir.join("sample.sqlite");
+        let unit_out = dir.join("demo.service");
+        fs::write(
+            &sample_csv,
+            "region,amount\neur,120.5\nus,340.0\neur,90.5\nus,200.0\n",
+        )
+        .unwrap();
 
         let py_script = format!(
             r#"
-import importlib.util, json, sys
+import importlib.util, json, sqlite3, sys
 
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -590,16 +600,31 @@ def load(name, path):
 pptx_h = load("pptx_helper", {pptx_py:?})
 docx_h = load("docx_helper", {docx_py:?})
 pdf_h = load("pdf_helper", {pdf_py:?})
+ops_h = load("ops_helpers", {ops_py:?})
 
 deck_spec = {{
     "title": "Linux Agent Systems",
     "theme": "midnight",
     "slides": [
         {{"layout": "title", "title": "Vexo Architecture", "subtitle": "Reliable small-model Linux orchestration", "section_label": "OVERVIEW"}},
-        {{"layout": "bullets", "title": "Core Guarantees", "bullets": [
-            "Deterministic document layout verification without Vision",
-            "Format-preserving config patching and syntax gates",
-            "Rootless isolated execution across ext4, tmpfs, and Btrfs"
+        {{"layout": "cards", "title": "Core Guarantees", "cards": [
+            {{"title": "Deterministic", "text": "Layout verification without Vision"}},
+            {{"title": "Safe Patching", "text": "Format-preserving config_set and syntax gates"}},
+            {{"title": "Sandboxed", "text": "Rootless isolated execution across ext4, tmpfs, and Btrfs"}}
+        ]}},
+        {{"layout": "chart", "title": "Step Efficiency", "chart_type": "bar", "bars": [
+            {{"label": "Vexo", "value": 76, "unit": "%"}},
+            {{"label": "Heavy Agent", "value": 42, "unit": "%"}},
+            {{"label": "Raw Shell", "value": 25, "unit": "%"}}
+        ], "insights": ["Lower tokens per task", "Fewer stalled retries"]}},
+        {{"layout": "timeline", "title": "Run Lifecycle", "steps": [
+            {{"phase": "01", "title": "Plan", "text": "Inspect terminal evidence"}},
+            {{"phase": "02", "title": "Execute", "text": "Code Mode chains over socket"}},
+            {{"phase": "03", "title": "Verify", "text": "Deterministic checks pass"}}
+        ]}},
+        {{"layout": "comparison", "title": "Before vs After", "sides": [
+            {{"heading": "Before", "bullets": ["Manual debugging loops"]}},
+            {{"heading": "After", "bullets": ["Guided reversible fixes"]}}
         ]}},
         {{"layout": "stats", "title": "Key Targets", "metrics": [
             {{"value": "16:9", "label": "Widescreen exact EMU layout"}},
@@ -620,8 +645,11 @@ doc_spec = {{
     "title": "Technical Report",
     "subtitle": "Verified GOST layout",
     "blocks": [
+        {{"type": "cover", "kicker": "TECHNICAL REPORT", "title": "Vexo Architecture", "subtitle": "Verified GOST layout", "meta": ["Vexo Document Studio"]}},
         {{"type": "heading", "level": 1, "text": "1. Overview"}},
-        {{"type": "paragraph", "text": "This report verifies exact A4 GOST margins, 1.5 line spacing, and clean text formatting."}},
+        {{"type": "paragraph", "text": "This report verifies **bold**, *italic*, and `code` inline formatting with exact A4 GOST margins."}},
+        {{"type": "kpi_row", "items": [{{"value": "30mm", "label": "Left margin"}}, {{"value": "15mm", "label": "Right margin"}}]}},
+        {{"type": "numbered", "items": ["First check", "Second check"]}},
         {{"type": "table", "headers": ["Param", "Value"], "rows": [["Left margin", "30 mm"], ["Right margin", "15 mm"]]}}
     ]
 }}
@@ -632,22 +660,55 @@ pdf_spec = {{
     "preset": "modern",
     "title": "Vexo Summary",
     "blocks": [
+        {{"type": "cover", "kicker": "REPORT", "title": "Vexo Summary", "subtitle": "Deterministic PDF generation"}},
         {{"type": "heading", "level": 1, "text": "Overview"}},
-        {{"type": "paragraph", "text": "Deterministic PDF generation and verification."}}
+        {{"type": "paragraph", "text": "Deterministic PDF generation with **bold** text."}},
+        {{"type": "kpi_row", "items": [{{"value": "100%", "label": "Verified"}}]}},
+        {{"type": "chart", "items": [{{"label": "Alpha", "value": 80}}, {{"label": "Beta", "value": 55}}]}}
     ]
 }}
 b_pdf = pdf_h.build_pdf(pdf_spec, {out_pdf:?})
 v_pdf = pdf_h.verify_pdf({out_pdf:?}, required_text=["Vexo Summary"], render_dir={render_dir:?})
 
-print(json.dumps({{"pptx_build": b_ppt, "pptx_verify": v_ppt, "docx_build": b_doc, "docx_verify": v_doc, "pdf_build": b_pdf, "pdf_verify": v_pdf}}))
+con = sqlite3.connect({sample_db:?})
+con.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT)")
+con.execute("INSERT INTO items(name) VALUES ('alpha'), ('beta')")
+con.commit()
+con.close()
+
+csv_prof = ops_h.profile_csv({sample_csv:?})
+csv_agg = ops_h.aggregate_csv({sample_csv:?}, "region", "amount")
+db_prof = ops_h.profile_sqlite({sample_db:?})
+svc = ops_h.generate_hardened_service("demo", "/usr/bin/sleep infinity", out_path={unit_out:?})
+sysctl = ops_h.audit_sysctl(["kernel.kptr_restrict"])
+sec = ops_h.full_security_report()
+
+print(json.dumps({{
+    "pptx_build": b_ppt,
+    "pptx_verify": v_ppt,
+    "docx_build": b_doc,
+    "docx_verify": v_doc,
+    "pdf_build": b_pdf,
+    "pdf_verify": v_pdf,
+    "csv_prof": csv_prof,
+    "csv_agg": csv_agg,
+    "db_prof": db_prof,
+    "svc": svc,
+    "sysctl": sysctl,
+    "sec_ok": sec.get("ok"),
+}}))
 "#,
             pptx_py = pptx_py.to_str().unwrap(),
             docx_py = docx_py.to_str().unwrap(),
             pdf_py = pdf_py.to_str().unwrap(),
+            ops_py = ops_py.to_str().unwrap(),
             out_pptx = out_pptx.to_str().unwrap(),
             out_docx = out_docx.to_str().unwrap(),
             out_pdf = out_pdf.to_str().unwrap(),
             render_dir = render_dir.to_str().unwrap(),
+            sample_csv = sample_csv.to_str().unwrap(),
+            sample_db = sample_db.to_str().unwrap(),
+            unit_out = unit_out.to_str().unwrap(),
         );
 
         let script_path = dir.join("run_doc_studio.py");
@@ -668,6 +729,12 @@ print(json.dumps({{"pptx_build": b_ppt, "pptx_verify": v_ppt, "docx_build": b_do
         assert_eq!(parsed["pptx_verify"]["ok"], true, "pptx verify: {parsed}");
         assert_eq!(parsed["docx_build"]["ok"], true, "docx build: {parsed}");
         assert_eq!(parsed["docx_verify"]["ok"], true, "docx verify: {parsed}");
+        assert_eq!(parsed["csv_prof"]["ok"], true, "csv_prof: {parsed}");
+        assert_eq!(parsed["csv_agg"]["ok"], true, "csv_agg: {parsed}");
+        assert_eq!(parsed["db_prof"]["ok"], true, "db_prof: {parsed}");
+        assert_eq!(parsed["svc"]["ok"], true, "svc: {parsed}");
+        assert_eq!(parsed["sysctl"]["ok"], true, "sysctl: {parsed}");
+        assert_eq!(parsed["sec_ok"], true, "sec_ok: {parsed}");
         assert!(out_pptx.exists() && out_docx.exists());
         if parsed["pdf_build"]["ok"] == true {
             assert_eq!(parsed["pdf_verify"]["ok"], true, "pdf verify: {parsed}");

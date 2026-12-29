@@ -435,12 +435,12 @@ pub fn behavior_spec(b: MicroBehavior) -> BehaviorSpec {
             2.0,
         ),
 
-        // ================= TYPING (14) =================
+        // ================= TYPING / LISTENING (14) =================
         B::CursorTrack => spec(
             ScanFocus,
             M::None,
-            P::TypeAlternate,
-            H::CalmDrift,
+            P::RestFloat,
+            H::LookLeft,
             V::None,
             S::None,
             None,
@@ -449,8 +449,8 @@ pub fn behavior_spec(b: MicroBehavior) -> BehaviorSpec {
         B::ExcitedNod => spec(
             Happy,
             M::Smile,
-            P::TypeAlternate,
-            H::Hop,
+            P::SteadyHold,
+            H::EagerBounce,
             V::None,
             S::GlintSpark,
             HopImpulse,
@@ -459,7 +459,7 @@ pub fn behavior_spec(b: MicroBehavior) -> BehaviorSpec {
         B::CuriousTiltType => spec(
             CuriousAsym,
             M::None,
-            P::TypeLeftTap,
+            P::ChinRest,
             H::TiltLeft,
             V::None,
             S::None,
@@ -469,7 +469,7 @@ pub fn behavior_spec(b: MicroBehavior) -> BehaviorSpec {
         B::RhythmBob => spec(
             FocusDots,
             M::Whistle,
-            P::TypeAlternate,
+            P::ConductorBeat,
             H::GentleNod,
             V::None,
             S::None,
@@ -479,7 +479,7 @@ pub fn behavior_spec(b: MicroBehavior) -> BehaviorSpec {
         B::PawTypeAlternate => spec(
             ScanFocus,
             M::Smile,
-            P::TypeAlternate,
+            P::SteadyHold,
             H::CalmDrift,
             V::None,
             S::None,
@@ -489,7 +489,7 @@ pub fn behavior_spec(b: MicroBehavior) -> BehaviorSpec {
         B::PawLeftTap => spec(
             SideGlanceLeft,
             M::None,
-            P::TypeLeftTap,
+            P::PointLeft,
             H::LookLeft,
             V::None,
             S::None,
@@ -499,8 +499,8 @@ pub fn behavior_spec(b: MicroBehavior) -> BehaviorSpec {
         B::PawRightTap => spec(
             SideGlanceRight,
             M::None,
-            P::TypeRightTap,
-            H::LookRight,
+            P::PeekabooShy,
+            H::LookLeft,
             V::None,
             S::None,
             None,
@@ -509,7 +509,7 @@ pub fn behavior_spec(b: MicroBehavior) -> BehaviorSpec {
         B::ComboCelebrate => spec(
             StarSparkle,
             M::BigGrin,
-            P::CheerPump,
+            P::WaveRight,
             H::Hop,
             V::AuroraGlow,
             S::GlintSpark,
@@ -519,7 +519,7 @@ pub fn behavior_spec(b: MicroBehavior) -> BehaviorSpec {
         B::FocusNarrow => spec(
             Squint,
             M::None,
-            P::TypeAlternate,
+            P::SteadyHold,
             H::LeanForward,
             V::None,
             S::None,
@@ -539,7 +539,7 @@ pub fn behavior_spec(b: MicroBehavior) -> BehaviorSpec {
         B::PawCrackKnuckles => spec(
             Fierce,
             M::ConfidentSmirk,
-            P::KnuckleCrack,
+            P::SteadyHold,
             H::LeanForward,
             V::None,
             S::GlintSpark,
@@ -549,8 +549,8 @@ pub fn behavior_spec(b: MicroBehavior) -> BehaviorSpec {
         B::RhythmHeadTilt => spec(
             Normal,
             M::Whistle,
-            P::TypeRightTap,
-            H::TiltRight,
+            P::ChinRest,
+            H::TiltLeft,
             V::None,
             S::None,
             None,
@@ -569,8 +569,8 @@ pub fn behavior_spec(b: MicroBehavior) -> BehaviorSpec {
         B::QuickPeekCursor => spec(
             PeekHalf,
             M::None,
-            P::TypeLeftTap,
-            H::LookDown,
+            P::PeekabooShy,
+            H::LookLeft,
             V::None,
             S::None,
             None,

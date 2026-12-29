@@ -13,4 +13,4 @@ pub use choreography::{
 };
 pub use color::{FxPalette, Rgba};
 pub use skill_fx::{SkillKind, SkillPhase, SkillStage};
-pub use vex::{MascotMood, MascotTier, VexEngine, stage_layout, tier_for_width};
+pub use vex::{ConfirmBias, MascotMood, MascotTier, VexEngine, stage_layout, tier_for_width};

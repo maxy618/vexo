@@ -230,8 +230,9 @@ async fn run_agent_loop(
     } else {
         ChatMessage::user_with_images(user_msg, turn0_images)
     };
-    let mut messages = vec![ChatMessage::system(prompt::system_prompt()), first_msg];
+    let msg = build_initial_messages(&request.prior_turns, first_msg);
 
+    let mut messages = msg;
     let mut thinking_all = String::new();
     let mut steps: Vec<TraceStep> = Vec::new();
     let mut tool_counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -803,7 +804,7 @@ async fn run_agent_loop(
                             Ok(plan) => {
                                 let must_confirm =
                                     safety::needs_confirmation(RiskLevel::Mutating, confirm_mode);
-                                let mut allowed = true;
+                                let mut decision = ConfirmDecision::Allow;
                                 if must_confirm {
                                     let _ = event_tx.send(AgentEvent::ConfirmRequired {
                                         id: step_seq,
@@ -812,12 +813,23 @@ async fn run_agent_loop(
                                         risk: RiskLevel::Mutating,
                                         diff_preview: Some(plan.diff_preview.clone()),
                                     });
-                                    allowed = matches!(
-                                        wait_confirm(&mut confirm_rx, &cancel).await,
-                                        Some(ConfirmDecision::Allow)
-                                    );
+                                    decision = wait_confirm(&mut confirm_rx, &cancel)
+                                        .await
+                                        .unwrap_or(ConfirmDecision::Deny);
                                 }
-                                if !allowed {
+                                if let ConfirmDecision::Guide(note) = decision {
+                                    let note_clean = note.trim().to_string();
+                                    let _ = event_tx.send(AgentEvent::StepFinished {
+                                        id: step_seq,
+                                        tool: ToolBadge::File,
+                                        intent: intent.to_string(),
+                                        ok: false,
+                                        preview: format!("Guided: {note_clean}"),
+                                    });
+                                    Some(format!(
+                                        "USER REDIRECTED THIS ACTION (do NOT run it): {note_clean}. Adjust your plan immediately to follow the user's instruction."
+                                    ))
+                                } else if !matches!(decision, ConfirmDecision::Allow) {
                                     let _ = event_tx.send(AgentEvent::StepFinished {
                                         id: step_seq,
                                         tool: ToolBadge::File,
@@ -954,7 +966,7 @@ async fn run_agent_loop(
                             Ok(plan) => {
                                 let must_confirm =
                                     safety::needs_confirmation(RiskLevel::Mutating, confirm_mode);
-                                let mut allowed = true;
+                                let mut decision = ConfirmDecision::Allow;
                                 if must_confirm {
                                     let _ = event_tx.send(AgentEvent::ConfirmRequired {
                                         id: step_seq,
@@ -966,12 +978,23 @@ async fn run_agent_loop(
                                         risk: RiskLevel::Mutating,
                                         diff_preview: Some(plan.diff_preview.clone()),
                                     });
-                                    allowed = matches!(
-                                        wait_confirm(&mut confirm_rx, &cancel).await,
-                                        Some(ConfirmDecision::Allow)
-                                    );
+                                    decision = wait_confirm(&mut confirm_rx, &cancel)
+                                        .await
+                                        .unwrap_or(ConfirmDecision::Deny);
                                 }
-                                if !allowed {
+                                if let ConfirmDecision::Guide(note) = decision {
+                                    let note_clean = note.trim().to_string();
+                                    let _ = event_tx.send(AgentEvent::StepFinished {
+                                        id: step_seq,
+                                        tool: ToolBadge::File,
+                                        intent: intent.to_string(),
+                                        ok: false,
+                                        preview: format!("Guided: {note_clean}"),
+                                    });
+                                    Some(format!(
+                                        "USER REDIRECTED THIS ACTION (do NOT run it): {note_clean}. Adjust your plan immediately to follow the user's instruction."
+                                    ))
+                                } else if !matches!(decision, ConfirmDecision::Allow) {
                                     let _ = event_tx.send(AgentEvent::StepFinished {
                                         id: step_seq,
                                         tool: ToolBadge::File,
@@ -1256,6 +1279,19 @@ async fn run_agent_loop(
                                         )
                                         .await
                                     }
+                                    Some(ConfirmDecision::Guide(note)) => {
+                                        let note_clean = note.trim().to_string();
+                                        let _ = event_tx.send(AgentEvent::StepFinished {
+                                            id: step_seq,
+                                            tool: ToolBadge::Code,
+                                            intent: intent.to_string(),
+                                            ok: false,
+                                            preview: format!("Guided: {note_clean}"),
+                                        });
+                                        Some(format!(
+                                            "USER REDIRECTED THIS ACTION (do NOT run it): {note_clean}. Adjust your plan immediately to follow the user's instruction."
+                                        ))
+                                    }
                                     _ => {
                                         let _ = event_tx.send(AgentEvent::StepFinished {
                                             id: step_seq,
@@ -1365,6 +1401,19 @@ async fn run_agent_loop(
                                             undo_session_id,
                                         )
                                         .await
+                                    }
+                                    Some(ConfirmDecision::Guide(note)) => {
+                                        let note_clean = note.trim().to_string();
+                                        let _ = event_tx.send(AgentEvent::StepFinished {
+                                            id: step_seq,
+                                            tool: ToolBadge::Bash,
+                                            intent: intent.to_string(),
+                                            ok: false,
+                                            preview: format!("Guided: {note_clean}"),
+                                        });
+                                        Some(format!(
+                                            "USER REDIRECTED THIS ACTION (do NOT run it): {note_clean}. Adjust your plan immediately to follow the user's instruction."
+                                        ))
                                     }
                                     _ => {
                                         let _ = event_tx.send(AgentEvent::StepFinished {
@@ -1586,7 +1635,7 @@ async fn run_agent_loop(
                     let risk = desktop::desktop_action_risk(&action);
                     let intent = format!("Desktop {action}");
                     let must_confirm = safety::needs_confirmation(risk, confirm_mode);
-                    let mut allowed = true;
+                    let mut decision = ConfirmDecision::Allow;
                     if must_confirm {
                         let _ = event_tx.send(AgentEvent::ConfirmRequired {
                             id: step_seq,
@@ -1595,12 +1644,23 @@ async fn run_agent_loop(
                             risk,
                             diff_preview: None,
                         });
-                        allowed = matches!(
-                            wait_confirm(&mut confirm_rx, &cancel).await,
-                            Some(ConfirmDecision::Allow)
-                        );
+                        decision = wait_confirm(&mut confirm_rx, &cancel)
+                            .await
+                            .unwrap_or(ConfirmDecision::Deny);
                     }
-                    if !allowed {
+                    if let ConfirmDecision::Guide(note) = decision {
+                        let note_clean = note.trim().to_string();
+                        let _ = event_tx.send(AgentEvent::StepFinished {
+                            id: step_seq,
+                            tool: ToolBadge::Gui,
+                            intent,
+                            ok: false,
+                            preview: format!("Guided: {note_clean}"),
+                        });
+                        Some(format!(
+                            "USER REDIRECTED THIS ACTION (do NOT run it): {note_clean}. Adjust your plan immediately to follow the user's instruction."
+                        ))
+                    } else if !matches!(decision, ConfirmDecision::Allow) {
                         let _ = event_tx.send(AgentEvent::StepFinished {
                             id: step_seq,
                             tool: ToolBadge::Gui,
@@ -2247,6 +2307,25 @@ fn has_unfinished_todos(todos: &[TodoItem]) -> bool {
             .any(|t| matches!(t.status, TodoStatus::Pending | TodoStatus::InProgress))
 }
 
+fn build_initial_messages(
+    prior_turns: &[(String, String)],
+    first_msg: ChatMessage,
+) -> Vec<ChatMessage> {
+    let mut messages = Vec::with_capacity(2 + prior_turns.len().min(6) * 2);
+    messages.push(ChatMessage::system(prompt::system_prompt()));
+    for (user_q, assistant_summary) in prior_turns.iter().rev().take(6).rev() {
+        let u = user_q.trim();
+        let a = assistant_summary.trim();
+        if u.is_empty() || a.is_empty() {
+            continue;
+        }
+        messages.push(ChatMessage::user(u.to_string()));
+        messages.push(ChatMessage::assistant(Some(a.to_string()), None, None));
+    }
+    messages.push(first_msg);
+    messages
+}
+
 fn accumulate_tokens(acc: &mut Option<u64>, delta: Option<u64>) {
     if let Some(d) = delta {
         *acc = Some(acc.unwrap_or(0).saturating_add(d));
@@ -2748,5 +2827,26 @@ mod tests {
             }
         }
         assert!(saw_clear);
+    }
+
+    #[test]
+    fn build_initial_messages_preserves_static_prefix_and_bounds_turns() {
+        let prior: Vec<(String, String)> = (0..8)
+            .map(|i| (format!("question {i}"), format!("summary {i}")))
+            .collect();
+        let msgs = build_initial_messages(&prior, ChatMessage::user("latest follow-up"));
+        assert_eq!(msgs[0].role, "system");
+        assert_eq!(
+            msgs[0].content.as_deref(),
+            Some(prompt::system_prompt().as_str())
+        );
+        // 8 prior turns bounded to last 6 + 1 user + 1 system = 14.
+        assert_eq!(msgs.len(), 14);
+        assert_eq!(msgs[1].content.as_deref(), Some("question 2"));
+        assert_eq!(msgs[2].content.as_deref(), Some("summary 2"));
+        assert_eq!(
+            msgs.last().unwrap().content.as_deref(),
+            Some("latest follow-up")
+        );
     }
 }

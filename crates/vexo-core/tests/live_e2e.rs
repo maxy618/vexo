@@ -770,6 +770,7 @@ async fn run_live_recorded(
         ),
         model_override: None,
         confirm_mode_override: Some(ConfirmMode::None),
+        prior_turns: Vec::new(),
     });
 
     let mut steps: Vec<RecordedStep> = Vec::new();
@@ -1008,6 +1009,7 @@ fn baseline_prompt_probe() {
             prompt: "Reply with just OK.".to_string(),
             model_override: None,
             confirm_mode_override: Some(ConfirmMode::None),
+            prior_turns: Vec::new(),
         });
         let mut card: Option<SummaryCard> = None;
         while let Some(ev) = handle.events.recv().await {

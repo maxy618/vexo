@@ -4,6 +4,12 @@ use vexo_protocol::ToolBadge;
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     pub bg: Color,
+    pub surface_panel: Color,
+    pub surface_header: Color,
+    pub surface_input: Color,
+    pub surface_elevated: Color,
+    pub surface_code: Color,
+    pub border_dim: Color,
     pub text: Color,
     pub muted: Color,
     pub dim: Color,
@@ -24,6 +30,12 @@ impl Theme {
     pub const fn dark() -> Self {
         Self {
             bg: Color::Reset,
+            surface_panel: Color::Rgb(15, 20, 29),
+            surface_header: Color::Rgb(20, 27, 40),
+            surface_input: Color::Rgb(22, 31, 46),
+            surface_elevated: Color::Rgb(25, 36, 53),
+            surface_code: Color::Rgb(10, 14, 22),
+            border_dim: Color::Rgb(42, 56, 78),
             text: Color::Rgb(230, 237, 243),
             muted: Color::Rgb(139, 148, 158),
             dim: Color::Rgb(96, 106, 119),
@@ -120,19 +132,77 @@ impl Theme {
         Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD)
     }
 
+    pub fn header_style(self) -> Style {
+        Style::default().fg(self.muted).bg(self.surface_header)
+    }
+
+    pub fn border_style(self) -> Style {
+        Style::default().fg(self.border_dim).bg(self.surface_panel)
+    }
+
+    pub fn panel_text_style(self) -> Style {
+        Style::default().fg(self.text).bg(self.surface_panel)
+    }
+
+    pub fn panel_muted_style(self) -> Style {
+        Style::default().fg(self.muted).bg(self.surface_panel)
+    }
+
+    pub fn panel_dim_style(self) -> Style {
+        Style::default()
+            .fg(self.dim)
+            .bg(self.surface_panel)
+            .add_modifier(Modifier::ITALIC)
+    }
+
+    pub fn input_well_style(self) -> Style {
+        Style::default().fg(self.text).bg(self.surface_input)
+    }
+
+    pub fn code_well_style(self) -> Style {
+        Style::default().fg(self.text).bg(self.surface_code)
+    }
+
+    pub fn badge_pill_style(self, tool: ToolBadge) -> Style {
+        let (fg, bg) = match tool {
+            ToolBadge::Web | ToolBadge::Gui => (self.web_badge, Color::Rgb(16, 38, 64)),
+            ToolBadge::Code => (self.code_badge, Color::Rgb(58, 31, 20)),
+            ToolBadge::File | ToolBadge::Skill => (self.file_badge, Color::Rgb(42, 26, 60)),
+            ToolBadge::Find | ToolBadge::Ctx | ToolBadge::Logs => {
+                (self.find_badge, Color::Rgb(14, 46, 38))
+            }
+            ToolBadge::Todo => (self.success, Color::Rgb(14, 44, 34)),
+            ToolBadge::Bash | ToolBadge::Finish => (self.accent, Color::Rgb(14, 42, 54)),
+        };
+        Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD)
+    }
+
     pub fn popup_selected_style(self) -> Style {
         Style::default()
-            .fg(self.accent)
-            .bg(Color::Rgb(24, 38, 58))
+            .fg(self.text)
+            .bg(Color::Rgb(26, 44, 68))
             .add_modifier(Modifier::BOLD)
     }
 
     pub fn popup_row_style(self) -> Style {
-        Style::default().fg(self.text).bg(self.bg)
+        Style::default().fg(self.text).bg(self.surface_elevated)
     }
 
     pub fn popup_meta_style(self) -> Style {
-        Style::default().fg(self.muted).bg(self.bg)
+        Style::default().fg(self.muted).bg(self.surface_elevated)
+    }
+
+    pub fn confirm_button_style(self, focused: bool, kind: u8) -> Style {
+        if focused {
+            let (fg, bg) = match kind {
+                0 => (Color::Rgb(240, 255, 248), Color::Rgb(18, 92, 62)),
+                1 => (Color::Rgb(232, 252, 255), Color::Rgb(16, 78, 114)),
+                _ => (Color::Rgb(255, 236, 240), Color::Rgb(122, 32, 48)),
+            };
+            Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(self.muted).bg(Color::Rgb(28, 40, 58))
+        }
     }
 
     pub fn mascot_body_style(self) -> Style {

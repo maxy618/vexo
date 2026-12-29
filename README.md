@@ -39,13 +39,15 @@ vexo config --set model=qwen2.5:7b
 vexo -i
 ```
 
-## Inline terminal workflow, live steering, and Vex 4.0
+## Inline terminal workflow, live steering, and Vex 4.1
 
-`vexo` draws above your shell prompt and collapses back to a compact summary card when finished. Your scrollback stays intact.
+`vexo` renders a layered aurora-glass card above your shell prompt, commits compact summary cards to scrollback as each turn finishes, and immediately opens a follow-up composer (`Anything else?`) that keeps multi-turn conversation context alive until you press `Esc` or `Ctrl+C` on an empty prompt.
 
 While the agent works, the bottom composer stays live. Press `Enter` once on a follow-up message to queue it for the next step. Press `Enter` again on the empty box to interrupt immediately and steer the agent mid-stream. Press `Ctrl+O` to open a bounded, scrollable X-Ray inspector with full steps, tool payloads, bridge notes, saved verification contract criteria, and per-step previews. `Up` and `Down` scroll the inspector without flooding the terminal.
 
-On the left, `crates/vexo-fx` renders Vex 4.0 at 30 FPS: a ceramic fox with coral inner ears, an OLED visor, and two detached articulated paws on 4-spring physics. The choreography engine (`crates/vexo-fx/src/choreography.rs`) packs 190 non-looping micro-behaviors across 14 moods using a 6-slot shuffle bag, smooth transitions, and a blank breathing row so the sprite never crowds the text. The inline renderer (`crates/vexo-tui/src/inline.rs`) batches every repaint into one write, hides the hardware cursor while drawing, diffs dirty row spans, and uses `Clear(UntilNewLine)` instead of trailing padding to prevent flicker.
+When an action requires confirmation, `vexo` embeds a 3-choice confirmation card directly below the last 3 chronological trace steps so you see the actual command and diff immediately instead of agent prose. Use `Left`/`Right` to move between `[ ✓ Yes ]`, `[ ◆ Guide ]`, and `[ ✗ Cancel ]`. `Guide` opens an inline input so you can tell `vexo` what to change or avoid before retrying. Vex reacts in real time to every choice with matching colors, posture, eyes, paws, and captions.
+
+Right beside the output column (never pinned to the far right wall on wide terminals), `crates/vexo-fx` renders Vex 4.1 at 30 FPS: a ceramic fox with coral inner ears, an OLED visor, and two detached articulated paws on 4-spring physics. The choreography engine (`crates/vexo-fx/src/choreography.rs`) packs 190 non-looping micro-behaviors across 14 moods using a 6-slot shuffle bag, smooth mood and caption cross-fades, and a blank breathing row so the sprite never crowds the text. While you type, Vex listens instead of mimicking keystrokes. Each mood rotates through 12 to 16 synonyms (about 200 captions total) with animated dots that re-center on every tick under a moving aurora shimmer. Vex renders onto a floating unclipped overlay buffer (`blit_overlay`) so particles, orbiting gems, and shock rings drift freely over surrounding card text and into transparent bleed lanes and restore every underlying cell cleanly as they pass. The inline renderer (`crates/vexo-tui/src/inline.rs`) batches every repaint into one write, hides the hardware cursor while drawing, diffs dirty row spans, and uses `Clear(UntilNewLine)` instead of trailing padding to prevent flicker.
 
 ![vexo inline workflow](assets/demo-inline-fix.gif)
 
@@ -65,15 +67,15 @@ Each skill loads with 3 distinct, non-repeating Vex animations (10 families, 30 
 
 `vexo` ships 9 built-in skills (`vexo skills`):
 
-- `@pptx`: builds 16:9 OOXML slide decks from a semantic JSON spec with FreeType width checks, bounding-box overlap detection, margin bounds, and LibreOffice/pixel verification that runs deterministically without Vision.
-- `@docx`: builds OOXML Word documents with exact millimeter margins (including Russian GOST 30/15/20/20 mm, 14 pt serif, 1.5 spacing, 12.5 mm indent), `keepNext` headings, `cantSplit` tables, and LibreOffice PDF layout checks.
-- `@pdf`: builds A4 PDFs through HTML + LibreOffice/WeasyPrint and checks header, page count, required text, and rendered pixels.
-- `@media`: probes and converts audio/video with explicit stream mapping via `ffmpeg`/`ffprobe`.
-- `@systemd-ops`: validates and hardens `.service` and `.timer` units using `systemd-analyze verify` and `systemd-analyze security --offline=true`.
-- `@net-debug`: diagnoses DNS, routing, sockets, firewall, and WireGuard tunnels.
-- `@data`: profiles CSV/TSV/SQLite datasets with stdlib tools.
-- `@linux-rescue`: diagnoses SELinux denials, PipeWire, Wayland, fstab, and boot issues.
-- `@sec-audit`: audits listening ports, SSH config, sysctl flags, SUID files, and unit sandboxing.
+- `@pptx`: builds 16:9 OOXML slide decks across 13 layouts (`title`, `section`, `cards`, `bullets`, `two_col`, `stats`, `timeline`, `process`, `comparison`, `chart`, `quote`, `table`, `code`, `image_split`) and 6 gradient themes (`midnight`, `obsidian`, `slate`, `executive`, `editorial`, `clean`), with native Pillow/stdlib chart PNGs, rounded cards with shadows, image embedding, and LibreOffice/pixel verification without Vision.
+- `@docx`: builds OOXML Word documents with inline rich runs, running headers and page-number footers, 3 typography presets (`gost` 30/15/20/20 mm 14 pt serif, `modern`, `executive`), and new `cover`, `numbered`, `kpi_row`, `quote`, `divider`, and `image` blocks.
+- `@pdf`: builds A4 PDFs through HTML with inline rich runs, running headers and `counter(page) / counter(pages)` footers, 4 presets (`modern`, `report`, `executive`, `gost`), inline SVG charts, timelines, KPI rows, and LibreOffice/WeasyPrint pixel verification.
+- `@media`: 7 helpers to probe, trim, transcode, extract audio, extract frames, create 2-pass palette GIFs, and concatenate video/audio.
+- `@systemd-ops`: 6 helpers to inspect unit status/logs, list failed units, run offline `systemd-analyze verify` and security exposure scoring, validate calendars, generate hardened `DynamicUser` units, and check boot blame.
+- `@net-debug`: 7 helpers for network snapshots, public listening sockets, DNS probes, HTTP probes, TLS certificate checks, nftables/iptables snapshots, and WireGuard audits.
+- `@data`: 7 helpers to profile CSVs, compute grouped aggregations, detect z-score anomalies, inspect read-only SQLite schemas and run safe queries, and render PNG bar charts.
+- `@linux-rescue`: 6 helpers covering boot/kernel/unit triage, PipeWire/PulseAudio/ALSA diagnostics, storage/Btrfs health, SELinux AVC checks, Wayland session checks, and recent package history.
+- `@sec-audit`: 7 helpers for consolidated security reports, listening ports, SSH daemon checks, sysctl flags, SUID search, file permissions, and unit exposure scoring.
 
 When a task does not match a built-in skill, omit `@skill` and the agent auto-matches triggers in English or Russian. After solving a multi-step task, run `vexo distill --name <slug>` to turn the verified trace into a reusable user skill under `~/.config/vexo/skills/`.
 

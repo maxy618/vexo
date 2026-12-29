@@ -51,10 +51,11 @@ pub enum RiskLevel {
     Blocked,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmDecision {
     Allow,
     Deny,
+    Guide(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,6 +201,7 @@ pub struct RunRequest {
     pub prompt: String,
     pub model_override: Option<String>,
     pub confirm_mode_override: Option<ConfirmMode>,
+    pub prior_turns: Vec<(String, String)>,
 }
 
 pub struct CancelFlag(Arc<AtomicBool>);

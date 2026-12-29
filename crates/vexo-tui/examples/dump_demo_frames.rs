@@ -7,13 +7,13 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 use serde_json::{Value, json};
-use vexo_fx::{MascotMood, MascotTier, MicroBehavior, VexEngine};
+use vexo_fx::{ConfirmBias, MascotMood, MascotTier, MicroBehavior, VexEngine};
 use vexo_protocol::{RiskLevel, SummaryCard, TodoItem, TodoStatus, ToolBadge, UpdateInfo};
 use vexo_tui::text::{clean_inline_markdown, short_model_name};
 use vexo_tui::theme::Theme;
 use vexo_tui::ui::{
-    AtPopupState, ConfirmView, InputView, StepStatus, StepView, UpdatePromptView, UpdateView,
-    WorkingView, render_confirm, render_input, render_update, render_working,
+    AtPopupState, ConfirmChoice, ConfirmView, InputView, StepStatus, StepView, UpdatePromptView,
+    UpdateView, WorkingView, render_input, render_update, render_working,
 };
 
 fn demo_dir() -> PathBuf {
@@ -121,11 +121,11 @@ fn build_inline_fix_demo() -> Value {
     let theme = Theme::dark();
     let pal = theme.fx_palette();
     let w = 100u16;
-    let h = 12u16;
+    let h = 13u16;
     let mut frames = Vec::new();
     let mut durations = Vec::new();
 
-    // 1) Composer idle + typing
+    // 1) Composer idle + typing (listening captions + re-centered aurora dots)
     let mut vex = VexEngine::new();
     let prompt = "check the systemd error above and harden worker.service";
     for _ in 0..10 {
@@ -139,6 +139,7 @@ fn build_inline_fix_demo() -> Value {
             keystroke_glow: 0.0,
             popup: AtPopupState::default(),
             known_mentions: Vec::new(),
+            is_followup: false,
         };
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_input(area, buf, &view, &mut vex, theme);
@@ -152,10 +153,14 @@ fn build_inline_fix_demo() -> Value {
         let cursor = sub.chars().count();
         let ratio = cursor as f32 / chars.len() as f32;
         vex.on_keystroke(ratio);
+        let listening_mood = vex.compute_input_mood(ratio);
+        vex.steer_mood(listening_mood, pal);
         for sub_f in 0..2 {
             vex.step(0.07, pal);
             if sub_f == 1 && step < chars.len() {
                 vex.on_keystroke(ratio);
+                let m = vex.compute_input_mood(ratio);
+                vex.steer_mood(m, pal);
             }
             let view = InputView {
                 text: sub.clone(),
@@ -166,6 +171,7 @@ fn build_inline_fix_demo() -> Value {
                 keystroke_glow: vex.keystroke_glow(),
                 popup: AtPopupState::default(),
                 known_mentions: Vec::new(),
+                is_followup: false,
             };
             let snap = render_into_snapshot(w, h, |area, buf| {
                 render_input(area, buf, &view, &mut vex, theme);
@@ -175,8 +181,7 @@ fn build_inline_fix_demo() -> Value {
         }
     }
 
-    // 2) Thinking
-    let mut vex = VexEngine::new();
+    // 2) Thinking (continues smoothly from typing/listening composer)
     vex.set_mood(MascotMood::Thinking, pal);
     let mut working = WorkingView::new(prompt.to_string());
     working.thinking =
@@ -346,6 +351,28 @@ fn build_inline_fix_demo() -> Value {
         durations.push(75);
     }
 
+    // 7) Post-completion inline follow-up prompt
+    vex.steer_mood(MascotMood::Idle, pal);
+    for _ in 0..16 {
+        vex.step(0.07, pal);
+        let view = InputView {
+            text: String::new(),
+            cursor: 0,
+            model_label: short_model_name("nvidia/nemotron-3.5-super-vl:free"),
+            tick: (vex.time / 0.32) as u64,
+            time: vex.time,
+            keystroke_glow: 0.0,
+            popup: AtPopupState::default(),
+            known_mentions: Vec::new(),
+            is_followup: true,
+        };
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            render_input(area, buf, &view, &mut vex, theme);
+        });
+        frames.push(json!({"phase": "followup", "buf": snap}));
+        durations.push(85);
+    }
+
     json!({
         "width": w,
         "height": h,
@@ -362,7 +389,7 @@ fn build_vex_showcase_demo() -> Value {
     let stage = Rect::new(0, 0, 32, 12);
     let panels = [
         ("idle", "look -> wave -> wink"),
-        ("typing", "paw tap -> beat -> nod"),
+        ("listening", "track -> beat -> nod"),
         ("sleepy", "doze -> twitch -> puff"),
         ("thinking", "gems -> eureka -> chin"),
         ("search", "kitt laser -> crosshair -> scan"),
@@ -780,64 +807,96 @@ fn build_safety_confirm_demo() -> Value {
     let theme = Theme::dark();
     let pal = theme.fx_palette();
     let w = 100u16;
-    let h = 12u16;
+    let h = 13u16;
     let mut frames = Vec::new();
     let mut durations = Vec::new();
 
+    // Embedded 3-choice confirmation inside WorkingView with 2 trace steps visible above
     let mut vex = VexEngine::new();
     vex.set_mood(MascotMood::Confirm, pal);
-    let confirm = ConfirmView {
-        intent: "Remove unknown BogusFlag and deprecated directive".to_string(),
-        command: "edit_file deploy/worker.service".to_string(),
-        diff_preview: Some(
-            "- L4: PermissionsStartOnly=yes  BogusFlag=1\n+ L4: DynamicUser=yes  ProtectSystem=strict".to_string(),
-        ),
-        show_command: true,
-        risk: RiskLevel::Mutating,
-        tick: 0,
-        time: 0.0,
-    };
-    for _ in 0..34 {
-        vex.step(0.07, pal);
-        let mut c = confirm.clone();
-        c.tick = (vex.time / 0.07) as u64;
-        c.time = vex.time;
-        let snap = render_into_snapshot(w, h, |area, buf| {
-            render_confirm(area, buf, &c, &mut vex, theme);
-        });
-        frames.push(json!({"phase": "confirm", "buf": snap}));
-        durations.push(110);
-    }
-
     let mut working = WorkingView::new("harden deploy/worker.service and sysctl".to_string());
-    working.todos = vec![
-        TodoItem {
-            id: "1".to_string(),
-            title: "Patch deploy/worker.service".to_string(),
-            status: TodoStatus::Done,
-        },
-        TodoItem {
-            id: "2".to_string(),
-            title: "Verify exposure <= 2.0 and timer calendar".to_string(),
-            status: TodoStatus::InProgress,
-        },
-    ];
     working.thinking_active = false;
-    working.thinking = "Applied edit with backup; running systemd-analyze security...".to_string();
     working.steps.push(StepView {
         id: 1,
-        tool: ToolBadge::File,
-        intent: "Editing deploy/worker.service".to_string(),
-        command: Some("edit deploy/worker.service".to_string()),
+        tool: ToolBadge::Logs,
+        intent: "Inspecting worker.service and recent journal errors".to_string(),
+        command: Some("read_terminal lines=30".to_string()),
         status: StepStatus::Done {
             ok: true,
             preview: String::new(),
         },
-        completed_age_ms: Some(60),
+        completed_age_ms: Some(180),
         completed_at: None,
     });
     working.steps.push(StepView {
         id: 2,
+        tool: ToolBadge::File,
+        intent: "Backing up unit before applying hardened directives".to_string(),
+        command: Some("cp deploy/worker.service deploy/worker.service.bak".to_string()),
+        status: StepStatus::Done {
+            ok: true,
+            preview: String::new(),
+        },
+        completed_age_ms: Some(90),
+        completed_at: None,
+    });
+    let base_confirm = ConfirmView::new(
+        "Replace BogusFlag and deprecated PermissionsStartOnly in worker.service".to_string(),
+        "edit_file deploy/worker.service".to_string(),
+        RiskLevel::Mutating,
+        Some(
+            "- L4: PermissionsStartOnly=yes  BogusFlag=1\n+ L4: DynamicUser=yes  ProtectSystem=strict"
+                .to_string(),
+        ),
+    );
+
+    // Cycle Yes -> Guide -> Cancel -> Yes so the GIF shows live Vex reactions and card accent shifts
+    let plan = [
+        (ConfirmChoice::Yes, 12usize, ""),
+        (ConfirmChoice::Guide, 10usize, ""),
+        (
+            ConfirmChoice::Guide,
+            10usize,
+            "use Type=notify and keep LogsDirectory",
+        ),
+        (ConfirmChoice::Cancel, 10usize, ""),
+        (ConfirmChoice::Yes, 10usize, ""),
+    ];
+    let mut step_counter = 0usize;
+    for (choice, hold_frames, guide_text) in plan {
+        let bias: ConfirmBias = choice.into();
+        vex.set_confirm_bias(bias, pal);
+        for f in 0..hold_frames {
+            vex.step(0.07, pal);
+            step_counter += 1;
+            let mut c = base_confirm.clone();
+            c.selected = choice;
+            c.guiding = choice == ConfirmChoice::Guide;
+            if c.guiding && (f >= 3 || hold_frames == 12) {
+                c.guide_input = guide_text.to_string();
+                c.guide_cursor = c.guide_input.chars().count();
+            }
+            c.tick = (vex.time / 0.07) as u64;
+            c.time = vex.time;
+            working.pending_confirm = Some(c);
+            working.thinking_active = false;
+            working.tick = step_counter as u64;
+            working.time = vex.time;
+            working.elapsed_ms = 3100 + step_counter as u64 * 70;
+            working.mascot_mood = vex.mood;
+            let snap = render_into_snapshot(w, h, |area, buf| {
+                render_working(area, buf, &working, &mut vex, theme);
+            });
+            frames.push(json!({"phase": "confirm", "buf": snap}));
+            durations.push(120);
+        }
+    }
+
+    // After allowing: verify step running, then completion follow-up
+    working.pending_confirm = None;
+    vex.set_confirm_bias(ConfirmBias::Neutral, pal);
+    working.steps.push(StepView {
+        id: 3,
         tool: ToolBadge::Bash,
         intent: "Verifying offline exposure score".to_string(),
         command: Some("systemd-analyze security --offline=true deploy/worker.service".to_string()),
@@ -846,11 +905,11 @@ fn build_safety_confirm_demo() -> Value {
         completed_at: None,
     });
     vex.set_mood(MascotMood::RunningBash, pal);
-    for f in 0..26 {
+    for f in 0..24 {
         vex.step(0.07, pal);
         working.tick = (vex.time / 0.07) as u64;
         working.time = vex.time;
-        working.elapsed_ms = 400 + f * 70;
+        working.elapsed_ms = 4400 + f * 70;
         working.mascot_mood = MascotMood::RunningBash;
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
@@ -1210,6 +1269,7 @@ fn build_task_trace_demos() -> Vec<Value> {
                 keystroke_glow: vex.keystroke_glow(),
                 popup: AtPopupState::default(),
                 known_mentions: Vec::new(),
+                is_followup: false,
             };
             let snap = render_into_snapshot(w, h, |area, buf| {
                 render_input(area, buf, &view, &mut vex, theme);
@@ -1439,6 +1499,7 @@ fn build_skills_autocomplete_demo() -> Value {
                     scroll: 0,
                 },
                 known_mentions: vec!["pptx".to_string(), "docx".to_string(), "pdf".to_string()],
+                is_followup: false,
             };
             let snap = render_into_snapshot(w, h, |area, buf| {
                 render_input(area, buf, &view, &mut vex, theme);
@@ -1471,6 +1532,7 @@ fn build_skills_autocomplete_demo() -> Value {
             keystroke_glow: vex.keystroke_glow(),
             popup: AtPopupState::default(),
             known_mentions: vec!["pptx".to_string(), "docx".to_string(), "pdf".to_string()],
+            is_followup: false,
         };
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_input(area, buf, &view, &mut vex, theme);
@@ -1489,6 +1551,7 @@ fn build_skills_autocomplete_demo() -> Value {
             keystroke_glow: vex.keystroke_glow(),
             popup: AtPopupState::default(),
             known_mentions: vec!["pptx".to_string(), "docx".to_string(), "pdf".to_string()],
+            is_followup: false,
         };
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_input(area, buf, &view, &mut vex, theme);

@@ -420,6 +420,64 @@ impl SubpixelCanvas {
         }
         let _ = (style_plain, Modifier::BOLD);
     }
+
+    /// Non-destructive screen-space blit allowing particles/orbs to bleed freely
+    /// over surrounding UI text and borders while preserving every untouched cell
+    /// and keeping the existing cell background behind half-block glyphs.
+    pub fn blit_overlay(&self, origin_x: i32, origin_y: i32, buf: &mut Buffer) {
+        let rows = self.height / 2;
+        let area = buf.area;
+        let max_x = (area.x + area.width) as i32;
+        let max_y = (area.y + area.height) as i32;
+        let min_x = area.x as i32;
+        let min_y = area.y as i32;
+
+        for row in 0..rows {
+            let sy = origin_y + row as i32;
+            if sy < min_y || sy >= max_y {
+                continue;
+            }
+            for x in 0..self.width {
+                let sx = origin_x + x as i32;
+                if sx < min_x || sx >= max_x {
+                    continue;
+                }
+                let top = self.pixel(x, row * 2);
+                let bot = self.pixel(x, row * 2 + 1);
+                let top_on = top.a >= 0.14;
+                let bot_on = bot.a >= 0.14;
+                match (top_on, bot_on) {
+                    (false, false) => {}
+                    (true, false) => {
+                        let ux = sx as u16;
+                        let uy = sy as u16;
+                        let existing_bg = buf[(ux, uy)].bg;
+                        let st = Style::default().fg(top.to_color()).bg(existing_bg);
+                        buf[(ux, uy)].set_symbol("▀").set_style(st);
+                    }
+                    (false, true) => {
+                        let ux = sx as u16;
+                        let uy = sy as u16;
+                        let existing_bg = buf[(ux, uy)].bg;
+                        let st = Style::default().fg(bot.to_color()).bg(existing_bg);
+                        buf[(ux, uy)].set_symbol("▄").set_style(st);
+                    }
+                    (true, true) => {
+                        let ux = sx as u16;
+                        let uy = sy as u16;
+                        if top.rgb_distance(bot) <= 6 {
+                            let existing_bg = buf[(ux, uy)].bg;
+                            let st = Style::default().fg(top.to_color()).bg(existing_bg);
+                            buf[(ux, uy)].set_symbol("█").set_style(st);
+                        } else {
+                            let st = Style::default().fg(top.to_color()).bg(bot.to_color());
+                            buf[(ux, uy)].set_symbol("▀").set_style(st);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn sd_round_box(dx: f32, dy: f32, hw: f32, hh: f32, r: f32) -> f32 {
@@ -481,6 +539,37 @@ mod tests {
         assert_eq!(buf[(2, 0)].bg, Color::Reset);
 
         assert_eq!(buf[(3, 0)].symbol(), " ");
+    }
+
+    #[test]
+    fn blit_overlay_bleeds_and_restores_underlying_text() {
+        let mut canvas = SubpixelCanvas::new(6, 2);
+        canvas.blend_px(1, 1, Rgba::from_rgb(255, 80, 80));
+        canvas.blend_px(4, 0, Rgba::from_rgb(80, 255, 80));
+
+        let mut buf = Buffer::empty(Rect::new(0, 0, 10, 3));
+        // Simulate frame 1: UI renders text first, then Vex overlay paints on top.
+        let orig_bg = Style::default()
+            .fg(Color::Rgb(220, 220, 220))
+            .bg(Color::Rgb(15, 20, 29));
+        buf.set_string(0, 0, "HELLO_WORLD", orig_bg);
+
+        // Overlay placed at col 3 crosses cols 4..9 over existing "O_WORLD" text.
+        canvas.blit_overlay(3, 0, &mut buf);
+        // Col 4 top subpixel painted -> half-block keeps existing cell bg.
+        assert_eq!(buf[(4, 0)].symbol(), "▄");
+        assert_eq!(buf[(4, 0)].bg, Color::Rgb(15, 20, 29));
+        // Untouched cols remain intact underneath.
+        assert_eq!(buf[(5, 0)].symbol(), "_");
+        assert_eq!(buf[(0, 0)].symbol(), "H");
+
+        // Simulate next frame: UI redraws text underneath, then Vex has empty canvas (particle flew away).
+        buf.set_string(0, 0, "HELLO_WORLD", orig_bg);
+        let cleared = SubpixelCanvas::new(6, 2);
+        cleared.blit_overlay(3, 0, &mut buf);
+        assert_eq!(buf[(4, 0)].symbol(), "O");
+        assert_eq!(buf[(4, 0)].fg, Color::Rgb(220, 220, 220));
+        assert_eq!(buf[(4, 0)].bg, Color::Rgb(15, 20, 29));
     }
 
     #[test]

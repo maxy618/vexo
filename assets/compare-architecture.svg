@@ -12,8 +12,8 @@
     <rect x="28" y="92" width="904" height="84" rx="12" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
     <rect x="44" y="110" width="38" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.6" stroke-width="1"/>
     <text x="63" y="125" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">01</text>
-    <text x="96" y="121" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Inline TUI + Live Steering + Vex 4.0</text>
-    <text x="96" y="142" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">vexo: Left-side ceramic fox (190 behaviors + 30 per-skill scenes), live follow-up queue, bounded Ctrl+O inspector.</text>
+    <text x="96" y="121" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Inline TUI + Live Steering + Vex 4.1</text>
+    <text x="96" y="142" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">vexo: Right-beside-output ceramic fox (190 behaviors, 30 skill scenes, 200 captions), live queue, Ctrl+O inspector.</text>
     <text x="96" y="161" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">OpenCode: Opens an alternate-screen or server-backed workspace.</text>
   </g>
   <g>
@@ -37,7 +37,7 @@
     <rect x="44" y="398" width="38" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.6" stroke-width="1"/>
     <text x="63" y="413" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">04</text>
     <text x="96" y="409" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Offline Docs + Desktop + 7.6 MiB Binary</text>
-    <text x="96" y="430" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">vexo: Local man/stdlib docs, AT-SPI2 UI map, contracts, 2-choice updater in one 7.6 MiB binary.</text>
+    <text x="96" y="430" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">vexo: Local man/stdlib docs, AT-SPI2 UI map, contracts, 2-choice updater in one 7.8 MiB binary.</text>
     <text x="96" y="449" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">OpenCode: 271 MB Node/Bun runtime install without offline stdlib FTS5.</text>
   </g>
 </svg>

@@ -182,7 +182,7 @@ impl InlineTerminal {
         Ok(())
     }
 
-    pub fn commit_and_collapse(&mut self, lines: &[Line<'_>]) -> io::Result<()> {
+    pub fn commit_lines(&mut self, lines: &[Line<'_>]) -> io::Result<()> {
         let mut out: Vec<u8> = Vec::with_capacity(1024);
         queue!(out, BeginSynchronizedUpdate)?;
         if self.active_height > 0 {
@@ -204,10 +204,9 @@ impl InlineTerminal {
             for span in &line.spans {
                 let fg = span.style.fg.map(to_ct_color);
                 if fg != active_fg {
-                    if let Some(c) = fg {
-                        queue!(out, SetForegroundColor(c))?;
-                    } else {
-                        queue!(out, ResetColor)?;
+                    match fg {
+                        Some(c) => queue!(out, SetForegroundColor(c))?,
+                        None => queue!(out, SetForegroundColor(CtColor::Reset))?,
                     }
                     active_fg = fg;
                 }
@@ -233,14 +232,20 @@ impl InlineTerminal {
             )?;
         }
 
-        queue!(out, EndSynchronizedUpdate, Show)?;
+        queue!(out, EndSynchronizedUpdate)?;
         self.stdout.write_all(&out)?;
         self.stdout.flush()?;
-        self.cursor_visible = true;
         self.active_height = 0;
         self.cursor_row = 0;
         self.cursor_col = 0;
         self.prev_buf = None;
+        Ok(())
+    }
+
+    pub fn commit_and_collapse(&mut self, lines: &[Line<'_>]) -> io::Result<()> {
+        self.commit_lines(lines)?;
+        let _ = execute!(self.stdout, Show);
+        self.cursor_visible = true;
 
         if self.raw_mode.take().is_some() {
             let _ = terminal::disable_raw_mode();
@@ -348,7 +353,7 @@ fn paint_span(
         if fg != cur_fg {
             match fg {
                 Some(c) => queue!(out, SetForegroundColor(c))?,
-                None => queue!(out, ResetColor)?,
+                None => queue!(out, SetForegroundColor(CtColor::Reset))?,
             }
             cur_fg = fg;
         }

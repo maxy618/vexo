@@ -322,6 +322,7 @@ async fn run_non_interactive(config: Config, prompt: Option<String>) -> Result<(
             prompt,
             model_override: None,
             confirm_mode_override: None,
+            prior_turns: Vec::new(),
         },
     )
     .await;

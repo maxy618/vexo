@@ -183,33 +183,40 @@ def aurora_palette(phase: float):
     return lerp_col(stops[i], stops[i + 1], f)
 
 
+def brand_blue_palette(phase: float):
+    stops = [
+        (78, 242, 255),   # luminous cyan
+        (89, 178, 255),   # sky blue
+        (138, 226, 255),  # ice cyan
+        (110, 208, 255),  # cobalt sky
+        (78, 242, 255),   # loop cyan
+    ]
+    p = (phase % 1.0) * (len(stops) - 1)
+    i = int(p)
+    f = p - i
+    return lerp_col(stops[i], stops[i + 1], f)
+
+
 def build_banner_gif():
     data = json.loads((SCRATCH / "demo_banner.json").read_text())
     frames_data = data["frames"]
     durations_data = data["durations"]
 
-    W, H = 960, 252
-    # High-res Vex font mapping: 1 terminal cell -> 6px wide x 5px tall = 30x50px subpixels per byte cell -> 32x10 cells = 192x50px tiny!
-    # Wait: 10 rows * 5px = 50px! Let's scale 12px per half-block? No: cell_h=12 -> 10 rows = 120px tall, cell_w=6 -> 32 cols = 192px wide!
-    # That gives 192x120 crisp sprite (each subpixel = 6x6px square)!
+    W, H = 960, 212
+    # High-res Vex font mapping: 1 terminal cell -> 6px wide x 12px tall = 32x10 cells = 192x120 crisp sprite
     sprite_cw = 6
     sprite_ch = 12
 
     # Cache base background card
     base = Image.new("RGB", (W, H), BG)
     bd = ImageDraw.Draw(base)
-    # Soft ambient glows
-    for x in range(W):
-        for y in range(H):
-            # cheap radial tint near top-left and bottom-right
-            pass
     # Use fast PIL radial overlays on a separate blended image
     glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow)
     for r in range(180, 0, -12):
         a = int(18 * (1 - r / 180.0))
-        gd.ellipse([160 - r, 140 - r, 160 + r, 140 + r], fill=(86, 212, 221, a))
-        gd.ellipse([780 - r, 80 - r, 780 + r, 80 + r], fill=(255, 110, 84, max(2, a // 2)))
+        gd.ellipse([160 - r, 120 - r, 160 + r, 120 + r], fill=(86, 212, 221, a))
+        gd.ellipse([780 - r, 70 - r, 780 + r, 70 + r], fill=(255, 110, 84, max(2, a // 2)))
     base = Image.alpha_composite(base.convert("RGBA"), glow).convert("RGB")
     bd = ImageDraw.Draw(base)
 
@@ -228,8 +235,8 @@ def build_banner_gif():
     g2 = ImageDraw.Draw(glow2)
     for r in range(190, 0, -12):
         a = int(26 * (1 - r / 190.0))
-        g2.ellipse([175 - r, 140 - r, 175 + r, 140 + r], fill=(86, 212, 221, a))
-        g2.ellipse([790 - r, 78 - r, 790 + r, 78 + r], fill=(255, 110, 84, max(2, a // 2)))
+        g2.ellipse([175 - r, 120 - r, 175 + r, 120 + r], fill=(86, 212, 221, a))
+        g2.ellipse([790 - r, 68 - r, 790 + r, 68 + r], fill=(255, 110, 84, max(2, a // 2)))
     base = Image.composite(
         Image.alpha_composite(base.convert("RGBA"), glow2).convert("RGB"),
         base,
@@ -240,37 +247,22 @@ def build_banner_gif():
     bd.rounded_rectangle([1, 1, W - 2, H - 2], radius=16, fill=None, outline=(52, 64, 84), width=2)
 
     # Left sprite pedestal panel
-    px0, py0, px1, py1 = 28, 24, 252, H - 24
+    px0, py0, px1, py1 = 28, 20, 252, H - 20
     bd.rounded_rectangle([px0, py0, px1, py1], radius=14, fill=(13, 18, 27), outline=(34, 44, 62), width=1)
     # Pedestal subtle highlight arc
-    bd.line([px0 + 26, py1 - 18, px1 - 26, py1 - 18], fill=(38, 52, 72), width=2)
+    bd.line([px0 + 26, py1 - 16, px1 - 26, py1 - 16], fill=(38, 52, 72), width=2)
 
-    # Right side static elements (tag pill, subtitle, divider, spec pills)
+    # Right side static elements: clean minimal version tag + subtitle (no feature-pill clutter)
     f_badge, f_badge_b = load_fonts(15)
     f_sub, _ = load_fonts(17)
 
-    bd.rounded_rectangle([514, 76, 604, 104], radius=14, fill=(18, 48, 46), outline=ACCENT, width=1)
+    bd.rounded_rectangle([514, 72, 600, 100], radius=14, fill=(18, 48, 46), outline=ACCENT, width=1)
     bw = bd.textlength("v1.0.0", font=f_badge_b)
-    bd.text((514 + (90 - bw) / 2, 83), "v1.0.0", font=f_badge_b, fill=ACCENT)
+    bd.text((514 + (86 - bw) / 2, 79), "v1.0.0", font=f_badge_b, fill=ACCENT)
 
     bd.text((286, 132), "Minimal inline Linux terminal assistant in Rust", font=f_sub, fill=(196, 208, 224))
-    bd.line([286, 166, W - 30, 166], fill=(34, 44, 60), width=1)
 
-    rel_mb = detect_release_mb(7.6)
-    pills = [
-        (f"{rel_mb:.1f} MiB static · Code Mode", (22, 46, 52), ACCENT),
-        ("SQLite FTS5 Context", (20, 46, 36), SUCCESS),
-        ("190 Vex + 30 skill FX", (46, 36, 18), WARNING),
-    ]
-    f_pill, f_pill_b = load_fonts(12)
-    px_cursor = 286
-    for label, bg_c, fg_c in pills:
-        pw = int(bd.textlength(label, font=f_pill)) + 26
-        bd.rounded_rectangle([px_cursor, 184, px_cursor + pw, 216], radius=10, fill=bg_c, outline=fg_c, width=1)
-        bd.text((px_cursor + 13, 192), label, font=f_pill, fill=fg_c)
-        px_cursor += pw + 12
-
-    # Render Vex 4.0 avatar frames + animated aurora title "vexo"
+    # Render Vex 4.1 avatar frames + animated cyan/sky "vexo" title
     f_vexo_reg, f_vexo_bold = load_fonts(76)
     sprite_ox = px0 + (px1 - px0 - 32 * sprite_cw) // 2
     sprite_oy = py0 + (py1 - py0 - 10 * sprite_ch) // 2
@@ -282,11 +274,11 @@ def build_banner_gif():
         img = base.copy()
         draw = ImageDraw.Draw(img)
 
-        # Draw crisp Vex 4.0 sprite over pedestal panel
+        # Draw crisp Vex 4.1 sprite over pedestal panel
         draw.rounded_rectangle(
             [px0 + 1, py0 + 1, px1 - 1, py1 - 1], radius=13, fill=(13, 18, 27)
         )
-        draw.line([px0 + 26, py1 - 18, px1 - 26, py1 - 18], fill=(38, 52, 72), width=2)
+        draw.line([px0 + 26, py1 - 16, px1 - 26, py1 - 16], fill=(38, 52, 72), width=2)
         paint_buffer(
             draw,
             frames_data[idx],
@@ -298,13 +290,13 @@ def build_banner_gif():
             clear_bg=(13, 18, 27),
         )
 
-        # Draw large iridescent "vexo" letters
+        # Draw large iridescent cyan/sky "vexo" letters
         phase = idx / max(1, len(frames_data))
         letters = "vexo"
         lx = 284
-        ly = 48
+        ly = 46
         for li, ch in enumerate(letters):
-            col = aurora_palette(phase + li * 0.14)
+            col = brand_blue_palette(phase + li * 0.08)
             # subtle shadow
             draw.text((lx + 2, ly + 3), ch, font=f_vexo_bold, fill=(8, 12, 18))
             draw.text((lx, ly), ch, font=f_vexo_bold, fill=col)
@@ -566,14 +558,16 @@ def build_safety_confirm_gif():
     summary = []
     data = json.loads((SCRATCH / "demo_safety_confirm.json").read_text())
     frames = data["frames"]
-    idx_confirm = next(i for i, fr in enumerate(frames) if fr["phase"] == "confirm") + 12
+    idx_confirm_yes = next(i for i, fr in enumerate(frames) if fr["phase"] == "confirm") + 4
+    idx_confirm_guide = next(i for i, fr in enumerate(frames) if fr["phase"] == "confirm") + 24
     idx_run = next(i for i, fr in enumerate(frames) if fr["phase"] == "celebrate") + 8
 
     render_tui_demo(
         "demo_safety_confirm.json",
         "demo-safety-confirm.gif",
         [
-            ("safety_confirm.png", idx_confirm),
+            ("safety_confirm.png", idx_confirm_yes),
+            ("safety_confirm_guide.png", idx_confirm_guide),
             ("safety_verify.png", idx_run),
         ],
         [],
@@ -682,7 +676,7 @@ def build_vex_showcase_gif():
         draw.rounded_rectangle(
             [1, 1, win_w - 2, win_h - 2], radius=14, fill=BG, outline=BORDER, width=2
         )
-        title = "vexo-fx  ·  Vex 4.0 ceramic fox + articulated paws + 190 non-looping behaviors"
+        title = "vexo-fx  ·  Vex 4.1 ceramic fox + articulated paws + 190 non-looping behaviors"
         tw = draw.textlength(title, font=reg)
         draw.text(((win_w - tw) / 2, 14), title, font=reg, fill=MUTED)
         draw.line([margin, 38, win_w - margin, 38], fill=BORDER, width=1)
@@ -1210,7 +1204,7 @@ def build_comparison_svgs(use_stubs: bool = False):
 
     # 3) compare-architecture.svg
     cards = [
-        ("01", "Inline TUI + Live Steering + Vex 4.0", "Left-side ceramic fox (190 behaviors + 30 per-skill scenes), live follow-up queue, bounded Ctrl+O inspector.", "Opens an alternate-screen or server-backed workspace."),
+        ("01", "Inline TUI + Live Steering + Vex 4.1", "Right-beside-output ceramic fox (190 behaviors, 30 skill scenes, 200 captions), live queue, Ctrl+O inspector.", "Opens an alternate-screen or server-backed workspace."),
         ("02", "Code Mode + Skills + Document Studio", "Python/Bash chains over Unix socket, 9 executable @skills, @pptx/@docx/@pdf verified without Vision.", "Fixed single-tool calls per turn; raw logs fill context window."),
         ("03", "Shadow Sandbox + Transactional Undo", "Rootless reflink/overlay/copy sandbox, SQLite undo with SHA-256 blobs, format-preserving config_set.", "No built-in rootless shadow diff or step-level undo."),
         ("04", "Offline Docs + Desktop + 7.6 MiB Binary", f"Local man/stdlib docs, AT-SPI2 UI map, contracts, 2-choice updater in one {vex_mb:.1f} MiB binary.", "271 MB Node/Bun runtime install without offline stdlib FTS5."),

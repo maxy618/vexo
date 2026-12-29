@@ -6,7 +6,7 @@ use vexo_core::agent::InProcessAgent;
 use vexo_core::config::Config;
 use vexo_core::skills::SkillRegistry;
 use vexo_core::updater;
-use vexo_fx::{FxPalette, MascotMood, MascotTier, VexEngine, tier_for_width};
+use vexo_fx::{ConfirmBias, FxPalette, MascotMood, MascotTier, VexEngine, tier_for_width};
 use vexo_protocol::{
     AgentEvent, AgentTransport, ConfirmDecision, ConfirmMode, RunHandle, RunRequest,
     SteeringMessage, SummaryCard, UpdateInfo,
@@ -16,11 +16,11 @@ use crate::inline::{InlineTerminal, restore_terminal};
 use crate::text::short_model_name;
 use crate::theme::Theme;
 use crate::ui::{
-    ApiKeyView, AtCandidate, AtPopupState, ConfirmView, InputView, StepStatus, StepView,
-    UpdatePromptView, UpdateView, WorkingView, compute_input_layout_with_popup,
-    compute_working_height, error_summary_lines, inspector_max_scroll, render_api_key,
-    render_confirm, render_input, render_update, render_working, summary_lines,
-    working_composer_cursor,
+    ApiKeyView, AtCandidate, AtPopupState, ConfirmChoice, ConfirmView, InputView, StepStatus,
+    StepView, UpdatePromptView, UpdateView, WorkingView, api_key_cursor_pos, api_key_height,
+    compute_input_layout_with_popup, compute_working_height, error_summary_lines,
+    inspector_max_scroll, render_api_key, render_input, render_update, render_working,
+    summary_lines, working_composer_cursor,
 };
 
 const TICK_MS: u64 = 40;
@@ -208,6 +208,7 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
         keystroke_glow: 0.0,
         popup: AtPopupState::default(),
         known_mentions: known_mentions.clone(),
+        is_followup: false,
     };
     refresh_at_popup(
         &input.text,
@@ -262,21 +263,8 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
         view.keystroke_glow = vex.keystroke_glow();
 
         let (term_w, term_h) = InlineTerminal::terminal_size();
-        let tier = tier_for_width(term_w);
-        let min_h = match tier {
-            MascotTier::Full => 12.min(term_h.saturating_sub(2).max(3)),
-            MascotTier::Compact => 6.min(term_h.saturating_sub(2).max(3)),
-            MascotTier::Hidden => 3,
-        };
-        let layout = compute_input_layout_with_popup(term_w, term_h, "", 0, 0);
-        let h = layout
-            .height
-            .max(min_h)
-            .min(term_h.saturating_sub(2).max(3));
-        let prompt_w = layout.left_w;
-        let cursor_x =
-            layout.content_x + 2 + view.cursor.min(prompt_w.saturating_sub(2) as usize) as u16;
-        let cursor_pos = (cursor_x, 1);
+        let h = api_key_height(term_w, term_h);
+        let cursor_pos = api_key_cursor_pos(term_w, term_h, view.cursor);
         let snapshot = view.clone();
         term.draw(h, Some(cursor_pos), |buf| {
             render_api_key(buf.area, buf, &snapshot, &mut vex, theme);
@@ -353,127 +341,164 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
         }
     }
 
-    let prompt_text = if let Some(p) = pending_prompt.take() {
-        p
-    } else {
-        loop {
-            let dt = last_frame.elapsed().as_secs_f32().clamp(0.001, 0.05);
-            last_frame = Instant::now();
-            vex.step(dt, pal);
+    let agent = InProcessAgent::new(config.clone());
+    let mut history: Vec<(String, String)> = Vec::new();
 
-            let (term_w, term_h) = InlineTerminal::terminal_size();
-            let popup_rows = input.popup.items.len().min(POPUP_WINDOW_INPUT) as u16;
-            let layout = compute_input_layout_with_popup(
-                term_w,
-                term_h,
-                &input.text,
-                input.cursor,
-                popup_rows,
-            );
-            let ratio = if input.text.is_empty() {
-                0.0
-            } else {
-                input.cursor as f32 / input.text.chars().count() as f32
-            };
-            let mood = vex.compute_input_mood(ratio);
-            vex.steer_mood(mood, pal);
-            input.tick = (vex.time / SPINNER_DIV) as u64;
-            input.time = vex.time;
-            input.keystroke_glow = vex.keystroke_glow();
-            let cursor_pos = (layout.cursor_x, layout.cursor_y);
-            let snap = input.clone();
-            term.draw(layout.height, Some(cursor_pos), |buf| {
-                render_input(buf.area, buf, &snap, &mut vex, theme);
-            })?;
+    loop {
+        let prompt_text = if let Some(p) = pending_prompt.take() {
+            p
+        } else {
+            loop {
+                let dt = last_frame.elapsed().as_secs_f32().clamp(0.001, 0.05);
+                last_frame = Instant::now();
+                vex.step(dt, pal);
 
-            match poll_event(Duration::from_millis(TICK_MS))? {
-                Some(Event::Key(key)) if key.kind == KeyEventKind::Press => {
-                    let mut edited = false;
-                    let popup_open = !input.popup.items.is_empty();
-                    match key.code {
-                        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                            if !input.text.is_empty() {
-                                input.text.clear();
-                                input.cursor = 0;
-                                input.popup = AtPopupState::default();
-                            } else {
-                                term.commit_and_collapse(&[])?;
-                                return Ok(());
+                let (term_w, term_h) = InlineTerminal::terminal_size();
+                let popup_rows = input.popup.items.len().min(POPUP_WINDOW_INPUT) as u16;
+                let layout = compute_input_layout_with_popup(
+                    term_w,
+                    term_h,
+                    &input.text,
+                    input.cursor,
+                    popup_rows,
+                );
+                let ratio = if input.text.is_empty() {
+                    0.0
+                } else {
+                    input.cursor as f32 / input.text.chars().count() as f32
+                };
+                let mood = vex.compute_input_mood(ratio);
+                vex.steer_mood(mood, pal);
+                input.tick = (vex.time / SPINNER_DIV) as u64;
+                input.time = vex.time;
+                input.keystroke_glow = vex.keystroke_glow();
+                let cursor_pos = (layout.cursor_x, layout.cursor_y);
+                let snap = input.clone();
+                term.draw(layout.height, Some(cursor_pos), |buf| {
+                    render_input(buf.area, buf, &snap, &mut vex, theme);
+                })?;
+
+                match poll_event(Duration::from_millis(TICK_MS))? {
+                    Some(Event::Key(key)) if key.kind == KeyEventKind::Press => {
+                        let mut edited = false;
+                        let popup_open = !input.popup.items.is_empty();
+                        match key.code {
+                            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                if !input.text.is_empty() {
+                                    input.text.clear();
+                                    input.cursor = 0;
+                                    input.popup = AtPopupState::default();
+                                } else {
+                                    term.commit_and_collapse(&[])?;
+                                    return Ok(());
+                                }
                             }
-                        }
-                        KeyCode::Esc => {
-                            if popup_open {
-                                input.popup = AtPopupState::default();
-                            } else if !input.text.is_empty() {
-                                input.text.clear();
-                                input.cursor = 0;
-                            } else {
-                                term.commit_and_collapse(&[])?;
-                                return Ok(());
+                            KeyCode::Esc => {
+                                if popup_open {
+                                    input.popup = AtPopupState::default();
+                                } else if !input.text.is_empty() {
+                                    input.text.clear();
+                                    input.cursor = 0;
+                                } else {
+                                    term.commit_and_collapse(&[])?;
+                                    return Ok(());
+                                }
                             }
-                        }
-                        KeyCode::Tab if popup_open => {
-                            accept_at_popup(&mut input.text, &mut input.cursor, &mut input.popup);
-                            edited = true;
-                        }
-                        KeyCode::BackTab if popup_open => {
-                            move_popup_selection(&mut input.popup, -1, POPUP_WINDOW_INPUT);
-                        }
-                        KeyCode::Up if popup_open => {
-                            move_popup_selection(&mut input.popup, -1, POPUP_WINDOW_INPUT);
-                        }
-                        KeyCode::Down if popup_open => {
-                            move_popup_selection(&mut input.popup, 1, POPUP_WINDOW_INPUT);
-                        }
-                        KeyCode::PageUp if popup_open => {
-                            move_popup_selection(&mut input.popup, -4, POPUP_WINDOW_INPUT);
-                        }
-                        KeyCode::PageDown if popup_open => {
-                            move_popup_selection(&mut input.popup, 4, POPUP_WINDOW_INPUT);
-                        }
-                        KeyCode::Enter if popup_open => {
-                            accept_at_popup(&mut input.text, &mut input.cursor, &mut input.popup);
-                            edited = true;
-                        }
-                        KeyCode::Enter => {
-                            let trimmed = input.text.trim().to_string();
-                            if !trimmed.is_empty() {
-                                break trimmed;
-                            }
-                        }
-                        KeyCode::Backspace => {
-                            if input.cursor > 0 {
-                                input.cursor -= 1;
-                                remove_char_at(&mut input.text, input.cursor);
+                            KeyCode::Tab if popup_open => {
+                                accept_at_popup(
+                                    &mut input.text,
+                                    &mut input.cursor,
+                                    &mut input.popup,
+                                );
                                 edited = true;
                             }
-                        }
-                        KeyCode::Delete => {
-                            if input.cursor < input.text.chars().count() {
-                                remove_char_at(&mut input.text, input.cursor);
+                            KeyCode::BackTab if popup_open => {
+                                move_popup_selection(&mut input.popup, -1, POPUP_WINDOW_INPUT);
+                            }
+                            KeyCode::Up if popup_open => {
+                                move_popup_selection(&mut input.popup, -1, POPUP_WINDOW_INPUT);
+                            }
+                            KeyCode::Down if popup_open => {
+                                move_popup_selection(&mut input.popup, 1, POPUP_WINDOW_INPUT);
+                            }
+                            KeyCode::PageUp if popup_open => {
+                                move_popup_selection(&mut input.popup, -4, POPUP_WINDOW_INPUT);
+                            }
+                            KeyCode::PageDown if popup_open => {
+                                move_popup_selection(&mut input.popup, 4, POPUP_WINDOW_INPUT);
+                            }
+                            KeyCode::Enter if popup_open => {
+                                accept_at_popup(
+                                    &mut input.text,
+                                    &mut input.cursor,
+                                    &mut input.popup,
+                                );
                                 edited = true;
                             }
+                            KeyCode::Enter => {
+                                let trimmed = input.text.trim().to_string();
+                                if !trimmed.is_empty() {
+                                    break trimmed;
+                                }
+                            }
+                            KeyCode::Backspace => {
+                                if input.cursor > 0 {
+                                    input.cursor -= 1;
+                                    remove_char_at(&mut input.text, input.cursor);
+                                    edited = true;
+                                }
+                            }
+                            KeyCode::Delete => {
+                                if input.cursor < input.text.chars().count() {
+                                    remove_char_at(&mut input.text, input.cursor);
+                                    edited = true;
+                                }
+                            }
+                            KeyCode::Left => {
+                                input.cursor = input.cursor.saturating_sub(1);
+                                edited = true;
+                            }
+                            KeyCode::Right => {
+                                if input.cursor < input.text.chars().count() {
+                                    input.cursor += 1;
+                                }
+                                edited = true;
+                            }
+                            KeyCode::Home => input.cursor = 0,
+                            KeyCode::End => input.cursor = input.text.chars().count(),
+                            KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                insert_char_at(&mut input.text, input.cursor, ch);
+                                input.cursor += 1;
+                                edited = true;
+                            }
+                            _ => {}
                         }
-                        KeyCode::Left => {
-                            input.cursor = input.cursor.saturating_sub(1);
-                            edited = true;
+                        if edited {
+                            refresh_at_popup(
+                                &input.text,
+                                input.cursor,
+                                &all_candidates,
+                                &mut input.popup,
+                                POPUP_WINDOW_INPUT,
+                            );
                         }
-                        KeyCode::Right => {
-                            if input.cursor < input.text.chars().count() {
+                        if !matches!(key.code, KeyCode::Left | KeyCode::Right) || edited {
+                            let ratio = if input.text.is_empty() {
+                                0.0
+                            } else {
+                                input.cursor as f32 / input.text.chars().count() as f32
+                            };
+                            vex.on_keystroke(ratio);
+                        }
+                    }
+                    Some(Event::Paste(text)) => {
+                        input.popup = AtPopupState::default();
+                        for ch in text.chars() {
+                            if ch != '\r' {
+                                insert_char_at(&mut input.text, input.cursor, ch);
                                 input.cursor += 1;
                             }
-                            edited = true;
                         }
-                        KeyCode::Home => input.cursor = 0,
-                        KeyCode::End => input.cursor = input.text.chars().count(),
-                        KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                            insert_char_at(&mut input.text, input.cursor, ch);
-                            input.cursor += 1;
-                            edited = true;
-                        }
-                        _ => {}
-                    }
-                    if edited {
                         refresh_at_popup(
                             &input.text,
                             input.cursor,
@@ -481,8 +506,6 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
                             &mut input.popup,
                             POPUP_WINDOW_INPUT,
                         );
-                    }
-                    if !matches!(key.code, KeyCode::Left | KeyCode::Right) || edited {
                         let ratio = if input.text.is_empty() {
                             0.0
                         } else {
@@ -490,70 +513,84 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
                         };
                         vex.on_keystroke(ratio);
                     }
+                    _ => {}
                 }
-                Some(Event::Paste(text)) => {
-                    input.popup = AtPopupState::default();
-                    for ch in text.chars() {
-                        if ch != '\r' {
-                            insert_char_at(&mut input.text, input.cursor, ch);
-                            input.cursor += 1;
-                        }
-                    }
-                    refresh_at_popup(
-                        &input.text,
-                        input.cursor,
-                        &all_candidates,
-                        &mut input.popup,
-                        POPUP_WINDOW_INPUT,
-                    );
-                    let ratio = if input.text.is_empty() {
-                        0.0
-                    } else {
-                        input.cursor as f32 / input.text.chars().count() as f32
-                    };
-                    vex.on_keystroke(ratio);
+            }
+        };
+
+        input.text.clear();
+        input.cursor = 0;
+        input.popup = AtPopupState::default();
+
+        let handle = agent.start_run(RunRequest {
+            prompt: prompt_text.clone(),
+            model_override: options.model_override.clone(),
+            confirm_mode_override: options.confirm_mode_override,
+            prior_turns: history.clone(),
+        });
+
+        let outcome = drive_working_phase(
+            &mut term,
+            handle,
+            prompt_text.clone(),
+            &mut vex,
+            pal,
+            theme,
+            &all_candidates,
+            &known_mentions,
+        )
+        .await;
+        let width = InlineTerminal::terminal_size().0;
+
+        match outcome {
+            WorkingOutcome::Completed(card) => {
+                let lines = summary_lines(&card, width);
+                term.commit_lines(&lines)?;
+                history.push((prompt_text, format_turn_summary(&card)));
+                if history.len() > 6 {
+                    let excess = history.len() - 6;
+                    history.drain(..excess);
                 }
-                _ => {}
+            }
+            WorkingOutcome::Cancelled => {
+                let lines = error_summary_lines("Cancelled.", width);
+                term.commit_lines(&lines)?;
+            }
+            WorkingOutcome::Error(msg) => {
+                let lines = error_summary_lines(&msg, width);
+                term.commit_lines(&lines)?;
             }
         }
-    };
 
-    let agent = InProcessAgent::new(config);
-    let handle = agent.start_run(RunRequest {
-        prompt: prompt_text.clone(),
-        model_override: options.model_override,
-        confirm_mode_override: options.confirm_mode_override,
-    });
+        input.is_followup = true;
+        vex.set_confirm_bias(ConfirmBias::Neutral, pal);
+        vex.steer_mood(MascotMood::Idle, pal);
+    }
+}
 
-    let outcome = drive_working_phase(
-        &mut term,
-        handle,
-        prompt_text,
-        &mut vex,
-        pal,
-        theme,
-        all_candidates,
-        known_mentions,
-    )
-    .await;
-    let width = InlineTerminal::terminal_size().0;
-
-    match outcome {
-        WorkingOutcome::Completed(card) => {
-            let lines = summary_lines(&card, width);
-            term.commit_and_collapse(&lines)?;
-        }
-        WorkingOutcome::Cancelled => {
-            let lines = error_summary_lines("Cancelled.", width);
-            term.commit_and_collapse(&lines)?;
-        }
-        WorkingOutcome::Error(msg) => {
-            let lines = error_summary_lines(&msg, width);
-            term.commit_and_collapse(&lines)?;
+fn format_turn_summary(card: &SummaryCard) -> String {
+    let mut parts = Vec::new();
+    let summary = card.summary.trim();
+    if !summary.is_empty() {
+        parts.push(summary.to_string());
+    }
+    for d in card.details.iter().take(3) {
+        let dt = d.trim();
+        if !dt.is_empty() {
+            parts.push(format!("- {dt}"));
         }
     }
-
-    Ok(())
+    if let Some(next) = card.next_step.as_deref().map(str::trim)
+        && !next.is_empty()
+    {
+        parts.push(format!("Next: {next}"));
+    }
+    let joined = parts.join("\n");
+    if joined.chars().count() > 800 {
+        joined.chars().take(800).collect()
+    } else {
+        joined
+    }
 }
 
 async fn run_update_prompt(
@@ -682,14 +719,14 @@ async fn drive_working_phase(
     vex: &mut VexEngine,
     pal: FxPalette,
     theme: Theme,
-    all_candidates: Vec<AtCandidate>,
-    known_mentions: Vec<String>,
+    all_candidates: &[AtCandidate],
+    known_mentions: &[String],
 ) -> WorkingOutcome {
     let started = Instant::now();
     let mut last_frame = Instant::now();
     let mut view = WorkingView::new(prompt);
-    view.known_mentions = known_mentions;
-    let mut pending_confirm: Option<(usize, ConfirmView)> = None;
+    view.known_mentions = known_mentions.to_vec();
+    let mut pending_confirm_id: Option<usize> = None;
 
     vex.set_mood(MascotMood::Thinking, pal);
     view.time = vex.time;
@@ -721,11 +758,8 @@ async fn drive_working_phase(
                     view.todos = items;
                     vex.notify_todo();
                 }
-                AgentEvent::TextDelta(chunk) => {
+                AgentEvent::TextDelta(_chunk) => {
                     view.thinking_active = false;
-                    if !chunk.trim().is_empty() {
-                        view.thinking.push_str(&chunk);
-                    }
                 }
                 AgentEvent::QueueUpdated(items) => {
                     view.queued = items;
@@ -759,6 +793,8 @@ async fn drive_working_phase(
                     intent,
                     command,
                 } => {
+                    view.thinking_active = false;
+                    view.thinking.clear();
                     if let Some(existing) = view.steps.iter_mut().find(|s| s.id == id) {
                         existing.tool = tool;
                         existing.intent = intent;
@@ -811,18 +847,12 @@ async fn drive_working_phase(
                     diff_preview,
                 } => {
                     vex.set_mood(MascotMood::Confirm, pal);
-                    pending_confirm = Some((
-                        id,
-                        ConfirmView {
-                            intent,
-                            command,
-                            diff_preview,
-                            show_command: false,
-                            risk,
-                            tick: (vex.time / SPINNER_DIV) as u64,
-                            time: vex.time,
-                        },
-                    ));
+                    vex.set_confirm_bias(ConfirmBias::Approve, pal);
+                    pending_confirm_id = Some(id);
+                    let mut cf = ConfirmView::new(intent, command, risk, diff_preview);
+                    cf.tick = (vex.time / SPINNER_DIV) as u64;
+                    cf.time = vex.time;
+                    view.pending_confirm = Some(cf);
                 }
                 AgentEvent::Completed(card) => {
                     vex.set_mood(MascotMood::Celebrate, pal);
@@ -838,7 +868,7 @@ async fn drive_working_phase(
             }
         }
 
-        if pending_confirm.is_none() {
+        if view.pending_confirm.is_none() {
             let running_tool = view
                 .steps
                 .iter()
@@ -863,32 +893,161 @@ async fn drive_working_phase(
             }
         }
 
-        if let Some((step_id, confirm)) = pending_confirm.as_mut() {
-            confirm.tick = (vex.time / SPINNER_DIV) as u64;
-            confirm.time = vex.time;
-            draw_confirm(term, confirm, vex, theme);
-            match poll_key(Duration::from_millis(TICK_MS)) {
-                Ok(Some(k)) => match k.code {
-                    KeyCode::Char('y') | KeyCode::Char('Y') => {
-                        let id = *step_id;
-                        pending_confirm = None;
-                        let _ = handle.confirm_tx.send((id, ConfirmDecision::Allow));
+        if view.pending_confirm.is_some() {
+            if let Some(cf) = view.pending_confirm.as_mut() {
+                cf.tick = (vex.time / SPINNER_DIV) as u64;
+                cf.time = vex.time;
+            }
+            draw_working(term, &view, vex, theme);
+            match poll_event(Duration::from_millis(TICK_MS)) {
+                Ok(Some(Event::Key(k))) if k.kind == KeyEventKind::Press => {
+                    let guiding = view.pending_confirm.as_ref().is_some_and(|c| c.guiding);
+                    if guiding {
+                        let mut submit_guide = false;
+                        let mut exit_guide = false;
+                        let mut edited = false;
+                        if let Some(cf) = view.pending_confirm.as_mut() {
+                            match k.code {
+                                KeyCode::Enter => {
+                                    if !cf.guide_input.trim().is_empty() {
+                                        submit_guide = true;
+                                    }
+                                }
+                                KeyCode::Esc => {
+                                    cf.guiding = false;
+                                    cf.guide_input.clear();
+                                    cf.guide_cursor = 0;
+                                    exit_guide = true;
+                                }
+                                KeyCode::Backspace => {
+                                    if cf.guide_cursor > 0 {
+                                        cf.guide_cursor -= 1;
+                                        remove_char_at(&mut cf.guide_input, cf.guide_cursor);
+                                        edited = true;
+                                    }
+                                }
+                                KeyCode::Delete => {
+                                    if cf.guide_cursor < cf.guide_input.chars().count() {
+                                        remove_char_at(&mut cf.guide_input, cf.guide_cursor);
+                                        edited = true;
+                                    }
+                                }
+                                KeyCode::Left => {
+                                    cf.guide_cursor = cf.guide_cursor.saturating_sub(1);
+                                }
+                                KeyCode::Right => {
+                                    if cf.guide_cursor < cf.guide_input.chars().count() {
+                                        cf.guide_cursor += 1;
+                                    }
+                                }
+                                KeyCode::Home => cf.guide_cursor = 0,
+                                KeyCode::End => cf.guide_cursor = cf.guide_input.chars().count(),
+                                KeyCode::Char(ch)
+                                    if !k.modifiers.contains(KeyModifiers::CONTROL) =>
+                                {
+                                    insert_char_at(&mut cf.guide_input, cf.guide_cursor, ch);
+                                    cf.guide_cursor += 1;
+                                    edited = true;
+                                }
+                                KeyCode::Char('c')
+                                    if k.modifiers.contains(KeyModifiers::CONTROL) =>
+                                {
+                                    handle.cancel.cancel();
+                                    return WorkingOutcome::Cancelled;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if submit_guide {
+                            let note = view
+                                .pending_confirm
+                                .as_ref()
+                                .map(|c| c.guide_input.trim().to_string())
+                                .unwrap_or_default();
+                            if let Some(id) = pending_confirm_id.take() {
+                                let _ = handle.confirm_tx.send((id, ConfirmDecision::Guide(note)));
+                            }
+                            view.pending_confirm = None;
+                            vex.set_confirm_bias(ConfirmBias::Neutral, pal);
+                        } else if exit_guide {
+                            let bias = view
+                                .pending_confirm
+                                .as_ref()
+                                .map(|c| ConfirmBias::from(c.selected))
+                                .unwrap_or(ConfirmBias::Neutral);
+                            vex.set_confirm_bias(bias, pal);
+                        } else if edited && let Some(cf) = view.pending_confirm.as_ref() {
+                            let ratio = if cf.guide_input.is_empty() {
+                                0.0
+                            } else {
+                                cf.guide_cursor as f32 / cf.guide_input.chars().count() as f32
+                            };
+                            vex.on_keystroke(ratio);
+                        }
+                    } else {
+                        let mut decision: Option<ConfirmDecision> = None;
+                        if let Some(cf) = view.pending_confirm.as_mut() {
+                            match k.code {
+                                KeyCode::Left | KeyCode::Up | KeyCode::BackTab => {
+                                    cf.selected = cf.selected.prev();
+                                    vex.set_confirm_bias(ConfirmBias::from(cf.selected), pal);
+                                }
+                                KeyCode::Right | KeyCode::Down | KeyCode::Tab => {
+                                    cf.selected = cf.selected.next();
+                                    vex.set_confirm_bias(ConfirmBias::from(cf.selected), pal);
+                                }
+                                KeyCode::Enter => match cf.selected {
+                                    ConfirmChoice::Yes => {
+                                        decision = Some(ConfirmDecision::Allow);
+                                    }
+                                    ConfirmChoice::Guide => {
+                                        cf.guiding = true;
+                                        cf.guide_input.clear();
+                                        cf.guide_cursor = 0;
+                                        vex.set_confirm_bias(ConfirmBias::Guide, pal);
+                                    }
+                                    ConfirmChoice::Cancel => {
+                                        decision = Some(ConfirmDecision::Deny);
+                                    }
+                                },
+                                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                                    decision = Some(ConfirmDecision::Allow);
+                                }
+                                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                                    decision = Some(ConfirmDecision::Deny);
+                                }
+                                KeyCode::Char('c')
+                                    if k.modifiers.contains(KeyModifiers::CONTROL) =>
+                                {
+                                    handle.cancel.cancel();
+                                    return WorkingOutcome::Cancelled;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(dec) = decision {
+                            if let Some(id) = pending_confirm_id.take() {
+                                let _ = handle.confirm_tx.send((id, dec));
+                            }
+                            view.pending_confirm = None;
+                            vex.set_confirm_bias(ConfirmBias::Neutral, pal);
+                        }
                     }
-                    KeyCode::Char('s') | KeyCode::Char('S') => {
-                        confirm.show_command = !confirm.show_command;
+                }
+                Ok(Some(Event::Paste(text))) => {
+                    if let Some(cf) = view.pending_confirm.as_mut()
+                        && cf.guiding
+                    {
+                        for ch in text.chars() {
+                            if ch != '\r' && ch != '\n' {
+                                insert_char_at(&mut cf.guide_input, cf.guide_cursor, ch);
+                                cf.guide_cursor += 1;
+                            }
+                        }
                     }
-                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                        let id = *step_id;
-                        pending_confirm = None;
-                        let _ = handle.confirm_tx.send((id, ConfirmDecision::Deny));
-                    }
-                    KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
-                        handle.cancel.cancel();
-                        return WorkingOutcome::Cancelled;
-                    }
-                    _ => {}
-                },
+                }
                 Ok(None) => {}
+                Ok(_) => {}
                 Err(_) => return WorkingOutcome::Error("terminal input error".to_string()),
             }
             continue;
@@ -1046,7 +1205,7 @@ async fn drive_working_phase(
                     refresh_at_popup(
                         &view.composer,
                         view.composer_cursor,
-                        &all_candidates,
+                        all_candidates,
                         &mut view.composer_popup,
                         POPUP_WINDOW_WORKING,
                     );
@@ -1068,7 +1227,7 @@ async fn drive_working_phase(
                 refresh_at_popup(
                     &view.composer,
                     view.composer_cursor,
-                    &all_candidates,
+                    all_candidates,
                     &mut view.composer_popup,
                     POPUP_WINDOW_WORKING,
                 );
@@ -1112,31 +1271,6 @@ fn draw_working(term: &mut InlineTerminal, view: &WorkingView, vex: &mut VexEngi
     let v = view.clone();
     let _ = term.draw(h, cursor_pos, |buf| {
         render_working(buf.area, buf, &v, vex, theme);
-    });
-}
-
-fn draw_confirm(
-    term: &mut InlineTerminal,
-    confirm: &ConfirmView,
-    vex: &mut VexEngine,
-    theme: Theme,
-) {
-    let (term_w, term_rows) = InlineTerminal::terminal_size();
-    let tier = tier_for_width(term_w);
-    let min_h = match tier {
-        MascotTier::Full => 12,
-        MascotTier::Compact => 6,
-        MascotTier::Hidden => 3,
-    };
-    let base_h = if confirm.show_command {
-        if confirm.diff_preview.is_some() { 6 } else { 5 }
-    } else {
-        4
-    };
-    let h = base_h.max(min_h).min(term_rows.saturating_sub(2).max(3));
-    let c = confirm.clone();
-    let _ = term.draw(h, None, |buf| {
-        render_confirm(buf.area, buf, &c, vex, theme);
     });
 }
 

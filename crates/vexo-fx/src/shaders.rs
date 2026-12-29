@@ -64,14 +64,22 @@ pub fn rail_style(
     mood: MascotMood,
     palette: FxPalette,
 ) -> Style {
+    rail_style_on(row, total_rows, time, mood, palette, Color::Reset)
+}
+
+pub fn rail_style_on(
+    row: u16,
+    total_rows: u16,
+    time: f32,
+    mood: MascotMood,
+    palette: FxPalette,
+    bg: Color,
+) -> Style {
     let col = rail_color(row, total_rows, time, mood, palette);
     if row == ((time * 2.0) as u16) % total_rows.max(1) {
-        Style::default()
-            .fg(col)
-            .bg(Color::Reset)
-            .add_modifier(Modifier::BOLD)
+        Style::default().fg(col).bg(bg).add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(col).bg(Color::Reset)
+        Style::default().fg(col).bg(bg)
     }
 }
 
@@ -99,15 +107,26 @@ pub fn shimmer_text(
         let d = (idx as f32 - sweep).abs();
         let boost = (-(d * d) / 1.8).exp();
         let col = base.lerp(Rgba::WHITE, boost * 0.88).to_color();
-        let mut st = Style::default().fg(col).bg(Color::Reset);
+        let px = pos.0 + used as u16;
+        let cell_bg = if px < buf.area.x + buf.area.width && pos.1 < buf.area.y + buf.area.height {
+            buf[(px, pos.1)].bg
+        } else {
+            Color::Reset
+        };
+        let mut st = Style::default().fg(col).bg(cell_bg);
         if bold {
             st = st.add_modifier(Modifier::BOLD);
         }
         let mut b = [0u8; 4];
         let s = ch.encode_utf8(&mut b);
-        buf.set_stringn(pos.0 + used as u16, pos.1, s, cw, st);
+        buf.set_stringn(px, pos.1, s, cw, st);
         used += cw;
     }
+}
+
+pub fn blend_aurora(a: [Rgba; 3], b: [Rgba; 3], t: f32) -> [Rgba; 3] {
+    let k = t.clamp(0.0, 1.0);
+    [a[0].lerp(b[0], k), a[1].lerp(b[1], k), a[2].lerp(b[2], k)]
 }
 
 pub fn aurora_text(
@@ -119,9 +138,25 @@ pub fn aurora_text(
     time: f32,
     bold: bool,
 ) {
+    aurora_text_faded(buf, pos, text, max_w, stops, time, bold, stops[0], 1.0);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn aurora_text_faded(
+    buf: &mut Buffer,
+    pos: (u16, u16),
+    text: &str,
+    max_w: usize,
+    stops: [Rgba; 3],
+    time: f32,
+    bold: bool,
+    fade_base: Rgba,
+    visibility: f32,
+) {
     if max_w == 0 || text.is_empty() {
         return;
     }
+    let v = visibility.clamp(0.0, 1.0);
     let actual_len = text.chars().count().min(max_w).max(1) as f32;
     let glint = ((time * 0.40) % 1.9) * (actual_len + 1.6) - 0.8;
     let freq = (2.5 / actual_len).clamp(0.45, 1.25);
@@ -136,14 +171,21 @@ pub fn aurora_text(
         let base = grad3_pingpong(stops[0], stops[1], stops[2], wave);
         let d = (fi - glint).abs();
         let spark = (-(d * d) / 1.35).exp() * 0.78;
-        let col = base.lerp(Rgba::WHITE, spark).to_color();
-        let mut st = Style::default().fg(col).bg(Color::Reset);
-        if bold {
+        let col = base.lerp(Rgba::WHITE, spark);
+        let faded = fade_base.lerp(col, v).to_color();
+        let px = pos.0 + used as u16;
+        let cell_bg = if px < buf.area.x + buf.area.width && pos.1 < buf.area.y + buf.area.height {
+            buf[(px, pos.1)].bg
+        } else {
+            Color::Reset
+        };
+        let mut st = Style::default().fg(faded).bg(cell_bg);
+        if bold && v >= 0.40 {
             st = st.add_modifier(Modifier::BOLD);
         }
         let mut b = [0u8; 4];
         let s = ch.encode_utf8(&mut b);
-        buf.set_stringn(pos.0 + used as u16, pos.1, s, cw, st);
+        buf.set_stringn(px, pos.1, s, cw, st);
         used += cw;
     }
 }
@@ -182,11 +224,17 @@ pub fn render_gradient_progress_bar(
         } else {
             ("─", palette.rail_dim)
         };
-        let mut st = Style::default().fg(col.to_color()).bg(Color::Reset);
+        let px = pos.0 + i as u16;
+        let cell_bg = if px < buf.area.x + buf.area.width && pos.1 < buf.area.y + buf.area.height {
+            buf[(px, pos.1)].bg
+        } else {
+            Color::Reset
+        };
+        let mut st = Style::default().fg(col.to_color()).bg(cell_bg);
         if i <= filled && (i < filled || partial || (done_c == total && total > 0)) {
             st = st.add_modifier(Modifier::BOLD);
         }
-        buf.set_stringn(pos.0 + i as u16, pos.1, sym, 1, st);
+        buf.set_stringn(px, pos.1, sym, 1, st);
     }
 }
 

@@ -289,6 +289,10 @@ impl ParticleSystem {
     }
 
     pub fn render_back(&self, canvas: &mut SubpixelCanvas) {
+        self.render_back_at(0, 0, canvas);
+    }
+
+    pub fn render_back_at(&self, ox: i32, oy: i32, canvas: &mut SubpixelCanvas) {
         for p in &self.particles {
             let t = (p.age / p.life).clamp(0.0, 1.0);
             match p.kind {
@@ -301,8 +305,8 @@ impl ParticleSystem {
                     if alpha > 0.06 && r > 0 {
                         let faded_col = p.color.scale_rgb(0.28 + 0.52 * fade).with_alpha(alpha);
                         canvas.stroke_pixel_ring(
-                            p.x.round() as i32,
-                            p.y.round() as i32,
+                            ox + p.x.round() as i32,
+                            oy + p.y.round() as i32,
                             r,
                             faded_col,
                         );
@@ -310,8 +314,8 @@ impl ParticleSystem {
                 }
                 ParticleKind::Rain { length } => {
                     let alpha = (1.0 - t * 0.55).clamp(0.0, 1.0) * p.color.a;
-                    let x = p.x.round() as i32;
-                    let y_head = p.y.round() as i32;
+                    let x = ox + p.x.round() as i32;
+                    let y_head = oy + p.y.round() as i32;
                     let len = (length.round() as i32).max(1);
                     if alpha > 0.08 {
                         canvas.blend_px(x, y_head, p.color.with_alpha(alpha.clamp(0.0, 1.0)));
@@ -341,6 +345,10 @@ impl ParticleSystem {
     }
 
     pub fn render_front_canvas(&self, canvas: &mut SubpixelCanvas) {
+        self.render_front_at(0, 0, canvas);
+    }
+
+    pub fn render_front_at(&self, ox: i32, oy: i32, canvas: &mut SubpixelCanvas) {
         for p in &self.particles {
             let t = (p.age / p.life).clamp(0.0, 1.0);
             match p.kind {
@@ -348,11 +356,11 @@ impl ParticleSystem {
                     let life_fade = (1.0 - t).powf(1.1);
                     let alpha = life_fade.clamp(0.0, 1.0);
                     let hot = Rgba::WHITE.lerp(p.color, (1.0 - heat).clamp(0.0, 1.0));
-                    let x = p.x.round() as i32;
-                    let y = p.y.round() as i32;
+                    let x = ox + p.x.round() as i32;
+                    let y = oy + p.y.round() as i32;
                     // Crisp 1px bright pixel + tiny trailing pixel along velocity
-                    let tx = (p.x - p.vx * 0.032).round() as i32;
-                    let ty = (p.y - p.vy * 0.032).round() as i32;
+                    let tx = ox + (p.x - p.vx * 0.032).round() as i32;
+                    let ty = oy + (p.y - p.vy * 0.032).round() as i32;
                     if (tx != x || ty != y) && alpha > 0.25 {
                         canvas.blend_px(
                             tx,
@@ -368,16 +376,16 @@ impl ParticleSystem {
                     let alpha = ((1.0 - t).sin() * 0.9).clamp(0.0, 1.0) * p.color.a;
                     if alpha > 0.1 {
                         canvas.blend_px(
-                            p.x.round() as i32,
-                            p.y.round() as i32,
+                            ox + p.x.round() as i32,
+                            oy + p.y.round() as i32,
                             p.color.with_alpha(alpha),
                         );
                     }
                 }
                 ParticleKind::PixelStar { size } => {
                     let alpha = ((1.0 - t) * 1.15).clamp(0.0, 1.0);
-                    let x = p.x.round() as i32;
-                    let y = p.y.round() as i32;
+                    let x = ox + p.x.round() as i32;
+                    let y = oy + p.y.round() as i32;
                     let col = p.color.lerp(Rgba::WHITE, 0.35).with_alpha(alpha);
                     canvas.set_px(x, y, col);
                     if size >= 1 && t < 0.55 {
@@ -392,8 +400,8 @@ impl ParticleSystem {
                 ParticleKind::Smoke => {
                     let alpha = ((1.0 - t) * 0.72).clamp(0.0, 1.0) * p.color.a;
                     if alpha > 0.1 {
-                        let x = p.x.round() as i32;
-                        let y = p.y.round() as i32;
+                        let x = ox + p.x.round() as i32;
+                        let y = oy + p.y.round() as i32;
                         let w = if t > 0.45 { 2 } else { 1 };
                         canvas.blend_px(x, y, p.color.with_alpha(alpha));
                         canvas.blend_px(x + 1, y, p.color.with_alpha(alpha * 0.75));
@@ -430,6 +438,38 @@ impl ParticleSystem {
                     .bg(Color::Reset)
                     .add_modifier(Modifier::BOLD);
                 buf.set_stringn(col as u16, row as u16, glyph, 1, st);
+            }
+        }
+    }
+
+    /// Screen-space overlay text tags that bleed outside a fixed canvas box while preserving cell bg.
+    pub fn render_text_tags_overlay(&self, origin_x: i32, origin_y: i32, buf: &mut Buffer) {
+        let area = buf.area;
+        let min_x = area.x as i32;
+        let min_y = area.y as i32;
+        let max_x = (area.x + area.width) as i32;
+        let max_y = (area.y + area.height) as i32;
+        for p in &self.particles {
+            if let ParticleKind::TextTag { glyph } = p.kind {
+                let t = (p.age / p.life).clamp(0.0, 1.0);
+                if t > 0.84 {
+                    continue;
+                }
+                let col = origin_x + (p.x / 2.0).round() as i32;
+                let row = origin_y + (p.y / 2.0).floor() as i32;
+                if col < min_x || row < min_y || col >= max_x || row >= max_y {
+                    continue;
+                }
+                let ux = col as u16;
+                let uy = row as u16;
+                let brightness = if t > 0.58 { 0.6 } else { 1.0 };
+                let color = p.color.scale_rgb(brightness).to_color();
+                let existing_bg = buf[(ux, uy)].bg;
+                let st = Style::default()
+                    .fg(color)
+                    .bg(existing_bg)
+                    .add_modifier(Modifier::BOLD);
+                buf.set_stringn(ux, uy, glyph, 1, st);
             }
         }
     }
