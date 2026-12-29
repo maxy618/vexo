@@ -274,9 +274,9 @@ fn probe_builtin_fact(key: &str) -> Option<String> {
                 }
                 let mp = parts[1];
                 let fstype = parts[2];
-                if (home_s.as_ref() == mp || home_s.starts_with(&format!("{mp}/")))
-                    && best.as_ref().is_none_or(|(len, _)| mp.len() > *len)
-                {
+                let matches =
+                    mp == "/" || home_s.as_ref() == mp || home_s.starts_with(&format!("{mp}/"));
+                if matches && best.as_ref().is_none_or(|(len, _)| mp.len() > *len) {
                     best = Some((mp.len(), fstype.to_string()));
                 }
             }
