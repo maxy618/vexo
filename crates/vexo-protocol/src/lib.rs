@@ -6,6 +6,70 @@ use tokio::sync::mpsc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum EffortLevel {
+    Off,
+    Low,
+    #[default]
+    Medium,
+    High,
+    XHigh,
+}
+
+impl EffortLevel {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "disabled" => Some(Self::Off),
+            "low" | "minimal" => Some(Self::Low),
+            "medium" | "med" | "default" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" | "max" => Some(Self::XHigh),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "max",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Low,
+            Self::Low => Self::Medium,
+            Self::Medium => Self::High,
+            Self::High => Self::XHigh,
+            Self::XHigh => Self::Off,
+        }
+    }
+
+    pub fn all() -> &'static [EffortLevel] {
+        &[
+            EffortLevel::Off,
+            EffortLevel::Low,
+            EffortLevel::Medium,
+            EffortLevel::High,
+            EffortLevel::XHigh,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ConfirmMode {
     #[default]
     Auto,
@@ -17,9 +81,33 @@ impl ConfirmMode {
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "auto" => Some(Self::Auto),
-            "all" => Some(Self::All),
-            "none" => Some(Self::None),
+            "all" | "safe" => Some(Self::All),
+            "none" | "turbo" => Some(Self::None),
             _ => None,
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::All => "safe",
+            Self::None => "turbo",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto (smart)",
+            Self::All => "safe (confirm all)",
+            Self::None => "turbo (no prompts)",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::All,
+            Self::All => Self::None,
+            Self::None => Self::Auto,
         }
     }
 }
@@ -108,6 +196,16 @@ pub struct TodoItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    pub path: String,
+    pub added: usize,
+    pub removed: usize,
+    pub created: bool,
+    #[serde(default)]
+    pub diff_lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SummaryCard {
     pub summary: String,
     pub details: Vec<String>,
@@ -118,6 +216,10 @@ pub struct SummaryCard {
     pub trace_id: i64,
     #[serde(default)]
     pub ctx_saved_bytes: usize,
+    #[serde(default)]
+    pub file_changes: Vec<FileChange>,
+    #[serde(default)]
+    pub undo_session_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,6 +303,7 @@ pub struct RunRequest {
     pub prompt: String,
     pub model_override: Option<String>,
     pub confirm_mode_override: Option<ConfirmMode>,
+    pub effort_override: Option<EffortLevel>,
     pub prior_turns: Vec<(String, String)>,
 }
 
@@ -240,8 +343,35 @@ pub enum SteeringMessage {
     Queue(String),
     Interrupt(String),
     InterruptQueuedNow,
+    SetEffort(EffortLevel),
+    SetConfirmMode(ConfirmMode),
 }
 
 pub trait AgentTransport: Send + Sync {
     fn start_run(&self, request: RunRequest) -> RunHandle;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effort_and_confirm_mode_cycle_and_parse() {
+        assert_eq!(EffortLevel::parse("med"), Some(EffortLevel::Medium));
+        assert_eq!(EffortLevel::parse("none"), Some(EffortLevel::Off));
+        assert_eq!(EffortLevel::parse("max"), Some(EffortLevel::XHigh));
+        assert_eq!(EffortLevel::XHigh.next(), EffortLevel::Off);
+        assert_eq!(EffortLevel::Off.short_label(), "off");
+        assert_eq!(EffortLevel::Medium.short_label(), "medium");
+        assert_eq!(EffortLevel::XHigh.short_label(), "max");
+
+        assert_eq!(ConfirmMode::parse("safe"), Some(ConfirmMode::All));
+        assert_eq!(ConfirmMode::parse("turbo"), Some(ConfirmMode::None));
+        assert_eq!(ConfirmMode::Auto.short_label(), "auto");
+        assert_eq!(ConfirmMode::All.short_label(), "safe");
+        assert_eq!(ConfirmMode::None.short_label(), "turbo");
+        assert_eq!(ConfirmMode::Auto.next(), ConfirmMode::All);
+        assert_eq!(ConfirmMode::All.next(), ConfirmMode::None);
+        assert_eq!(ConfirmMode::None.next(), ConfirmMode::Auto);
+    }
 }

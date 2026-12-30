@@ -19,6 +19,7 @@ pub struct AgentWatchdog {
     last_nudge_turn: Option<usize>,
     todo_stuck_turns: HashMap<String, usize>,
     active_todo_id: Option<String>,
+    turns_since_mutation: usize,
 }
 
 impl AgentWatchdog {
@@ -55,10 +56,16 @@ impl AgentWatchdog {
         let mut fp_this_turn: Option<String> = None;
         let mut any_failed = false;
         let mut edit_failed = false;
+        let mut had_mutation = false;
 
         for s in turn_steps {
             if s.tool == "todo" {
                 continue;
+            }
+            if let Some(cmd) = s.command.as_deref()
+                && (cmd.starts_with("edit ") || cmd.starts_with("config_set "))
+            {
+                had_mutation = true;
             }
             if !s.ok {
                 any_failed = true;
@@ -76,6 +83,11 @@ impl AgentWatchdog {
             if fp_this_turn.is_none() || (s.tool == "file" && edit_failed) {
                 fp_this_turn = Some(fp);
             }
+        }
+        if had_mutation || has_web {
+            self.turns_since_mutation = 0;
+        } else {
+            self.turns_since_mutation += 1;
         }
 
         let Some(fp) = fp_this_turn else {
@@ -190,6 +202,13 @@ impl AgentWatchdog {
             let msg = format!(
                 "REALITY CHECK: You spent {spent} turns stuck on todo '{title}' while {other} other checklist items remain untouched. Leave this item pending/blocked for now, complete the other items first, then come back."
             );
+            return WatchdogAction::RealityCheck(msg);
+        }
+
+        if turn >= 4 && self.turns_since_mutation >= 5 {
+            self.last_nudge_turn = Some(turn);
+            self.turns_since_mutation = 0;
+            let msg = "REALITY CHECK: You have spent prolonged turns probing without editing files. Stop trial-and-error probing: check search_system(mode='docs_local', query=...) or web_search(deep=true) for unfamiliar APIs, then apply edits and run verification.".to_string();
             return WatchdogAction::RealityCheck(msg);
         }
 
@@ -422,6 +441,33 @@ mod tests {
                 assert!(msg.contains("no new progress"));
             }
             other => panic!("expected non-failing loop RealityCheck, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fires_reality_check_after_prolonged_probing_without_edits() {
+        let mut w = AgentWatchdog::new();
+        let mut steps = Vec::new();
+        let mut hit = None;
+        for turn in 0..7 {
+            let idx = steps.len();
+            steps.push(step(
+                "bash",
+                &format!("python3 -c \"print({turn})\""),
+                true,
+                &format!("out-{turn}"),
+            ));
+            let act = w.inspect_turn(turn, 24, &steps, idx, &[], false, false);
+            if matches!(act, WatchdogAction::RealityCheck(_)) {
+                hit = Some(act);
+                break;
+            }
+        }
+        match hit {
+            Some(WatchdogAction::RealityCheck(msg)) => {
+                assert!(msg.contains("without editing files"), "msg={msg}");
+            }
+            other => panic!("expected probe stagnation RealityCheck, got {other:?}"),
         }
     }
 }

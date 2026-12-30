@@ -10,15 +10,14 @@ pub fn system_prompt() -> String {
     r#"You are vexo, a concise Linux terminal assistant.
 
 Rules:
-1. Never guess files, outputs, syntax, or new OS behavior. Inspect with tools first.
-2. For 2+ steps, use todo or execute python to plan and update progress.
-3. Never stop early. Fix every failed check until verified; stop blocked only with proof.
-4. On unfamiliar errors, new runtimes, or unsure flags, check offline docs via search_system(mode="docs_local", ...) or web_search(deep=true) before guessing.
-5. For small or huge chains, use execute(language='python'|'bash', code=...) with `import vexo` and print concise results. Use ctx_search on ctx_N handles.
-6. Use edit_file (target, symbol, or start_line/end_line), config_set for structured configs, and a 3-7 word intent on every call.
-7. For complex tasks, save criteria in contract() before editing so it runs automatically on finish.
-8. When a skill matches or @skill is mentioned, call skill(action="load", query=...) first; its helper mounts as import vexo_skill in execute.
-9. Call finish alone after verification. Keep summary to 1-2 sentences in the user's language."#
+1. Never guess files, outputs, syntax, or OS behavior. Inspect with tools first.
+2. Batch aggressively: emit parallel read_file/search_system calls in one turn, or run one execute(language='python') chain (`import vexo`) to inspect, patch, and verify in one step.
+3. Skip todo() and contract() on simple lookups or 1-3 file fixes. Use todo() only for 4+ milestone tasks and contract() only for 4+ independent verification criteria.
+4. Never stop early. Fix source code, not existing tests unless explicitly asked. Fix every failed check until verified; stop blocked only with proof. Once verification passes, call finish() immediately without re-reading verified files.
+5. On unfamiliar errors, upgraded runtimes (e.g. Python 3.14+/systemd), or unsure flags, check search_system(mode="docs_local", ...) or web_search(deep=true) before editing or guessing.
+6. Use edit_file (target, symbol, start_line/end_line, or create=true to create/overwrite), config_set for comment-preserving config edits, and a 3-7 word intent. Use ctx_search on ctx_N handles.
+7. Built-in matched skills mount automatically as import vexo_skill in execute. Call skill(action="load") only for another skill.
+8. Call finish alone after verification with a 1-2 sentence summary in the user's language."#
         .to_string()
 }
 
@@ -54,11 +53,11 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "read_terminal",
-                "description": "Read recent terminal buffer or shell history lines.",
+                "description": "Read recent terminal buffer or shell history.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "lines": { "type": "integer", "description": "Trailing lines (10-120)." }
+                        "lines": { "type": "integer" }
                     },
                     "required": []
                 }
@@ -68,13 +67,13 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "search_system",
-                "description": "Find files, grep, inspect Linux configs/units, os_delta causal telemetry, or docs_local offline man/stdlib docs.",
+                "description": "Find files, grep, inspect Linux configs/units, os_delta, or offline docs_local.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "mode": { "type": "string", "enum": ["files", "grep", "system", "os_delta", "docs_local"] },
-                        "query": { "type": "string", "description": "Pattern, subsystem, time window (e.g. 15m/boot), or doc query." },
-                        "path": { "type": "string", "description": "Optional root path or focus filter." },
+                        "query": { "type": "string" },
+                        "path": { "type": "string" },
                         "max_results": { "type": "integer" }
                     },
                     "required": ["mode", "query"]
@@ -85,7 +84,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "Read a text file with line numbers.",
+                "description": "Read file with line numbers, or list directory if path is a directory.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -101,14 +100,14 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "edit_file",
-                "description": "Safe edit by target text, symbol, or line range with syntax check and backup.",
+                "description": "Safe edit by target, symbol, line range, or create=true full write.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "intent": { "type": "string" },
                         "path": { "type": "string" },
-                        "target": { "type": "string", "description": "Existing text to replace." },
-                        "symbol": { "type": "string", "description": "Function/class/struct to replace." },
+                        "target": { "type": "string" },
+                        "symbol": { "type": "string" },
                         "start_line": { "type": "integer" },
                         "end_line": { "type": "integer" },
                         "replacement": { "type": "string" },
@@ -142,7 +141,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "contract",
-                "description": "Save acceptance criteria and check command outside context; verifies on finish().",
+                "description": "Save 4+ acceptance checks for complex tasks; runs on finish().",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -158,12 +157,12 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "skill",
-                "description": "Search, list, or load an executable skill pack (@pptx, @docx, @pdf, Linux ops, or custom).",
+                "description": "Search, list, or load a Linux skill pack (@systemd-ops, @net-debug, @linux-rescue, @sec-audit, @data, @media, custom).",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "action": { "type": "string", "enum": ["load", "search", "list"] },
-                        "query": { "type": "string", "description": "Skill name or keywords." }
+                        "query": { "type": "string" }
                     },
                     "required": ["action"]
                 }
@@ -173,15 +172,15 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "execute",
-                "description": "Code Mode: run Python (`import vexo`) or Bash (`vexo_call`) tool chains. Helpers: read_file, edit_file, patch_config, set_contract, search_system, run_shell, web_search, web_fetch, ctx_ingest, ctx_search, todo, load_skill, inspect_os, docs_local, inspect_image, desktop_map, desktop_act, desktop_screenshot.",
+                "description": "Code Mode: Python (`import vexo`) or Bash (`vexo_call`) chains. Helpers: read_file, list_dir, read_files, edit_file, write_file, patch_config, set_contract, search_system, run_shell, web_search, web_fetch, ctx_ingest, ctx_search, todo, load_skill, inspect_os, docs_local, inspect_image, desktop_map, desktop_act, desktop_screenshot.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "intent": { "type": "string", "description": "3-7 plain words describing goal." },
+                        "intent": { "type": "string" },
                         "language": { "type": "string", "enum": ["python", "bash"] },
-                        "code": { "type": "string", "description": "Script code to run." },
+                        "code": { "type": "string" },
                         "risk": { "type": "string", "enum": ["safe", "caution", "dangerous"] },
-                        "timeout_secs": { "type": "integer", "description": "Timeout 5-120s (default 60)." }
+                        "timeout_secs": { "type": "integer" }
                     },
                     "required": ["intent", "language", "code", "risk"]
                 }
@@ -195,13 +194,9 @@ pub fn tool_definitions() -> Value {
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "intent": { "type": "string", "description": "3-7 plain words describing goal." },
-                        "command": { "type": "string", "description": "Bash command." },
-                        "risk": {
-                            "type": "string",
-                            "enum": ["safe", "caution", "dangerous"],
-                            "description": "Command risk assessment."
-                        }
+                        "intent": { "type": "string" },
+                        "command": { "type": "string" },
+                        "risk": { "type": "string", "enum": ["safe", "caution", "dangerous"] }
                     },
                     "required": ["intent", "command", "risk"]
                 }
@@ -211,14 +206,14 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "desktop",
-                "description": "Inspect Linux desktop GUI via compact AT-SPI2 map (no vision needed), take screenshot, or click/focus/type/launch/move apps.",
+                "description": "AT-SPI2 map, screenshot, or click/focus/type/launch/move apps.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "action": { "type": "string", "enum": ["map", "screenshot", "click", "focus", "type", "launch", "move"] },
-                        "app": { "type": "string", "description": "App or window filter." },
-                        "element_id": { "type": "integer", "description": "Element id from desktop(action='map')." },
-                        "text": { "type": "string", "description": "Text for type action." },
+                        "app": { "type": "string" },
+                        "element_id": { "type": "integer" },
+                        "text": { "type": "string" },
                         "x": { "type": "integer" },
                         "y": { "type": "integer" },
                         "target": { "type": "string", "enum": ["screen", "window"] }
@@ -231,11 +226,11 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "web_search",
-                "description": "Search ArchWiki, man pages, official docs, GitHub, Q&A. deep=true reads top pages.",
+                "description": "Search ArchWiki, official docs, GitHub, Q&A. deep=true reads top pages.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "query": { "type": "string", "description": "Focused keywords or error text." },
+                        "query": { "type": "string" },
                         "deep": { "type": "boolean" },
                         "limit": { "type": "integer" }
                     },
@@ -252,8 +247,8 @@ pub fn tool_definitions() -> Value {
                     "type": "object",
                     "properties": {
                         "url": { "type": "string" },
-                        "query": { "type": "string", "description": "Optional focus keywords for link ranking." },
-                        "depth": { "type": "integer", "description": "1 or 2." }
+                        "query": { "type": "string" },
+                        "depth": { "type": "integer" }
                     },
                     "required": ["url"]
                 }
@@ -268,7 +263,7 @@ pub fn tool_definitions() -> Value {
                     "type": "object",
                     "properties": {
                         "query": { "type": "string" },
-                        "source": { "type": "string", "description": "Optional handle like ctx_1." },
+                        "source": { "type": "string" },
                         "limit": { "type": "integer" }
                     },
                     "required": ["query"]
@@ -279,7 +274,7 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "todo",
-                "description": "Create or update live task checklist for 2+ steps.",
+                "description": "Track checklist for large multi-milestone tasks (4+ steps).",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -304,11 +299,11 @@ pub fn tool_definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "finish",
-                "description": "Finish and show summary card alone after verification.",
+                "description": "Finish with summary card alone after verification.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "summary": { "type": "string", "description": "1-2 direct sentences." },
+                        "summary": { "type": "string" },
                         "details": { "type": "array", "items": { "type": "string" } },
                         "next_step": { "type": "string" }
                     },

@@ -1,14 +1,15 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use futures_util::future::join_all;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use vexo_protocol::{
-    AgentEvent, AgentTransport, CancelFlag, ConfirmDecision, ModelRisk, RiskLevel, RunHandle,
-    RunRequest, SteeringMessage, SummaryCard, TodoItem, TodoStatus, ToolBadge, TraceRecord,
-    TraceStep,
+    AgentEvent, AgentTransport, CancelFlag, ConfirmDecision, ConfirmMode, EffortLevel, FileChange,
+    ModelRisk, RiskLevel, RunHandle, RunRequest, SteeringMessage, SummaryCard, TodoItem,
+    TodoStatus, ToolBadge, TraceRecord, TraceStep,
 };
 
 use crate::code_mode::{self, CodeLanguage, CodeModeContext};
@@ -20,6 +21,7 @@ use crate::desktop::{self, DesktopActRequest};
 use crate::files;
 use crate::host_memory::HostMemory;
 use crate::llm::{self, ChatMessage};
+use crate::local_docs;
 use crate::prompt;
 use crate::safety;
 use crate::skills::SkillRegistry;
@@ -31,7 +33,7 @@ use crate::undo::{PreStepSnapshot, UndoStore};
 use crate::watchdog::{AgentWatchdog, WatchdogAction};
 use crate::web;
 
-const MAX_TOOL_OUTPUT_BYTES: usize = 2048;
+const MAX_TOOL_OUTPUT_BYTES: usize = 4800;
 const FAILURE_RECOVERY_NUDGE: &str = "The previous command or edit failed. Do not stop yet: inspect the error, search ArchWiki or official docs with web_search if syntax or version behavior is unfamiliar, fix the issue, and re-run verification. Only stop if you have concrete proof the environment blocks it.";
 
 pub struct InProcessAgent {
@@ -90,6 +92,8 @@ impl AgentTransport for InProcessAgent {
 pub(crate) fn drain_steering_nonblocking(
     steer_rx: &mut mpsc::UnboundedReceiver<SteeringMessage>,
     queued: &mut Vec<String>,
+    active_effort: &mut EffortLevel,
+    active_confirm_mode: &mut ConfirmMode,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
 ) -> bool {
     let mut interrupted = false;
@@ -110,6 +114,12 @@ pub(crate) fn drain_steering_nonblocking(
             }
             SteeringMessage::InterruptQueuedNow => {
                 interrupted = true;
+            }
+            SteeringMessage::SetEffort(effort) => {
+                *active_effort = effort;
+            }
+            SteeringMessage::SetConfirmMode(mode) => {
+                *active_confirm_mode = mode;
             }
         }
     }
@@ -145,7 +155,9 @@ async fn run_agent_loop(
         .model_override
         .clone()
         .unwrap_or_else(|| config.model.clone());
-    let confirm_mode = request.confirm_mode_override.unwrap_or(config.confirm_mode);
+    let mut active_confirm_mode = request.confirm_mode_override.unwrap_or(config.confirm_mode);
+    let mut active_effort = request.effort_override.unwrap_or(config.effort);
+    let mut file_changes: Vec<FileChange> = Vec::new();
     let api_key = config.resolve_api_key();
     let client = llm::create_http_client()?;
     let tools = prompt::tool_definitions();
@@ -198,11 +210,23 @@ async fn run_agent_loop(
                 });
             }
         } else if auto_matched_skill.is_none() {
+            if let Some(pack) = skill_registry.get(&m.name) {
+                loaded_skills.push(pack.name.clone());
+                let _ = event_tx.send(AgentEvent::SkillLoading {
+                    name: pack.name.clone(),
+                    title: pack.title.clone(),
+                });
+                skill_directives.push_str(&format!(
+                    "\n[Auto-loaded skill: @{} ({}) - {}]\n",
+                    pack.name, pack.title, m.reason
+                ));
+                skill_directives.push_str(&skill_registry.format_loaded_skill(pack, vision_on));
+                let _ = event_tx.send(AgentEvent::SkillLoaded {
+                    name: pack.name.clone(),
+                    title: pack.title.clone(),
+                });
+            }
             auto_matched_skill = Some(m.name.clone());
-            skill_directives.push_str(&format!(
-                "\n[Skill match: @{} ({}) - {}. Call skill(action=\"load\", query=\"{}\") first before acting.]",
-                m.name, m.title, m.reason, m.name
-            ));
         }
     }
     let mut user_msg = if host_line.is_empty() {
@@ -246,11 +270,16 @@ async fn run_agent_loop(
     let mut todo_plan_nudges: usize = 0;
     let mut fail_nudges: usize = 0;
     let mut web_doc_nudges: usize = 0;
-    let mut skill_nudges: usize = 0;
+    let mut reactive_doc_nudges: usize = 0;
     let mut queued_steering: Vec<String> = Vec::new();
     let mut last_turn_failed = false;
     let prompt_looks_actionable = looks_actionable(&request.prompt);
     let prompt_looks_multi_step = looks_multi_step(&request.prompt);
+    let prompt_needs_runtime_docs = prompt_has_runtime_upgrade_signal(&request.prompt);
+    let mut used_docs_lookup = false;
+    let mut auto_docs_seen: HashSet<String> = HashSet::new();
+    let mut auto_docs_injected: usize = 0;
+    let mut private_hint_seen: HashSet<String> = HashSet::new();
 
     for turn in 0..config.max_steps.max(64) {
         let effective_max = watchdog.effective_max_steps(config.max_steps, &todos);
@@ -262,7 +291,13 @@ async fn run_agent_loop(
             return Ok(());
         }
 
-        drain_steering_nonblocking(&mut steer_rx, &mut queued_steering, &event_tx);
+        drain_steering_nonblocking(
+            &mut steer_rx,
+            &mut queued_steering,
+            &mut active_effort,
+            &mut active_confirm_mode,
+            &event_tx,
+        );
         if let Some(user_followup) =
             take_drained_user_message(&mut queued_steering, "[User follow-up]", &event_tx)
         {
@@ -289,6 +324,10 @@ async fn run_agent_loop(
                 turn_model,
                 &messages,
                 &tools,
+                llm::RequestOptions {
+                    provider: &config.provider,
+                    effort: active_effort,
+                },
                 move |chunk| llm::notify_thinking(&tx_stream, chunk),
             );
             let mut stream_fut = std::pin::pin!(stream_fut);
@@ -324,6 +363,12 @@ async fn run_agent_loop(
                                 interrupted_stream = true;
                                 break None;
                             }
+                            Some(SteeringMessage::SetEffort(effort)) => {
+                                active_effort = effort;
+                            }
+                            Some(SteeringMessage::SetConfirmMode(mode)) => {
+                                active_confirm_mode = mode;
+                            }
                             None => {}
                         }
                     }
@@ -355,7 +400,13 @@ async fn run_agent_loop(
         }
 
         if outcome.tool_calls.is_empty() {
-            drain_steering_nonblocking(&mut steer_rx, &mut queued_steering, &event_tx);
+            drain_steering_nonblocking(
+                &mut steer_rx,
+                &mut queued_steering,
+                &mut active_effort,
+                &mut active_confirm_mode,
+                &event_tx,
+            );
             if let Some(user_followup) = take_drained_user_message(
                 &mut queued_steering,
                 "[User interrupted immediately - prioritize this now]",
@@ -436,20 +487,17 @@ async fn run_agent_loop(
             break;
         }
 
-        let reasoning_opt = if outcome.reasoning_content.is_empty() {
-            None
-        } else {
-            Some(outcome.reasoning_content.clone())
-        };
-        messages.push(ChatMessage::assistant(
+        let mut assistant_msg = ChatMessage::assistant(
             if outcome.content.is_empty() {
                 None
             } else {
                 Some(outcome.content.clone())
             },
-            reasoning_opt,
+            None,
             Some(outcome.tool_calls.clone()),
-        ));
+        );
+        assistant_msg.extra_content = outcome.extra_content.clone();
+        messages.push(assistant_msg);
 
         let mut asked_finish: Option<(String, FinishPayload)> = None;
         let mut had_non_finish_tool = false;
@@ -457,18 +505,194 @@ async fn run_agent_loop(
         let mut turn_bad_args = false;
         let mut web_signal_this_turn = false;
         let mut was_interrupted_in_batch = false;
-        let mut call_iter = outcome.tool_calls.into_iter();
-        while let Some(call) = call_iter.next() {
+        let mut call_queue: VecDeque<_> = outcome.tool_calls.into_iter().collect();
+        while !call_queue.is_empty() {
+            let batch_len = contiguous_readonly_batch_len(&call_queue);
+            if batch_len >= 2 {
+                if cancel.is_cancelled() {
+                    let _ = event_tx.send(AgentEvent::Error("Cancelled by user.".to_string()));
+                    return Ok(());
+                }
+                if drain_steering_nonblocking(
+                    &mut steer_rx,
+                    &mut queued_steering,
+                    &mut active_effort,
+                    &mut active_confirm_mode,
+                    &event_tx,
+                ) {
+                    for rem in call_queue.drain(..) {
+                        messages.push(ChatMessage::tool(rem.id, "Interrupted by user follow-up."));
+                    }
+                    was_interrupted_in_batch = true;
+                    break;
+                }
+                let batch: Vec<_> = call_queue.drain(..batch_len).collect();
+                had_non_finish_tool = true;
+                let mut prepared = Vec::with_capacity(batch.len());
+                for call in batch {
+                    step_seq += 1;
+                    let tool_name = call.function.name.clone();
+                    let args = parse_tool_args(&call.function.arguments)
+                        .expect("batch_len guarantees valid args");
+                    prepared.push(prepare_readonly_item(step_seq, call.id, tool_name, args));
+                }
+                for item in &prepared {
+                    let _ = event_tx.send(AgentEvent::StepStarted {
+                        id: item.step_seq,
+                        tool: item.badge,
+                        intent: item.intent.clone(),
+                        command: item.command.clone(),
+                    });
+                }
+                let futs = prepared.into_iter().map(|item| {
+                    let client_ref = &client;
+                    let config_ref = &config;
+                    async move {
+                        let (ok, raw_out) = match item.name.as_str() {
+                            "read_file" => {
+                                if item.path.starts_with("ctx_")
+                                    && !std::path::Path::new(&item.path).exists()
+                                {
+                                    (
+                                        false,
+                                        format!(
+                                            "read_file error: '{}' is a Context Mode FTS5 handle, not a file on disk. Call ctx_search(query=\"...\", source=\"{}\") instead.",
+                                            item.path, item.path
+                                        ),
+                                    )
+                                } else {
+                                    let path_c = item.path.clone();
+                                    let sl = item.start_line;
+                                    let el = item.end_line;
+                                    match tokio::task::spawn_blocking(move || {
+                                        files::read_file_lines(&path_c, sl, el)
+                                    })
+                                    .await
+                                    {
+                                        Ok(Ok(o)) => (true, o),
+                                        Ok(Err(e)) => (false, format!("read_file error: {e}")),
+                                        Err(e) => (false, format!("read_file error: {e}")),
+                                    }
+                                }
+                            }
+                            "search_system" => {
+                                let mode_c = item.mode.clone();
+                                let q_c = item.query.clone();
+                                let path_c = item.search_path.clone();
+                                let mr = item.max_results;
+                                match tokio::task::spawn_blocking(move || {
+                                    sys_search::search_system(
+                                        &mode_c,
+                                        &q_c,
+                                        path_c.as_deref(),
+                                        mr,
+                                    )
+                                })
+                                .await
+                                {
+                                    Ok(Ok(o)) => (true, o),
+                                    Ok(Err(e)) => {
+                                        (false, format!("search_system error: {e}"))
+                                    }
+                                    Err(e) => (false, format!("search_system error: {e}")),
+                                }
+                            }
+                            "web_search" => match web::web_search(
+                                client_ref,
+                                config_ref,
+                                &item.query,
+                                item.deep,
+                                item.limit,
+                            )
+                            .await
+                            {
+                                Ok(outcome) => (true, outcome.corpus),
+                                Err(err) => (false, format!("web_search error: {err}")),
+                            },
+                            "web_fetch" => match web::web_fetch(
+                                client_ref,
+                                &item.url,
+                                item.focus.as_deref(),
+                                item.depth,
+                            )
+                            .await
+                            {
+                                Ok(o) => (true, o),
+                                Err(err) => (false, format!("web_fetch error: {err}")),
+                            },
+                            _ => (false, "unreachable".to_string()),
+                        };
+                        (item, ok, raw_out)
+                    }
+                });
+                let outcomes = join_all(futs).await;
+                for (item, ok, raw_out) in outcomes {
+                    let digested = match item.name.as_str() {
+                        "read_file" => {
+                            let explicit_slice =
+                                item.start_line.is_some() || item.end_line.is_some();
+                            let should_ctx = raw_out.len() > 12_000
+                                && (!explicit_slice || raw_out.len() > 14_000);
+                            if should_ctx {
+                                ctx_store.ingest_if_large(&item.path, &raw_out)?.0
+                            } else {
+                                tools::truncate_tool_output(&raw_out, 14_000)
+                            }
+                        }
+                        "search_system" => {
+                            ctx_store
+                                .ingest_if_large(&format!("search_{}.txt", item.mode), &raw_out)?
+                                .0
+                        }
+                        "web_search" => ctx_store.ingest_if_large("web_search.txt", &raw_out)?.0,
+                        "web_fetch" => ctx_store.ingest_if_large("web_page.txt", &raw_out)?.0,
+                        _ => raw_out.clone(),
+                    };
+                    let preview = tools::first_meaningful_line(&raw_out);
+                    *tool_counts.entry(item.count_key.to_string()).or_default() += 1;
+                    steps.push(TraceStep {
+                        tool: item.count_key.to_string(),
+                        intent: item.intent.clone(),
+                        command: item.command.clone(),
+                        exit_code: if ok { Some(0) } else { Some(1) },
+                        output: raw_out,
+                        ok,
+                    });
+                    let _ = event_tx.send(AgentEvent::StepFinished {
+                        id: item.step_seq,
+                        tool: item.badge,
+                        intent: item.intent,
+                        ok,
+                        preview,
+                    });
+                    if !matches!(item.name.as_str(), "web_search" | "web_fetch")
+                        && looks_like_doc_lookup_signal(&digested)
+                    {
+                        web_signal_this_turn = true;
+                    }
+                    messages.push(ChatMessage::tool(item.call_id, digested));
+                }
+                continue;
+            }
+            let Some(call) = call_queue.pop_front() else {
+                break;
+            };
             if cancel.is_cancelled() {
                 let _ = event_tx.send(AgentEvent::Error("Cancelled by user.".to_string()));
                 return Ok(());
             }
-            if drain_steering_nonblocking(&mut steer_rx, &mut queued_steering, &event_tx) {
+            if drain_steering_nonblocking(
+                &mut steer_rx,
+                &mut queued_steering,
+                &mut active_effort,
+                &mut active_confirm_mode,
+                &event_tx,
+            ) {
                 messages.push(ChatMessage::tool(
                     call.id.clone(),
                     "Interrupted by user follow-up.",
                 ));
-                for rem in call_iter.by_ref() {
+                for rem in call_queue.drain(..) {
                     messages.push(ChatMessage::tool(rem.id, "Interrupted by user follow-up."));
                 }
                 was_interrupted_in_batch = true;
@@ -637,6 +861,9 @@ async fn run_agent_loop(
                         command: Some(format!("{mode} {query}")),
                     });
                     let mode_c = mode.clone();
+                    if mode == "docs_local" {
+                        used_docs_lookup = true;
+                    }
                     let q_c = query.clone();
                     let p_c = path.clone();
                     let res = tokio::task::spawn_blocking(move || {
@@ -747,15 +974,46 @@ async fn run_agent_loop(
                         .map(str::trim)
                         .unwrap_or("");
                     let target = args.get("target").and_then(Value::as_str);
-                    let replacement = args
-                        .get("replacement")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
+                    let replacement = match extract_edit_replacement(&args) {
+                        Ok(s) => s,
+                        Err(err) => {
+                            *tool_counts.entry("file".to_string()).or_default() += 1;
+                            steps.push(TraceStep {
+                                tool: "file".to_string(),
+                                intent: intent.to_string(),
+                                command: Some(format!("edit {path}")),
+                                exit_code: Some(1),
+                                output: err.clone(),
+                                ok: false,
+                            });
+                            let _ = event_tx.send(AgentEvent::StepFinished {
+                                id: step_seq,
+                                tool: ToolBadge::File,
+                                intent: intent.to_string(),
+                                ok: false,
+                                preview: err.clone(),
+                            });
+                            messages.push(ChatMessage::tool(call.id.clone(), err));
+                            continue;
+                        }
+                    };
                     let replace_all = args
                         .get("replace_all")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
-                    let create = args.get("create").and_then(Value::as_bool).unwrap_or(false);
+                    let has_locator = target.is_some_and(|t| !t.is_empty())
+                        || args
+                            .get("symbol")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty())
+                        || args.get("start_line").is_some();
+                    let create = args.get("create").and_then(Value::as_bool).unwrap_or(false)
+                        || args
+                            .get("overwrite")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                        || (!has_locator
+                            && (args.get("content").is_some() || replacement.contains('\n')));
 
                     if path.is_empty() {
                         Some("edit_file error: path is empty".to_string())
@@ -769,7 +1027,7 @@ async fn run_agent_loop(
                         match files::plan_edit_smart(&files::EditRequest {
                             path,
                             target,
-                            replacement,
+                            replacement: &replacement,
                             replace_all,
                             create,
                             symbol: args.get("symbol").and_then(Value::as_str),
@@ -802,8 +1060,10 @@ async fn run_agent_loop(
                                 Some(format!("edit_file error: {err}"))
                             }
                             Ok(plan) => {
-                                let must_confirm =
-                                    safety::needs_confirmation(RiskLevel::Mutating, confirm_mode);
+                                let must_confirm = safety::needs_confirmation(
+                                    RiskLevel::Mutating,
+                                    active_confirm_mode,
+                                );
                                 let mut decision = ConfirmDecision::Allow;
                                 if must_confirm {
                                     let _ = event_tx.send(AgentEvent::ConfirmRequired {
@@ -850,6 +1110,13 @@ async fn run_agent_loop(
                                                 intent,
                                                 &plan.path,
                                                 before,
+                                            );
+                                            push_file_change(
+                                                &mut file_changes,
+                                                &plan.path,
+                                                !plan.existed,
+                                                &plan.diff_preview,
+                                                plan.changes_count,
                                             );
                                             let preview = tools::first_meaningful_line(&out);
                                             *tool_counts.entry("file".to_string()).or_default() +=
@@ -964,8 +1231,10 @@ async fn run_agent_loop(
                                 Some(format!("config_set error: {err}"))
                             }
                             Ok(plan) => {
-                                let must_confirm =
-                                    safety::needs_confirmation(RiskLevel::Mutating, confirm_mode);
+                                let must_confirm = safety::needs_confirmation(
+                                    RiskLevel::Mutating,
+                                    active_confirm_mode,
+                                );
                                 let mut decision = ConfirmDecision::Allow;
                                 if must_confirm {
                                     let _ = event_tx.send(AgentEvent::ConfirmRequired {
@@ -1015,6 +1284,13 @@ async fn run_agent_loop(
                                                 intent,
                                                 &plan.path,
                                                 before,
+                                            );
+                                            push_file_change(
+                                                &mut file_changes,
+                                                &plan.path,
+                                                !plan.existed,
+                                                &plan.diff_preview,
+                                                plan.changes_count,
                                             );
                                             let preview = tools::first_meaningful_line(&out);
                                             *tool_counts.entry("file".to_string()).or_default() +=
@@ -1214,7 +1490,8 @@ async fn run_agent_loop(
                     } else {
                         let risk = safety::evaluate_code(language.as_str(), code, model_risk);
                         let line_count = code.lines().count().max(1);
-                        match risk {
+                        let mut step_file_changes: Vec<FileChange> = Vec::new();
+                        let res = match risk {
                             RiskLevel::Blocked => {
                                 steps.push(TraceStep {
                                     tool: "code".to_string(),
@@ -1239,7 +1516,7 @@ async fn run_agent_loop(
                                         .to_string(),
                                 )
                             }
-                            level if safety::needs_confirmation(level, confirm_mode) => {
+                            level if safety::needs_confirmation(level, active_confirm_mode) => {
                                 let _ = event_tx.send(AgentEvent::ConfirmRequired {
                                     id: step_seq,
                                     intent: intent.to_string(),
@@ -1276,6 +1553,7 @@ async fn run_agent_loop(
                                                 .zip(undo_session_id)
                                                 .map(|(s, sid)| (s, sid, step_seq)),
                                             step_seq,
+                                            &mut step_file_changes,
                                         )
                                         .await
                                     }
@@ -1329,10 +1607,15 @@ async fn run_agent_loop(
                                         .zip(undo_session_id)
                                         .map(|(s, sid)| (s, sid, step_seq)),
                                     step_seq,
+                                    &mut step_file_changes,
                                 )
                                 .await
                             }
+                        };
+                        if !step_file_changes.is_empty() {
+                            merge_file_changes(&mut file_changes, step_file_changes);
                         }
+                        res
                     }
                 }
                 "run_shell" => {
@@ -1378,7 +1661,7 @@ async fn run_agent_loop(
                                         .to_string(),
                                 )
                             }
-                            level if safety::needs_confirmation(level, confirm_mode) => {
+                            level if safety::needs_confirmation(level, active_confirm_mode) => {
                                 let _ = event_tx.send(AgentEvent::ConfirmRequired {
                                     id: step_seq,
                                     intent: intent.to_string(),
@@ -1634,7 +1917,7 @@ async fn run_agent_loop(
                         .to_ascii_lowercase();
                     let risk = desktop::desktop_action_risk(&action);
                     let intent = format!("Desktop {action}");
-                    let must_confirm = safety::needs_confirmation(risk, confirm_mode);
+                    let must_confirm = safety::needs_confirmation(risk, active_confirm_mode);
                     let mut decision = ConfirmDecision::Allow;
                     if must_confirm {
                         let _ = event_tx.send(AgentEvent::ConfirmRequired {
@@ -1772,7 +2055,30 @@ async fn run_agent_loop(
                 _ => Some(format!("unknown tool: {tool_name}")),
             };
 
-            if let Some(result_text) = tool_result {
+            if let Some(mut result_text) = tool_result {
+                if matches!(tool_name, "run_shell" | "execute") {
+                    if auto_docs_injected < 6
+                        && let Some((mod_key, doc_block)) =
+                            local_docs::auto_docs_for_error(&result_text)
+                    {
+                        if auto_docs_seen.insert(mod_key.clone()) {
+                            auto_docs_injected += 1;
+                            used_docs_lookup = true;
+                            result_text.push_str("\n\n[Auto-loaded offline host docs]\n");
+                            result_text.push_str(&doc_block);
+                        } else if private_hint_seen.insert(mod_key.clone()) {
+                            result_text.push_str(&format!(
+                                "\n\n[Note: use the public stdlib module documented above (see [python-runtime] {mod_key}) instead of private C extensions.]"
+                            ));
+                        }
+                    } else if let Some((mod_key, hint)) =
+                        local_docs::private_stdlib_hint_for_error(&result_text, &auto_docs_seen)
+                        && private_hint_seen.insert(mod_key)
+                    {
+                        result_text.push_str("\n\n");
+                        result_text.push_str(&hint);
+                    }
+                }
                 if !matches!(tool_name, "web_search" | "web_fetch" | "todo" | "finish")
                     && looks_like_doc_lookup_signal(&result_text)
                 {
@@ -1802,19 +2108,6 @@ async fn run_agent_loop(
             messages.push(ChatMessage::user_with_images(
                 "Visual inspection image attached. Review layout, alignment, clipping, overlap, or visual issues and fix if needed.",
                 imgs,
-            ));
-        }
-
-        if turn == 0
-            && skill_nudges == 0
-            && let Some(ref auto_skill) = auto_matched_skill
-            && !loaded_skills.iter().any(|s| s == auto_skill)
-            && let Some(last_tool) = messages.iter_mut().rev().find(|m| m.role == "tool")
-            && let Some(content) = last_tool.content.as_mut()
-        {
-            skill_nudges += 1;
-            content.push_str(&format!(
-                "\n[Hint: Matched skill @{auto_skill} is not loaded yet. Call skill(action=\"load\", query=\"{auto_skill}\") now.]"
             ));
         }
 
@@ -1851,7 +2144,13 @@ async fn run_agent_loop(
         }
 
         if let Some((finish_id, payload)) = asked_finish {
-            drain_steering_nonblocking(&mut steer_rx, &mut queued_steering, &event_tx);
+            drain_steering_nonblocking(
+                &mut steer_rx,
+                &mut queued_steering,
+                &mut active_effort,
+                &mut active_confirm_mode,
+                &event_tx,
+            );
             if !queued_steering.is_empty() {
                 messages.push(ChatMessage::tool(
                     finish_id,
@@ -1918,9 +2217,10 @@ async fn run_agent_loop(
             break;
         }
 
-        if turn == 0
+        if turn == 1
             && todos.is_empty()
             && prompt_looks_multi_step
+            && steps.len() >= 3
             && todo_plan_nudges < 1
             && let Some(last_tool) = messages.iter_mut().rev().find(|m| m.role == "tool")
         {
@@ -1933,8 +2233,21 @@ async fn run_agent_loop(
         }
 
         if web_signal_this_turn
-            && web_doc_nudges < 2
+            && reactive_doc_nudges < 3
             && !tool_counts.contains_key("web")
+            && let Some(last_tool) = messages.iter_mut().rev().find(|m| m.role == "tool")
+        {
+            reactive_doc_nudges += 1;
+            if let Some(content) = last_tool.content.as_mut() {
+                content.push_str(
+                    "\n[Hint: Unfamiliar runtime or API error. Call search_system(mode=\"docs_local\", query=...) for the failing module/feature (or web_search) instead of blind probing.]",
+                );
+            }
+        } else if prompt_needs_runtime_docs
+            && !used_docs_lookup
+            && web_doc_nudges < 1
+            && !tool_counts.contains_key("web")
+            && (turn <= 2 || last_turn_failed)
             && let Some(last_tool) = messages.iter_mut().rev().find(|m| m.role == "tool")
         {
             web_doc_nudges += 1;
@@ -1957,13 +2270,24 @@ async fn run_agent_loop(
     let ctx_saved_bytes = ctx_store.saved_bytes();
     let mut card = SummaryCard {
         summary: clean_summary(&payload.summary),
-        details: payload.details.into_iter().take(3).collect(),
-        next_step: payload.next_step,
+        details: payload
+            .details
+            .into_iter()
+            .take(3)
+            .map(|d| clean_summary(&d))
+            .collect(),
+        next_step: payload.next_step.map(|n| clean_summary(&n)),
         steps_count: steps.len(),
         tool_counts: tool_counts_vec,
         elapsed_ms,
         trace_id: 0,
         ctx_saved_bytes,
+        file_changes: file_changes.clone(),
+        undo_session_id: if file_changes.is_empty() {
+            None
+        } else {
+            undo_session_id
+        },
     };
 
     let record = TraceRecord {
@@ -2103,6 +2427,7 @@ async fn execute_code_mode_step(
     pending_images: &mut Vec<String>,
     undo_ctx: Option<(&UndoStore, i64, usize)>,
     step_id: usize,
+    out_file_changes: &mut Vec<FileChange>,
 ) -> Option<String> {
     let _ = event_tx.send(AgentEvent::StepStarted {
         id: step_seq,
@@ -2142,6 +2467,7 @@ async fn execute_code_mode_step(
     };
 
     let raw_output = res.output;
+    out_file_changes.extend(res.stats.modified_files.iter().cloned());
     let ok = res.exit_code == Some(0) && !res.timed_out && !res.cancelled;
     let preview = tools::first_meaningful_line(&raw_output);
     *tool_counts.entry("code".to_string()).or_default() += 1;
@@ -2354,12 +2680,196 @@ fn parse_tool_args(raw: &str) -> Result<Value, String> {
     serde_json::from_str::<Value>(unwrapped).map_err(|e| format!("invalid JSON ({e})"))
 }
 
+fn extract_edit_replacement(args: &Value) -> Result<String, String> {
+    let val = args.get("replacement").or_else(|| args.get("content"));
+    match val {
+        Some(Value::String(s)) => Ok(s.clone()),
+        Some(v @ (Value::Object(_) | Value::Array(_))) => Ok(format!(
+            "{}\n",
+            serde_json::to_string_pretty(v).unwrap_or_default()
+        )),
+        Some(Value::Null) | None => {
+            Err("edit_file error: missing 'replacement' string".to_string())
+        }
+        Some(v) => Ok(v.to_string()),
+    }
+}
+
+fn is_parallel_readonly_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file" | "search_system" | "web_search" | "web_fetch"
+    )
+}
+
+fn contiguous_readonly_batch_len(queue: &VecDeque<crate::llm::OpenAiToolCall>) -> usize {
+    let mut count = 0usize;
+    for call in queue {
+        if !is_parallel_readonly_tool(&call.function.name) {
+            break;
+        }
+        if parse_tool_args(&call.function.arguments).is_err() {
+            break;
+        }
+        count += 1;
+    }
+    count
+}
+
+struct ReadonlyItem {
+    step_seq: usize,
+    call_id: String,
+    name: String,
+    badge: ToolBadge,
+    count_key: &'static str,
+    intent: String,
+    command: Option<String>,
+    path: String,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+    mode: String,
+    query: String,
+    search_path: Option<String>,
+    max_results: usize,
+    deep: bool,
+    limit: usize,
+    url: String,
+    focus: Option<String>,
+    depth: usize,
+}
+
+fn prepare_readonly_item(
+    step_seq: usize,
+    call_id: String,
+    name: String,
+    args: Value,
+) -> ReadonlyItem {
+    let mut item = ReadonlyItem {
+        step_seq,
+        call_id,
+        name: name.clone(),
+        badge: ToolBadge::File,
+        count_key: "file",
+        intent: String::new(),
+        command: None,
+        path: String::new(),
+        start_line: None,
+        end_line: None,
+        mode: String::new(),
+        query: String::new(),
+        search_path: None,
+        max_results: 25,
+        deep: false,
+        limit: 6,
+        url: String::new(),
+        focus: None,
+        depth: 1,
+    };
+    match name.as_str() {
+        "read_file" => {
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            item.intent = format!("Reading {}", short_path(&path));
+            item.command = Some(path.clone());
+            item.path = path;
+            item.start_line = args
+                .get("start_line")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize);
+            item.end_line = args
+                .get("end_line")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize);
+            item.badge = ToolBadge::File;
+            item.count_key = "file";
+        }
+        "search_system" => {
+            let mode = args
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("files")
+                .to_string();
+            let query = args
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            let max_results = args
+                .get("max_results")
+                .and_then(Value::as_u64)
+                .unwrap_or(25)
+                .clamp(1, 80) as usize;
+            item.intent = format!("Searching {mode}: {query}");
+            item.command = path
+                .as_ref()
+                .map(|p| format!("{mode} {query} in {p}"))
+                .or_else(|| Some(format!("{mode} {query}")));
+            item.mode = mode;
+            item.query = query;
+            item.search_path = path;
+            item.max_results = max_results;
+            item.badge = ToolBadge::Find;
+            item.count_key = "find";
+        }
+        "web_search" => {
+            let query = args
+                .get("query")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            item.deep = args.get("deep").and_then(Value::as_bool).unwrap_or(false);
+            item.limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(6)
+                .clamp(3, 10) as usize;
+            item.intent = format!("Searching web: {}", clip_str(&query, 48));
+            item.command = Some(format!("web_search {query}"));
+            item.query = query;
+            item.badge = ToolBadge::Web;
+            item.count_key = "web";
+        }
+        "web_fetch" => {
+            let url = args
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            item.focus = args
+                .get("query")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            item.depth = args
+                .get("depth")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .clamp(1, 2) as usize;
+            item.intent = format!("Fetching {}", clip_str(&url, 48));
+            item.command = Some(format!("web_fetch {url} depth={}", item.depth));
+            item.url = url;
+            item.badge = ToolBadge::Web;
+            item.count_key = "web";
+        }
+        _ => {}
+    }
+    item
+}
+
 fn compact_old_tool_messages(messages: &mut [ChatMessage]) {
     let len = messages.len();
-    if len <= 8 {
+    if len <= 18 {
         return;
     }
-    let cutoff = len.saturating_sub(6);
+    let cutoff = len.saturating_sub(14);
     for msg in &mut messages[..cutoff] {
         if msg.role != "tool" {
             continue;
@@ -2367,14 +2877,20 @@ fn compact_old_tool_messages(messages: &mut [ChatMessage]) {
         let Some(content) = msg.content.as_ref() else {
             continue;
         };
-        if content.len() <= 320 {
+        if content.contains("[python-runtime]")
+            || content.contains("[Auto-loaded offline host docs]")
+        {
             continue;
         }
-        let first_line = content
+        if content.len() <= 2400 {
+            continue;
+        }
+        let non_empty: Vec<&str> = content
             .lines()
             .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("tool output");
+            .filter(|l| !l.is_empty())
+            .collect();
+        let first_line = non_empty.first().copied().unwrap_or("tool output");
         let handle = content
             .split_whitespace()
             .find(|tok| tok.starts_with("ctx_"))
@@ -2388,9 +2904,19 @@ fn compact_old_tool_messages(messages: &mut [ChatMessage]) {
             condensed.push_str(exit_part.trim());
             condensed.push('\n');
         }
-        condensed.push_str(first_line);
+        condensed.push_str(&clip_str(first_line, 140));
         if !handle.is_empty() && !condensed.contains(handle) {
             condensed.push_str(&format!(" [{handle}]"));
+        }
+        if non_empty.len() > 1 {
+            let tail_start = non_empty.len().saturating_sub(2);
+            for tail_line in &non_empty[tail_start..] {
+                if tail_line.starts_with("exit_code=") {
+                    continue;
+                }
+                condensed.push('\n');
+                condensed.push_str(&clip_str(tail_line, 140));
+            }
         }
         condensed
             .push_str("\n[compacted earlier tool output; use ctx_search or re-read if needed]");
@@ -2413,6 +2939,26 @@ fn looks_like_doc_lookup_signal(text: &str) -> bool {
         "unknown directive",
         "is not a service unit",
         "cannot import name",
+        "nameerror",
+        "__annotate__",
+        "__annotate_func__",
+        "notimplementederror",
+        "syntaxerror",
+    ];
+    cues.iter().any(|c| lower.contains(c))
+}
+
+fn prompt_has_runtime_upgrade_signal(prompt: &str) -> bool {
+    let lower = prompt.to_lowercase();
+    let cues = [
+        "upgraded",
+        "migrate",
+        "python 3.1",
+        "stdlib",
+        "native template",
+        "systemd",
+        "hardening",
+        "openssl",
     ];
     cues.iter().any(|c| lower.contains(c))
 }
@@ -2571,11 +3117,91 @@ fn parse_plain_text_finish(text: &str) -> FinishPayload {
 }
 
 fn clean_summary(summary: &str) -> String {
-    let trimmed = summary.trim().trim_matches(['"', '\'']);
-    if trimmed.is_empty() {
+    let cleaned = summary
+        .trim()
+        .trim_matches(['"', '\''])
+        .replace("**", "")
+        .replace("__", "");
+    if cleaned.trim().is_empty() {
         "Task completed.".to_string()
     } else {
-        trimmed.to_string()
+        cleaned
+    }
+}
+
+fn push_file_change(
+    changes: &mut Vec<FileChange>,
+    path: &std::path::Path,
+    created: bool,
+    diff_preview: &str,
+    changes_count: usize,
+) {
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    let mut diff_lines = Vec::new();
+    for line in diff_preview.lines() {
+        let t = line.trim_start();
+        if t.starts_with('+') {
+            added += 1;
+        } else if t.starts_with('-') {
+            removed += 1;
+        }
+        if diff_lines.len() < 4
+            && (t.starts_with('+')
+                || t.starts_with('-')
+                || t.starts_with("L")
+                || t.starts_with("  "))
+        {
+            diff_lines.push(line.to_string());
+        }
+    }
+    if added == 0 && removed == 0 {
+        added = changes_count;
+    }
+    if created && !diff_preview.is_empty() && diff_preview != "no textual change" {
+        let total_lines = diff_preview
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .count();
+        if total_lines > added {
+            added = total_lines;
+        }
+    }
+    let path_str = path.display().to_string();
+    if let Some(existing) = changes.iter_mut().find(|c| c.path == path_str) {
+        existing.added += added;
+        existing.removed += removed;
+        existing.created &= created;
+        for l in diff_lines {
+            if existing.diff_lines.len() < 4 && !existing.diff_lines.contains(&l) {
+                existing.diff_lines.push(l);
+            }
+        }
+    } else {
+        changes.push(FileChange {
+            path: path_str,
+            added,
+            removed,
+            created,
+            diff_lines,
+        });
+    }
+}
+
+fn merge_file_changes(dest: &mut Vec<FileChange>, src: Vec<FileChange>) {
+    for fc in src {
+        if let Some(existing) = dest.iter_mut().find(|c| c.path == fc.path) {
+            existing.added += fc.added;
+            existing.removed += fc.removed;
+            existing.created &= fc.created;
+            for l in fc.diff_lines {
+                if existing.diff_lines.len() < 4 && !existing.diff_lines.contains(&l) {
+                    existing.diff_lines.push(l);
+                }
+            }
+        } else {
+            dest.push(fc);
+        }
     }
 }
 
@@ -2608,6 +3234,8 @@ pub async fn run_collect_trace(agent: &InProcessAgent, request: RunRequest) -> C
                     elapsed_ms: 0,
                     trace_id: 0,
                     ctx_saved_bytes: 0,
+                    file_changes: Vec::new(),
+                    undo_session_id: None,
                 });
                 break;
             }
@@ -2624,6 +3252,8 @@ pub async fn run_collect_trace(agent: &InProcessAgent, request: RunRequest) -> C
         elapsed_ms: 0,
         trace_id: 0,
         ctx_saved_bytes: 0,
+        file_changes: Vec::new(),
+        undo_session_id: None,
     });
 
     let record = if card.trace_id > 0
@@ -2695,6 +3325,22 @@ mod tests {
     }
 
     #[test]
+    fn extracts_edit_replacement_from_string_object_and_content_alias() {
+        assert_eq!(
+            extract_edit_replacement(&json!({"replacement": "hello"})).unwrap(),
+            "hello"
+        );
+        assert_eq!(
+            extract_edit_replacement(&json!({"content": "from_content"})).unwrap(),
+            "from_content"
+        );
+        let obj = extract_edit_replacement(&json!({"replacement": {"a": 1}})).unwrap();
+        assert!(obj.contains("\"a\": 1"));
+        assert!(extract_edit_replacement(&json!({"path": "x"})).is_err());
+        assert!(extract_edit_replacement(&json!({"replacement": null})).is_err());
+    }
+
+    #[test]
     fn compacts_old_large_tool_messages_while_keeping_recent_and_handles() {
         let mut msgs = vec![
             ChatMessage::system("sys"),
@@ -2703,8 +3349,8 @@ mod tests {
             ChatMessage::tool(
                 "c1",
                 format!(
-                    "[Context Mode indexed big.log as ctx_7: 500 lines, 40.0 KB]\nexit_code=Some(1)\n{}",
-                    "x".repeat(600)
+                    "[Context Mode indexed big.log as ctx_7: 500 lines, 40.0 KB]\nexit_code=Some(1)\n{}\nFinal summary line: 1.5 OK",
+                    "x".repeat(2500)
                 ),
             ),
             ChatMessage::user("u2"),
@@ -2713,15 +3359,51 @@ mod tests {
             ChatMessage::assistant(None, None, None),
             ChatMessage::tool("c3", "y".repeat(500)),
             ChatMessage::assistant(None, None, None),
+            ChatMessage::user("u3"),
+            ChatMessage::assistant(None, None, None),
+            ChatMessage::tool("c4", "z"),
+            ChatMessage::user("u4"),
+            ChatMessage::assistant(None, None, None),
+            ChatMessage::tool("c5", "last"),
+            ChatMessage::user("u5"),
+            ChatMessage::assistant(None, None, None),
+            ChatMessage::tool("c6", "recent big"),
+            ChatMessage::assistant(None, None, None),
         ];
+        assert_eq!(msgs.len(), 20);
         compact_old_tool_messages(&mut msgs);
         let old = msgs[3].content.as_deref().unwrap();
-        assert!(old.len() < 250);
+        assert!(old.len() < 450, "old len={}", old.len());
         assert!(old.contains("ctx_7"));
         assert!(old.contains("exit_code=Some(1)"));
+        assert!(old.contains("Final summary line: 1.5 OK"));
         assert!(old.contains("compacted earlier tool output"));
-        // Recent message (index 8 >= len-6) remains untouched.
+        // Small file message (index 8, 500 bytes) stays intact; recent message (index 18 >= len-14) stays untouched.
         assert_eq!(msgs[8].content.as_deref().unwrap().len(), 500);
+        assert!(msgs[8].content.as_deref().unwrap().starts_with("yyy"));
+        assert_eq!(msgs[18].content.as_deref().unwrap(), "recent big");
+    }
+
+    #[test]
+    fn preserves_auto_loaded_runtime_docs_during_compaction() {
+        let docs_msg = format!(
+            "Traceback (most recent call last):\nModuleNotFoundError: No module named 'zstandard'\n\n[Auto-loaded offline host docs]\n[python-runtime] compression.zstd (Python 3.15.3)\n  usage: import compression.zstd\n{}",
+            "x".repeat(2600)
+        );
+        let mut msgs = vec![
+            ChatMessage::system("sys"),
+            ChatMessage::user("u1"),
+            ChatMessage::assistant(None, None, None),
+            ChatMessage::tool("c0", docs_msg.clone()),
+        ];
+        for i in 0..16 {
+            msgs.push(ChatMessage::user(format!("u{i}")));
+            msgs.push(ChatMessage::assistant(None, None, None));
+            msgs.push(ChatMessage::tool(format!("c{i}"), "z".to_string()));
+        }
+        assert!(msgs.len() > 18);
+        compact_old_tool_messages(&mut msgs);
+        assert_eq!(msgs[3].content.as_deref(), Some(docs_msg.as_str()));
     }
 
     #[test]
@@ -2737,6 +3419,15 @@ mod tests {
 
     #[test]
     fn detects_unfamiliar_api_and_config_doc_signals() {
+        assert!(prompt_has_runtime_upgrade_signal(
+            "we upgraded this server to python 3.15 and migrated archive_tool to stdlib"
+        ));
+        assert!(prompt_has_runtime_upgrade_signal(
+            "harden worker.service with systemd and openssl configs"
+        ));
+        assert!(!prompt_has_runtime_upgrade_signal(
+            "summarize the tasks from tasks.md"
+        ));
         assert!(looks_like_doc_lookup_signal(
             "ModuleNotFoundError: No module named 'zstandard'"
         ));
@@ -2803,8 +3494,11 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (stx, mut srx) = mpsc::unbounded_channel();
         let mut queued = Vec::new();
+        let mut eff = EffortLevel::Medium;
+        let mut mode = ConfirmMode::Auto;
         let _ = stx.send(SteeringMessage::Queue("first follow-up".to_string()));
-        let interrupted = drain_steering_nonblocking(&mut srx, &mut queued, &tx);
+        let interrupted =
+            drain_steering_nonblocking(&mut srx, &mut queued, &mut eff, &mut mode, &tx);
         assert!(!interrupted);
         assert_eq!(queued, vec!["first follow-up".to_string()]);
         assert!(matches!(rx.try_recv(), Ok(AgentEvent::QueueUpdated(q)) if q.len() == 1));
@@ -2812,7 +3506,8 @@ mod tests {
         let _ = stx.send(SteeringMessage::Interrupt(
             "stop and check auth".to_string(),
         ));
-        let interrupted2 = drain_steering_nonblocking(&mut srx, &mut queued, &tx);
+        let interrupted2 =
+            drain_steering_nonblocking(&mut srx, &mut queued, &mut eff, &mut mode, &tx);
         assert!(interrupted2);
         let msg = take_drained_user_message(&mut queued, "[User interrupted]", &tx).unwrap();
         assert_eq!(

@@ -11,6 +11,7 @@ import csv
 import glob
 import json
 import os
+import re
 import shutil
 import statistics
 import subprocess
@@ -19,13 +20,13 @@ import tempfile
 from urllib.parse import urlparse
 
 
-def run_capture(cmd: list[str], timeout: int = 20) -> dict:
+def run_capture(cmd: list[str], timeout: int = 20, max_stdout: int = 8000) -> dict:
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return {
             "ok": proc.returncode == 0,
             "exit_code": proc.returncode,
-            "stdout": proc.stdout[:8000],
+            "stdout": proc.stdout[:max_stdout],
             "stderr": proc.stderr[:1500],
         }
     except FileNotFoundError:
@@ -362,34 +363,69 @@ def check_systemd_unit(path: str) -> dict:
     if not os.path.exists(path):
         return {"ok": False, "error": f"file not found: {path}"}
     res = run_capture(["systemd-analyze", "verify", path], timeout=15)
+    verify_txt = (res["stdout"] + "\n" + res["stderr"]).strip()
+    warnings = [
+        ln.strip()
+        for ln in verify_txt.splitlines()
+        if any(
+            k in ln
+            for k in (
+                "Unknown key",
+                "Unknown lvalue",
+                "Failed to parse",
+                "is not known",
+                "bad unit file",
+                "ignoring",
+            )
+        )
+    ]
     out = {
         "ok": True,
-        "verify_ok": res["ok"],
-        "output": (res["stdout"] + res["stderr"]).strip()[:2000],
+        "verify_ok": res["ok"] and len(warnings) == 0,
+        "verify_warnings": warnings[:15],
+        "output": verify_txt[:2000],
     }
     if path.endswith(".service"):
         sec = run_capture(
             ["systemd-analyze", "security", "--offline=true", "--no-pager", path],
             timeout=15,
+            max_stdout=65536,
         )
         sec_text = (sec["stdout"] + "\n" + sec["stderr"]).strip()
         exposure = None
-        failed_checks = []
+        exposure_line = ""
+        failed_checks: list[tuple[float, str]] = []
         for line in sec_text.splitlines():
             if "Overall exposure level" in line:
-                tail = line.split(":", 1)[-1].strip()
-                for tok in tail.split():
-                    try:
-                        exposure = float(tok)
-                        break
-                    except ValueError:
-                        continue
+                exposure_line = line.strip()
+                m = re.search(r"Overall exposure level.*?:\s*([0-9]+(?:\.[0-9]+)?)", line)
+                if m:
+                    exposure = float(m.group(1))
+                else:
+                    tail = line.split(":", 1)[-1].strip()
+                    for tok in tail.split():
+                        try:
+                            exposure = float(tok)
+                            break
+                        except ValueError:
+                            continue
             elif line.lstrip().startswith("✗"):
-                failed_checks.append(line.strip()[:180])
+                parts = line.strip().rsplit(None, 1)
+                weight = 0.0
+                if len(parts) == 2:
+                    try:
+                        weight = float(parts[1])
+                    except ValueError:
+                        weight = 0.0
+                failed_checks.append((weight, line.strip()[:180]))
+        failed_checks.sort(key=lambda item: -item[0])
+        top_failed = [txt for _, txt in failed_checks[:15]]
         out["security_ok"] = sec["ok"]
         out["exposure"] = exposure
-        out["failed_checks"] = failed_checks[:25]
-        out["security_output"] = sec_text[:4000]
+        out["exposure_line"] = exposure_line
+        out["failed_checks"] = top_failed
+        summary_lines = ([exposure_line] if exposure_line else []) + top_failed
+        out["security_output"] = "\n".join(summary_lines)[:1600]
     return out
 
 
@@ -426,10 +462,11 @@ def generate_hardened_service(
     user: str = "dynamic",
     writable_paths: list[str] | None = None,
     out_path: str | None = None,
+    service_type: str = "simple",
+    allow_network: bool = True,
 ) -> dict:
     clean_name = name.removesuffix(".service")
     desc = description or f"{clean_name} service (hardened by Vexo)"
-    writable = writable_paths or ["/var/lib/" + clean_name]
     lines = [
         "[Unit]",
         f"Description={desc}",
@@ -437,31 +474,50 @@ def generate_hardened_service(
         "Wants=network-online.target",
         "",
         "[Service]",
-        "Type=simple",
+        f"Type={service_type}",
         f"ExecStart={exec_start}",
-        "Restart=on-failure",
-        "RestartSec=5",
-        "DynamicUser=yes",
-        f"StateDirectory={clean_name}",
-        "PrivateTmp=yes",
-        "PrivateDevices=yes",
-        "NoNewPrivileges=yes",
-        "ProtectSystem=strict",
-        "ProtectHome=yes",
-        "ProtectKernelTunables=yes",
-        "ProtectKernelModules=yes",
-        "ProtectControlGroups=yes",
-        "RestrictSUIDSGID=yes",
-        "RestrictRealtime=yes",
-        "RestrictNamespaces=yes",
-        "LockPersonality=yes",
-        "MemoryDenyWriteExecute=yes",
-        "ReadWritePaths=" + " ".join(writable),
-        "",
-        "[Install]",
-        "WantedBy=multi-user.target",
-        "",
     ]
+    if service_type != "oneshot":
+        lines.extend(["Restart=on-failure", "RestartSec=5"])
+    lines.extend(
+        [
+            "DynamicUser=yes",
+            f"StateDirectory={clean_name}",
+            "UMask=0077",
+            "PrivateTmp=yes",
+            "PrivateDevices=yes",
+            "PrivateUsers=yes",
+            "NoNewPrivileges=yes",
+            "RemoveIPC=yes",
+            "ProtectSystem=strict",
+            "ProtectHome=yes",
+            "ProtectKernelTunables=yes",
+            "ProtectKernelModules=yes",
+            "ProtectControlGroups=yes",
+            "ProtectClock=yes",
+            "ProtectKernelLogs=yes",
+            "ProtectHostname=yes",
+            "ProtectProc=invisible",
+            "ProcSubset=pid",
+            "RestrictSUIDSGID=yes",
+            "RestrictRealtime=yes",
+            "RestrictNamespaces=yes",
+            "LockPersonality=yes",
+            "MemoryDenyWriteExecute=yes",
+            "CapabilityBoundingSet=",
+            "AmbientCapabilities=",
+            "RestrictAddressFamilies="
+            + ("AF_INET AF_INET6 AF_UNIX" if allow_network else "none"),
+            "SystemCallArchitectures=native",
+            "SystemCallFilter=@system-service",
+            "SystemCallFilter=~@privileged",
+            "SystemCallFilter=~@resources",
+            "SystemCallErrorNumber=EPERM",
+        ]
+    )
+    if writable_paths:
+        lines.append("ReadWritePaths=" + " ".join(writable_paths))
+    lines.extend(["", "[Install]", "WantedBy=multi-user.target", ""])
     text = "\n".join(lines)
     if out_path:
         os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)

@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
 ASSETS.mkdir(parents=True, exist_ok=True)
 SCRATCH = Path(os.environ.get("VEXO_DEMO_DIR", str(Path("/tmp/vexo-demo"))))
+FIXTURES = SCRATCH / "fixtures"
 PREVIEWS = SCRATCH / "previews"
 PREVIEWS.mkdir(parents=True, exist_ok=True)
 
@@ -85,7 +86,7 @@ def paint_buffer(
 ):
     reg, bold = fonts
     half_h = cell_h // 2
-    y_text_off = max(1, (cell_h - int(reg.size * 1.26)) // 2)
+    y_text_off = max(1, (cell_h - int(reg.size * 1.10)) // 2)
     cells = buf["cells"]
     w = buf["w"]
     h = buf["h"]
@@ -100,7 +101,7 @@ def paint_buffer(
             if bg is not None:
                 draw.rectangle([x, y, x + cell_w - 1, y + cell_h - 1], fill=bg)
 
-            if sym in (" ", ""):
+            if sym in (" ", "", "\u2800"):
                 continue
 
             if sym == "▀":
@@ -123,6 +124,21 @@ def paint_buffer(
                 c = fg if fg is not None else MUTED
                 draw.rectangle([x, y, x + cell_w - 1, y + cell_h - 1], fill=c)
                 continue
+            if sym == "─":
+                c = fg if fg is not None else BORDER
+                cy = y + cell_h // 2
+                draw.rectangle([x, cy - 1, x + cell_w - 1, cy], fill=c)
+                continue
+            if sym == "┃":
+                c = fg if fg is not None else ACCENT
+                cx = x + cell_w // 2 - 1
+                draw.rectangle([cx, y, cx + 1, y + cell_h - 1], fill=c)
+                continue
+            if sym == "│":
+                c = fg if fg is not None else DIM
+                cx = x + cell_w // 2
+                draw.rectangle([cx, y, cx, y + cell_h - 1], fill=c)
+                continue
 
             if fg is None:
                 fg = TEXT
@@ -132,7 +148,7 @@ def paint_buffer(
 
 def draw_shell_prefix(draw, ox, oy, lines, fonts, cell_w, cell_h):
     reg, _ = fonts
-    y_text_off = max(1, (cell_h - int(reg.size * 1.26)) // 2)
+    y_text_off = max(1, (cell_h - int(reg.size * 1.10)) // 2)
     for idx, segs in enumerate(lines):
         y = oy + idx * cell_h
         x = ox
@@ -257,8 +273,8 @@ def build_banner_gif():
     f_sub, _ = load_fonts(17)
 
     bd.rounded_rectangle([514, 72, 600, 100], radius=14, fill=(18, 48, 46), outline=ACCENT, width=1)
-    bw = bd.textlength("v1.0.0", font=f_badge_b)
-    bd.text((514 + (86 - bw) / 2, 79), "v1.0.0", font=f_badge_b, fill=ACCENT)
+    bw = bd.textlength("v1.1.0", font=f_badge_b)
+    bd.text((514 + (86 - bw) / 2, 79), "v1.1.0", font=f_badge_b, fill=ACCENT)
 
     bd.text((286, 132), "Minimal inline Linux terminal assistant in Rust", font=f_sub, fill=(196, 208, 224))
 
@@ -349,7 +365,7 @@ def render_tui_demo(
         y_after = draw_shell_prefix(
             draw, pad_x, top_y, shell_prefix_lines, fonts, cell_w, cell_h
         )
-        y_off = max(1, (cell_h - int(reg.size * 1.26)) // 2)
+        y_off = max(1, (cell_h - int(reg.size * 1.10)) // 2)
         draw.text((pad_x, y_after + y_off), "maxim@linux:~$ vexo", font=reg, fill=SUCCESS)
         return img, y_after + cell_h
 
@@ -380,7 +396,7 @@ def render_tui_demo(
     y_end = draw_shell_prefix(
         sdraw, pad_x, top_y, shell_prefix_lines, fonts, cell_w, cell_h
     )
-    y_off = max(1, (cell_h - int(reg.size * 1.26)) // 2)
+    y_off = max(1, (cell_h - int(reg.size * 1.10)) // 2)
     sdraw.text((pad_x, y_end + y_off), "maxim@linux:~$ vexo", font=reg, fill=SUCCESS)
     y_sum = y_end + cell_h
     for idx, segs in enumerate(summary_lines):
@@ -405,6 +421,29 @@ def render_tui_demo(
     for png_name, fidx in scratch_pngs:
         sampled = fidx // max(1, frame_stride)
         frames[min(sampled, len(frames) - 1)].save(PREVIEWS / png_name)
+
+
+def build_settings_gif():
+    data = json.loads((SCRATCH / "demo_settings.json").read_text())
+    frames = data["frames"]
+    idx_list = next(i for i, fr in enumerate(frames) if fr["phase"] == "list") + 10
+    idx_provider = next(i for i, fr in enumerate(frames) if fr["phase"] == "provider") + 14
+    idx_saved = next(i for i, fr in enumerate(frames) if fr["phase"] == "saved") + 8
+    render_tui_demo(
+        "demo_settings.json",
+        "demo-settings.gif",
+        [
+            ("settings_list.png", idx_list),
+            ("settings_provider.png", idx_provider),
+            ("settings_saved.png", idx_saved),
+        ],
+        [],
+        [],
+        summary_hold_ms=2200,
+        font_size=15,
+        frame_stride=2,
+        paced_ms=130,
+    )
 
 
 def build_inline_fix_gif():
@@ -676,7 +715,7 @@ def build_vex_showcase_gif():
         draw.rounded_rectangle(
             [1, 1, win_w - 2, win_h - 2], radius=14, fill=BG, outline=BORDER, width=2
         )
-        title = "vexo-fx  ·  Vex 4.1 ceramic fox + articulated paws + 190 non-looping behaviors"
+        title = "vexo-fx  ·  Vex 4.1 ceramic fox + articulated paws + 291 non-looping behaviors"
         tw = draw.textlength(title, font=reg)
         draw.text(((win_w - tw) / 2, 14), title, font=reg, fill=MUTED)
         draw.line([margin, 38, win_w - margin, 38], fill=BORDER, width=1)
@@ -725,14 +764,14 @@ def build_skills_autocomplete_gif():
         [("◆ ", ACCENT, True), ("vexo", ACCENT, True), (" · done (5.8s)", MUTED, False)],
         [
             (
-                "  Built 16:9 Q3 deck.pptx with @pptx Document Studio and verified geometry.",
+                "  Loaded @systemd-ops and verified worker.service offline exposure <= 2.0.",
                 TEXT,
                 False,
             )
         ],
         [
             (
-                "  · 1 execute step (build_deck + verify_deck) · 0 overlaps · 0 margin violations",
+                "  · 2 steps (skil, bash) · 2 todos 2/2 · 1 Linux skill pack loaded",
                 MUTED,
                 False,
             )
@@ -775,7 +814,7 @@ def build_skill_fx_showcase_gif():
     cell_w = max(7, int(round(reg.getlength("M"))))
     cell_h = max(14, int(round(font_size * 1.18)))
 
-    cols = 4
+    cols = 3
     rows = 2
     gap = 10
     margin = 16
@@ -792,7 +831,7 @@ def build_skill_fx_showcase_gif():
         draw.rounded_rectangle(
             [1, 1, win_w - 2, win_h - 2], radius=14, fill=BG, outline=BORDER, width=2
         )
-        title = "vexo-fx  ·  Per-skill Vex animations (3 unique variants per skill, 30 scenes)"
+        title = "vexo-fx  ·  Per-skill Vex animations (3 loading + 3 ready variants per Linux skill)"
         tw = draw.textlength(title, font=reg)
         draw.text(((win_w - tw) / 2, 14), title, font=reg, fill=MUTED)
         draw.line([margin, 38, win_w - margin, 38], fill=BORDER, width=1)
@@ -885,13 +924,13 @@ def build_live_steer_inspector_gif():
 
 def render_task_gifs(use_stubs: bool = False):
     if use_stubs:
-        for tier in range(1, 6):
+        for tier in range(1, 11):
             gif = ASSETS / f"bench-task-{tier}.gif"
             if gif.exists():
                 gif.unlink()
         print("VEXO_BENCH_STUBS=1: skipped stale bench-task-*.gif outputs")
         return
-    for tier in range(1, 6):
+    for tier in range(1, 11):
         path = SCRATCH / f"demo_bench_task_{tier}.json"
         if not path.exists():
             print(f"skipping bench-task-{tier}.gif: {path} missing")
@@ -954,10 +993,10 @@ def render_task_gifs(use_stubs: bool = False):
         y_after = draw_shell_prefix(
             bdraw, pad_x, top_y, [], fonts, cell_w, cell_h
         )
-        y_off = max(1, (cell_h - int(reg.size * 1.26)) // 2)
+        y_off = max(1, (cell_h - int(reg.size * 1.10)) // 2)
         bdraw.text(
             (pad_x, y_after + y_off),
-            f"maxim@linux:~$ vexo \"{data['prompt'][:58]}...\"",
+            f"maxim@linux:~$ vexo \"{data['prompt'][:68]}...\"",
             font=reg,
             fill=SUCCESS,
         )
@@ -988,7 +1027,7 @@ def render_task_gifs(use_stubs: bool = False):
         y_end = draw_shell_prefix(sdraw, pad_x, top_y, [], fonts, cell_w, cell_h)
         sdraw.text(
             (pad_x, y_end + y_off),
-            f"maxim@linux:~$ vexo \"{data['prompt'][:58]}...\"",
+            f"maxim@linux:~$ vexo \"{data['prompt'][:68]}...\"",
             font=reg,
             fill=SUCCESS,
         )
@@ -1043,15 +1082,15 @@ def detect_release_mb(vex_mb: float) -> float:
 def build_comparison_svgs(use_stubs: bool = False):
     bv = load_json(SCRATCH / "baseline_vexo.json", {}) or {}
     bo = load_json(SCRATCH / "baseline_opencode.json", {}) or {}
-    vex_traces = [load_json(SCRATCH / f"live_trace_t{i}.json", {}) or {} for i in range(1, 6)]
-    oc_traces = [load_json(SCRATCH / f"opencode_trace_t{i}.json", {}) or {} for i in range(1, 6)]
+    vex_traces = [load_json(SCRATCH / f"live_trace_t{i}.json", {}) or {} for i in range(1, 11)]
+    oc_traces = [load_json(SCRATCH / f"opencode_trace_t{i}.json", {}) or {} for i in range(1, 11)]
 
-    vex_tok = int(bv.get("prompt_tokens") or 1987)
+    vex_tok = int(bv.get("prompt_tokens") or 2800)
     oc_tok = int(bo.get("prompt_tokens") or 6716)
     vex_mb = detect_release_mb(
-        (int(bv.get("binary_bytes") or 0) / (1024 * 1024)) if bv.get("binary_bytes") else 6.8
+        (int(bv.get("binary_bytes") or 0) / (1024 * 1024)) if bv.get("binary_bytes") else 7.9
     )
-    oc_mb = (int(bo.get("binary_bytes") or 0) / (1024 * 1024)) if bo.get("binary_bytes") else 271.0
+    oc_mb = (int(bo.get("binary_bytes") or 0) / (1024 * 1024)) if bo.get("binary_bytes") else 258.7
     ratio_tok = oc_tok / max(1, vex_tok)
     ratio_bin = oc_mb / max(0.1, vex_mb)
 
@@ -1069,7 +1108,7 @@ def build_comparison_svgs(use_stubs: bool = False):
         vex_bar_w = 230
         vex_bar_lbl = "pending live run"
         vex_bar_col = "#3a4c62"
-        sub_note = "Baseline reference vs v1.0.0."
+        sub_note = "Baseline reference vs v1.1.0."
     else:
         vex_tok_line = f'{vex_tok:,} <tspan font-size="14" fill="#8b949e">prompt tokens</tspan>'
         vex_bar_w = vex_bar
@@ -1092,11 +1131,11 @@ def build_comparison_svgs(use_stubs: bool = False):
   <rect width="960" height="430" rx="16" fill="url(#bg)"/>
   <rect x="1" y="1" width="958" height="428" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
 
-  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">Baseline Footprint: vexo v1.0.0 vs {_xml(oc_label)}</text>
+  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">Baseline Footprint: vexo v1.1.0 vs {_xml(oc_label)}</text>
   <text x="32" y="63" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">{_xml(sub_note)}</text>
 
   <rect x="32" y="84" width="434" height="114" rx="12" fill="#131b26" stroke="#56d4dd" stroke-opacity="0.7" stroke-width="1.4"/>
-  <text x="50" y="110" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">VEXO v1.0.0 (RUST · CODE MODE · INLINE TUI)</text>
+  <text x="50" y="110" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">VEXO v1.1.0 (RUST · CODE MODE · INLINE TUI)</text>
   <text x="50" y="146" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="26" font-weight="700">{vex_tok_line}</text>
   <text x="50" y="176" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">{vex_mb:.1f} MiB static binary  ·  &lt; 1.9K est sys+tools cap</text>
 
@@ -1118,7 +1157,7 @@ def build_comparison_svgs(use_stubs: bool = False):
   <text x="50" y="346" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">Installed binary footprint</text>
   <text x="50" y="376" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">vexo</text>
   <rect x="166" y="364" width="{vbin_bar}" height="16" rx="5" fill="#56d392"/>
-  <text x="{176 + vbin_bar}" y="377" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">{vex_mb:.1f} MiB (v1.0.0 static release)</text>
+  <text x="{176 + vbin_bar}" y="377" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">{vex_mb:.1f} MiB (v1.1.0 static release)</text>
   <text x="50" y="396" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">OpenCode</text>
   <rect x="166" y="384" width="{obin_bar}" height="16" rx="5" fill="#8b949e"/>
   <text x="{176 + obin_bar}" y="397" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">{oc_mb:.1f} MiB</text>
@@ -1127,19 +1166,22 @@ def build_comparison_svgs(use_stubs: bool = False):
     (ASSETS / "compare-footprint.svg").write_text(svg1)
 
     # 2) compare-context-mode.svg
-    t5 = vex_traces[4]
-    oc5 = oc_traces[4]
-    saved_kb = int(t5.get("ctx_saved_bytes") or 0) // 1024
-    saved_str = f"{saved_kb} KiB saved" if saved_kb > 0 else "local FTS5"
-    digest_kb = 1.1
-    raw_kb = 462
-    oc5_tok = int(oc5.get("prompt_tokens") or 0)
+    t10 = vex_traces[9] or {}
+    oc10 = oc_traces[9] or {}
+    t3 = vex_traces[2] or {}
+    t10_log = FIXTURES / "t10/var/log/collector.log"
+    raw_bytes = t10_log.stat().st_size if t10_log.exists() else 428190
+    raw_kb = round(raw_bytes / 1024)
+    saved_kb = int(t10.get("ctx_saved_bytes") or 0) // 1024
+    raw_str = f"{raw_kb} KiB"
+    oc10_tok = int(oc10.get("prompt_tokens") or 0)
     if use_stubs:
         saved_str = "420 KiB / run"
-        footer_note = "Task 5 live: 462 KiB log indexed in FTS5 (474 KiB saved, PASS 6/6) vs OpenCode 124,052 tok (timeout 1/6)."
+        footer_note = f"Task 10 live: {raw_kb} KiB collector.log indexed in FTS5 vs OpenCode baseline."
     else:
         saved_str = f"{saved_kb} KiB saved" if saved_kb > 0 else "local FTS5"
-        footer_note = f"Task 5 live: 462 KiB log indexed in FTS5 ({saved_kb} KiB saved, PASS 6/6) vs OpenCode {oc5_tok:,} tok (timeout 1/6)."
+        t3_kb = int(t3.get("ctx_saved_bytes") or 0) // 1024
+        footer_note = f"Task 10 live: {raw_kb} KiB collector.log ({saved_kb} KiB saved) · Task 3: 2.3 MiB nginx log ({t3_kb} KiB saved)"
     svg2 = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
@@ -1150,20 +1192,20 @@ def build_comparison_svgs(use_stubs: bool = False):
   <rect x="1" y="1" width="958" height="438" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
 
   <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">SQLite FTS5 Context Mode: {raw_kb} KiB Log Indexed Locally</text>
-  <text x="32" y="63" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">Target dataset: 5,500-line production collector.log in Task 5 (Telemetry collector outage)</text>
+  <text x="32" y="63" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">Target dataset: 5,500-line production collector.log in Task 10 (Telemetry collector outage)</text>
 
   <rect x="32" y="86" width="276" height="94" rx="12" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
   <text x="48" y="112" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">RAW LOG ON DISK</text>
-  <text x="48" y="145" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="700">{raw_kb} KiB</text>
+  <text x="48" y="145" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="700">{raw_str}</text>
   <text x="48" y="165" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">5,500 noisy lines + 5 CRITICALs</text>
 
   <rect x="324" y="86" width="280" height="94" rx="12" fill="#141b25" stroke="#56d4dd" stroke-opacity="0.65" stroke-width="1.3"/>
   <text x="340" y="112" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">DIGEST PASSED TO MODEL</text>
-  <text x="340" y="145" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="700">~{digest_kb:.1f} KiB</text>
-  <text x="340" y="165" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">vexo.ctx_ingest / FTS5 + errors + tail</text>
+  <text x="340" y="145" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="700">~1.2 KiB</text>
+  <text x="340" y="165" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">FTS5 + errors + head + preserved tail</text>
 
   <rect x="620" y="86" width="308" height="94" rx="12" fill="#141b25" stroke="#56d392" stroke-opacity="0.65" stroke-width="1.3"/>
-  <text x="636" y="112" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">CONTEXT SAVINGS (CODE MODE)</text>
+  <text x="636" y="112" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">CONTEXT SAVINGS (ITEMS 1-10 LIVE)</text>
   <text x="636" y="145" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="700">{saved_str}</text>
   <text x="636" y="165" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">BM25 ctx_search on demand</text>
 
@@ -1197,17 +1239,17 @@ def build_comparison_svgs(use_stubs: bool = False):
   <text x="764" y="316" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">3-line summary card</text>
 
   <text x="32" y="378" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">{_xml(footer_note)}</text>
-  <text x="32" y="404" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Large tool outputs index in RAM; vexo passes key errors + head + tail + ctx_N handle.</text>
+  <text x="32" y="404" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Large tool outputs index in RAM; vexo passes key errors + head + lossless tail + ctx_N handle.</text>
 </svg>
 '''
     (ASSETS / "compare-context-mode.svg").write_text(svg2)
 
     # 3) compare-architecture.svg
     cards = [
-        ("01", "Inline TUI + Live Steering + Vex 4.1", "Right-beside-output ceramic fox (190 behaviors, 30 skill scenes, 200 captions), live queue, Ctrl+O inspector.", "Opens an alternate-screen or server-backed workspace."),
-        ("02", "Code Mode + Skills + Document Studio", "Python/Bash chains over Unix socket, 9 executable @skills, @pptx/@docx/@pdf verified without Vision.", "Fixed single-tool calls per turn; raw logs fill context window."),
+        ("01", "Inline TUI + Live Steering + Vex 4.1", "Right-beside-output ceramic fox (291 behaviors, 22 SceneFx, 6 Linux skills), live queue, Ctrl+O inspector.", "Opens an alternate-screen or server-backed workspace."),
+        ("02", "Code Mode + Parallel Reads + Auto-Loaded Skills", "Unix-socket Python/Bash chains, concurrent read-only batch calls, zero-turn skill auto-load, 6 Linux @skills.", "Single-tool calls per turn; raw logs overflow context."),
         ("03", "Shadow Sandbox + Transactional Undo", "Rootless reflink/overlay/copy sandbox, SQLite undo with SHA-256 blobs, format-preserving config_set.", "No built-in rootless shadow diff or step-level undo."),
-        ("04", "Offline Docs + Desktop + 7.6 MiB Binary", f"Local man/stdlib docs, AT-SPI2 UI map, contracts, 2-choice updater in one {vex_mb:.1f} MiB binary.", "271 MB Node/Bun runtime install without offline stdlib FTS5."),
+        ("04", "Offline Docs + Live Runtime + Rust Binary", f"Local man pages + live Python stdlib introspection, AT-SPI2 UI map, 2-choice updater in one {vex_mb:.1f} MiB binary.", f"{oc_mb:.0f} MiB Node/Bun runtime install without offline stdlib introspection."),
     ]
     card_svg = []
     for idx, (num, title, vtext, otext) in enumerate(cards):
@@ -1230,17 +1272,30 @@ def build_comparison_svgs(use_stubs: bool = False):
   </defs>
   <rect width="960" height="492" rx="16" fill="url(#bg)"/>
   <rect x="1" y="1" width="958" height="490" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
-  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">Why vexo v1.0.0 Differs from OpenCode and Heavy Coding Agents</text>
+  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">Why vexo v1.1.0 Differs from OpenCode and Heavy Coding Agents</text>
   <text x="32" y="64" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">Built around the daily Linux terminal workflow, small local/free models, and single-process simplicity</text>
 {chr(10).join(card_svg)}
 </svg>
 '''
     (ASSETS / "compare-architecture.svg").write_text(svg3)
 
-    # 4) compare-head-to-head.svg
+    # 4) compare-head-to-head.svg (10 tasks)
+    default_titles = [
+        "Production port lookup",
+        "Billing script bugfix",
+        "Nginx 502 spike analysis",
+        "Staging-to-prod config alignment",
+        "CSV and SQLite warehouse sync",
+        "Systemd and sysctl hardening",
+        "Edge TLS, SSH and nftables audit",
+        "Python 3.15 stdlib migration",
+        "Threaded job runner debugging",
+        "Telemetry collector outage",
+    ]
     rows_svg = []
     v_pass = 0
     o_pass = 0
+    o_to_count = 0
     v_steps_tot = 0
     o_steps_tot = 0
     v_tok_tot = 0
@@ -1249,31 +1304,24 @@ def build_comparison_svgs(use_stubs: bool = False):
     o_ms_tot = 0
     v_ctx_tot = 0
 
-    for idx in range(5):
+    for idx in range(10):
         vt = vex_traces[idx]
         ot = oc_traces[idx]
-        default_titles = [
-            "Production port lookup",
-            "Billing script bugfix",
-            "Systemd and sysctl hardening",
-            "Python 3.15 stdlib migration",
-            "Telemetry collector outage",
-        ]
         title = default_titles[idx]
-        cy = 108 + idx * 68
+        cy = 106 + idx * 64
         if use_stubs:
             rows_svg.append(
                 f'''  <g>
-    <rect x="28" y="{cy}" width="904" height="58" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
-    <rect x="28" y="{cy + 10}" width="4" height="38" rx="2" fill="#56d4dd"/>
-    <rect x="42" y="{cy + 16}" width="44" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
-    <text x="64" y="{cy + 31}" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T{idx+1}</text>
-    <text x="96" y="{cy + 26}" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">{_xml(title)}</text>
-    <text x="96" y="{cy + 45}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">vexo v1.0.0 trace</text>
-    <rect x="430" y="{cy + 16}" width="134" height="26" rx="13" fill="#262016" stroke="#eeba58" stroke-width="1.1"/>
-    <text x="497" y="{cy + 33}" text-anchor="middle" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.8" font-weight="700">PENDING</text>
-    <rect x="572" y="{cy + 16}" width="114" height="26" rx="13" fill="#262016" stroke="#eeba58" stroke-width="1.1"/>
-    <text x="629" y="{cy + 33}" text-anchor="middle" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.8" font-weight="700">PENDING</text>
+    <rect x="28" y="{cy}" width="904" height="56" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+    <rect x="28" y="{cy + 9}" width="4" height="38" rx="2" fill="#56d4dd"/>
+    <rect x="42" y="{cy + 16}" width="40" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="62" y="{cy + 31}" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T{idx+1}</text>
+    <text x="94" y="{cy + 25}" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">{_xml(title[:42])}</text>
+    <text x="94" y="{cy + 44}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">vexo v1.1.0 trace</text>
+    <rect x="428" y="{cy + 15}" width="124" height="26" rx="13" fill="#262016" stroke="#eeba58" stroke-width="1.1"/>
+    <text x="490" y="{cy + 32}" text-anchor="middle" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">PENDING</text>
+    <rect x="562" y="{cy + 15}" width="122" height="26" rx="13" fill="#262016" stroke="#eeba58" stroke-width="1.1"/>
+    <text x="623" y="{cy + 32}" text-anchor="middle" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">PENDING</text>
   </g>'''
             )
             continue
@@ -1295,6 +1343,7 @@ def build_comparison_svgs(use_stubs: bool = False):
 
         v_pass += int(v_ok)
         o_pass += int(o_ok)
+        o_to_count += int(o_to)
         v_steps_tot += v_steps
         o_steps_tot += o_steps
         v_tok_tot += v_in
@@ -1305,80 +1354,81 @@ def build_comparison_svgs(use_stubs: bool = False):
 
         v_sc_disp = v_sc.replace("SCORE=", "")
         o_sc_disp = o_sc.replace("SCORE=", "")
-        if not v_ok and idx == 3:
-            v_lbl = "vexo 3/4 (4/4 UT)"
+        v_lbl = f"vexo {v_sc_disp}" if len(f"vexo {v_sc_disp}") <= 17 else f"vexo {v_sc_disp[:13]}"
+        if o_to and not o_ok:
+            o_lbl = f"OC {o_sc_disp} (TO)" if len(f"OC {o_sc_disp} (TO)") <= 17 else "OC TO"
         else:
-            v_lbl = f"vexo {v_sc_disp}"
-        if o_to:
-            o_lbl = f"OC {o_sc_disp} (TO)" if not o_ok else "OC PASS (TO)"
-        else:
-            o_lbl = f"OC {o_sc_disp}"
+            o_lbl = f"OC {o_sc_disp}" if len(f"OC {o_sc_disp}") <= 17 else f"OC {o_sc_disp[:13]}"
         v_col = "#56d392" if v_ok else "#eeba58"
         o_col = "#56d392" if o_ok else "#eeba58"
         v_bg = "#123326" if v_ok else "#2e2412"
         o_bg = "#123326" if o_ok else "#2e2412"
-        oc_sub = f"OC {o_steps} steps · {o_ms/1000:.1f}s" + (" (timeout)" if o_to else "")
-        v_ctx_lbl = f"{v_ctx//1024} KB ctx" if v_ctx >= 1024 else "0 KB ctx"
+        v_ctx_part = f" · {v_ctx//1024} KB ctx" if v_ctx >= 1024 else ""
+        v_sub = f"vexo {v_steps}st · {v_ms/1000:.1f}s · {v_in:,} tok{v_ctx_part}"
+        o_sub = f"OC {o_steps}st · {o_ms/1000:.1f}s" + (" (TO)" if o_to else "")
 
         rows_svg.append(
             f'''  <g>
-    <rect x="28" y="{cy}" width="904" height="58" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
-    <rect x="28" y="{cy + 10}" width="4" height="38" rx="2" fill="#56d4dd"/>
-    <rect x="42" y="{cy + 16}" width="44" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
-    <text x="64" y="{cy + 31}" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T{idx+1}</text>
-    <text x="96" y="{cy + 25}" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">{_xml(title[:44])}</text>
-    <text x="96" y="{cy + 44}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">vexo {v_steps}st · {v_ms/1000:.1f}s · {v_in:,} tok · {v_ctx_lbl}</text>
+    <rect x="28" y="{cy}" width="904" height="56" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+    <rect x="28" y="{cy + 9}" width="4" height="38" rx="2" fill="#56d4dd"/>
+    <rect x="42" y="{cy + 16}" width="40" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="62" y="{cy + 31}" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T{idx+1}</text>
+    <text x="94" y="{cy + 24}" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">{_xml(title[:42])}</text>
+    <text x="94" y="{cy + 43}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">{_xml(v_sub[:52])}</text>
 
-    <rect x="430" y="{cy + 16}" width="134" height="26" rx="13" fill="{v_bg}" stroke="{v_col}" stroke-opacity="0.8" stroke-width="1.1"/>
-    <text x="497" y="{cy + 33}" text-anchor="middle" fill="{v_col}" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">{_xml(v_lbl)}</text>
+    <rect x="428" y="{cy + 15}" width="124" height="26" rx="13" fill="{v_bg}" stroke="{v_col}" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="490" y="{cy + 32}" text-anchor="middle" fill="{v_col}" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">{_xml(v_lbl)}</text>
 
-    <rect x="572" y="{cy + 16}" width="124" height="26" rx="13" fill="{o_bg}" stroke="{o_col}" stroke-opacity="0.8" stroke-width="1.1"/>
-    <text x="634" y="{cy + 33}" text-anchor="middle" fill="{o_col}" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">{_xml(o_lbl)}</text>
-    <text x="704" y="{cy + 24}" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">{_xml(oc_sub)}</text>
-    <text x="704" y="{cy + 42}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">{o_in:,} input tok</text>
+    <rect x="562" y="{cy + 15}" width="122" height="26" rx="13" fill="{o_bg}" stroke="{o_col}" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="623" y="{cy + 32}" text-anchor="middle" fill="{o_col}" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">{_xml(o_lbl)}</text>
+    <text x="696" y="{cy + 24}" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">{_xml(o_sub)}</text>
+    <text x="696" y="{cy + 42}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">{o_in:,} in tok</text>
   </g>'''
         )
 
-    svg4 = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 556" width="960" height="556">
+    svg_height = 108 + 10 * 64 + 106
+    sum_y = 756
+    svg4 = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 {svg_height}" width="960" height="{svg_height}">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0c1017"/><stop offset="55%" stop-color="#111722"/><stop offset="100%" stop-color="#0e141d"/>
     </linearGradient>
   </defs>
-  <rect width="960" height="556" rx="16" fill="url(#bg)"/>
-  <rect x="1" y="1" width="958" height="554" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
+  <rect width="960" height="{svg_height}" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="958" height="{svg_height - 2}" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
 
-  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">5 Live Linux and Dev Tasks: vexo v1.0.0 vs {_xml(oc_label)}</text>
-  <text x="32" y="64" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Model: nvidia/nemotron-3.5-super-vl:free via OpenRouter · identical sandboxes, natural prompts, strict verifiers</text>
+  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">10 Live Linux and Dev Tasks: vexo v1.1.0 vs {_xml(oc_label)}</text>
+  <text x="32" y="63" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Model: nvidia/nemotron-3.5-super-vl:free via OpenRouter · identical sandboxes, natural prompts, strict verifiers</text>
 
-  <text x="96" y="94" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">REALISTIC TASK + VEXO TRACE</text>
-  <text x="497" y="94" text-anchor="middle" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">VEXO v1.0.0</text>
-  <text x="634" y="94" text-anchor="middle" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">OPENCODE</text>
-  <text x="704" y="94" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">OPENCODE USAGE</text>
+  <text x="94" y="93" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">REALISTIC TASK (T1-T10) + VEXO TRACE</text>
+  <text x="490" y="93" text-anchor="middle" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">VEXO v1.1.0</text>
+  <text x="623" y="93" text-anchor="middle" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">OPENCODE</text>
+  <text x="696" y="93" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">OPENCODE USAGE</text>
 
 {chr(10).join(rows_svg)}
 
-  <rect x="28" y="454" width="904" height="82" rx="12" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
-  <text x="44" y="482" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{'PENDING' if use_stubs else f'vexo: {v_pass}/5 PASS'}</text>
-  <text x="44" y="504" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">{'reference' if use_stubs else f'OpenCode {o_pass}/5 (2 TO)'}</text>
+  <rect x="28" y="{sum_y}" width="904" height="80" rx="12" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
+  <text x="44" y="{sum_y + 28}" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{'PENDING' if use_stubs else f'vexo: {v_pass}/10 PASS'}</text>
+  <text x="44" y="{sum_y + 50}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2">{'reference' if use_stubs else f'OpenCode {o_pass}/10 PASS ({o_to_count} TO)'}</text>
 
-  <text x="220" y="482" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{'PENDING' if use_stubs else f'{v_tok_tot:,} vs {o_tok_tot:,}'}</text>
-  <text x="220" y="504" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">input tokens (vexo / OC)</text>
+  <text x="218" y="{sum_y + 28}" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{'PENDING' if use_stubs else f'{v_tok_tot:,} vs {o_tok_tot:,}'}</text>
+  <text x="218" y="{sum_y + 50}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2">total input tokens (vexo / OC)</text>
 
-  <text x="442" y="482" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{'PENDING' if use_stubs else f'{v_steps_tot} vs {o_steps_tot} steps'}</text>
-  <text x="442" y="504" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">{'wall time pending' if use_stubs else f'wall {v_ms_tot/1000:.0f}s vs {o_ms_tot/1000:.0f}s'}</text>
+  <text x="442" y="{sum_y + 28}" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{'PENDING' if use_stubs else f'{v_steps_tot} vs {o_steps_tot} steps'}</text>
+  <text x="442" y="{sum_y + 50}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2">{'wall time pending' if use_stubs else f'wall {v_ms_tot/1000:.0f}s vs {o_ms_tot/1000:.0f}s'}</text>
 
-  <text x="672" y="482" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{'FTS5 ready' if use_stubs else f'{v_ctx_tot//1024} KB ctx'}</text>
-  <text x="672" y="504" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">{'local FTS5 saved' if not use_stubs else '420 KB demo indexed locally'}</text>
+  <text x="672" y="{sum_y + 28}" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{'FTS5 ready' if use_stubs else f'{v_ctx_tot//1024:,} KB ctx'}</text>
+  <text x="672" y="{sum_y + 50}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2">{'local FTS5 saved' if not use_stubs else '420 KB demo indexed locally'}</text>
 </svg>
 '''
     (ASSETS / "compare-head-to-head.svg").write_text(svg4)
-    print(f"Wrote 4 comparison SVGs ({'STUBS' if use_stubs else f'vexo {v_pass}/5, OpenCode {o_pass}/5'})")
+    print(f"Wrote 4 comparison SVGs ({'STUBS' if use_stubs else f'vexo {v_pass}/10, OpenCode {o_pass}/10'})")
 
 
 def main():
     use_stubs = os.environ.get("VEXO_BENCH_STUBS", "").strip() == "1"
     build_banner_gif()
+    build_settings_gif()
     build_inline_fix_gif()
     build_vex_showcase_gif()
     build_code_mode_gif()
@@ -1392,7 +1442,7 @@ def main():
     render_task_gifs(use_stubs=use_stubs)
     build_comparison_svgs(use_stubs=use_stubs)
     print(
-        f"Rendered v1.0.0 banner, GIFs, and 4 comparison SVGs (stubs={use_stubs})"
+        f"Rendered v1.1.0 banner, GIFs, and 4 comparison SVGs (stubs={use_stubs})"
     )
 
 

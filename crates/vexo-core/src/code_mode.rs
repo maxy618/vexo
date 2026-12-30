@@ -107,6 +107,7 @@ pub struct CodeBridgeStats {
     pub ctx_calls: usize,
     pub logs_calls: usize,
     pub todo_calls: usize,
+    pub modified_files: Vec<vexo_protocol::FileChange>,
 }
 
 impl CodeBridgeStats {
@@ -492,10 +493,16 @@ async fn dispatch_bridge_call(
             stats.file_calls += 1;
             let path = params.get("path").and_then(Value::as_str).unwrap_or("");
             let target = params.get("target").and_then(Value::as_str);
-            let replacement = params
-                .get("replacement")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let replacement = match params.get("replacement").or_else(|| params.get("content")) {
+                Some(Value::String(s)) => s.clone(),
+                Some(v @ (Value::Object(_) | Value::Array(_))) => {
+                    format!("{}\n", serde_json::to_string_pretty(v).unwrap_or_default())
+                }
+                Some(Value::Null) | None => {
+                    return json!({"ok": false, "error": "edit_file error: missing 'replacement' string"});
+                }
+                Some(v) => v.to_string(),
+            };
             let replace_all = params
                 .get("replace_all")
                 .and_then(Value::as_bool)
@@ -503,7 +510,11 @@ async fn dispatch_bridge_call(
             let create = params
                 .get("create")
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
+                .unwrap_or(false)
+                || params
+                    .get("overwrite")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
             let symbol = params.get("symbol").and_then(Value::as_str);
             let start_line = params
                 .get("start_line")
@@ -519,7 +530,7 @@ async fn dispatch_bridge_call(
             let req = files::EditRequest {
                 path,
                 target,
-                replacement,
+                replacement: &replacement,
                 replace_all,
                 create,
                 symbol,
@@ -528,10 +539,40 @@ async fn dispatch_bridge_call(
             };
             match files::plan_edit_smart(&req) {
                 Ok(plan) => {
+                    let existed = plan.existed;
+                    let changes_count = plan.changes_count;
+                    let diff_preview = plan.diff_preview.clone();
+                    let path_disp = plan.path.display().to_string();
                     let before = snapshot_file(&plan.path);
                     match files::apply_edit(&plan) {
                         Ok(out) => {
                             record_undo_change(ctx.undo, &plan.path, before, &out);
+                            let mut added = 0usize;
+                            let mut removed = 0usize;
+                            let mut diff_lines = Vec::new();
+                            for line in diff_preview.lines() {
+                                let t = line.trim_start();
+                                if t.starts_with('+') {
+                                    added += 1;
+                                } else if t.starts_with('-') {
+                                    removed += 1;
+                                }
+                                if diff_lines.len() < 4
+                                    && (t.starts_with('+') || t.starts_with('-'))
+                                {
+                                    diff_lines.push(line.to_string());
+                                }
+                            }
+                            if added == 0 && removed == 0 {
+                                added = changes_count;
+                            }
+                            stats.modified_files.push(vexo_protocol::FileChange {
+                                path: path_disp,
+                                added,
+                                removed,
+                                created: !existed,
+                                diff_lines,
+                            });
                             json!({"ok": true, "result": out})
                         }
                         Err(e) => json!({"ok": false, "error": format!("edit_file error: {e}")}),
@@ -572,10 +613,40 @@ async fn dispatch_bridge_call(
             }
             match config_patch::plan_config_patch(path, format, &ops) {
                 Ok(plan) => {
+                    let existed = plan.existed;
+                    let changes_count = plan.changes_count;
+                    let diff_preview = plan.diff_preview.clone();
+                    let path_disp = plan.path.display().to_string();
                     let before = snapshot_file(&plan.path);
                     match files::apply_edit(&plan) {
                         Ok(out) => {
                             record_undo_change(ctx.undo, &plan.path, before, &out);
+                            let mut added = 0usize;
+                            let mut removed = 0usize;
+                            let mut diff_lines = Vec::new();
+                            for line in diff_preview.lines() {
+                                let t = line.trim_start();
+                                if t.starts_with('+') {
+                                    added += 1;
+                                } else if t.starts_with('-') {
+                                    removed += 1;
+                                }
+                                if diff_lines.len() < 4
+                                    && (t.starts_with('+') || t.starts_with('-'))
+                                {
+                                    diff_lines.push(line.to_string());
+                                }
+                            }
+                            if added == 0 && removed == 0 {
+                                added = changes_count;
+                            }
+                            stats.modified_files.push(vexo_protocol::FileChange {
+                                path: path_disp,
+                                added,
+                                removed,
+                                created: !existed,
+                                diff_lines,
+                            });
                             json!({"ok": true, "result": out})
                         }
                         Err(e) => json!({"ok": false, "error": format!("patch_config error: {e}")}),
@@ -1045,7 +1116,10 @@ def help():
     return (
         "vexo code-mode helpers:\n"
         "  read_file(path, start_line=None, end_line=None, numbered=False) -> str\n"
-        "  edit_file(path, target=None, replacement='', replace_all=False, create=False, symbol=None, start_line=None, end_line=None) -> str\n"
+        "  list_dir(path='.') -> str  # lists files/subdirs (read_file on directory also lists)\n"
+        "  read_files(paths, numbered=False) -> dict[str, str]\n"
+        "  edit_file(path, target=None, replacement='', replace_all=False, create=False, overwrite=False, symbol=None, start_line=None, end_line=None) -> str\n"
+        "  write_file(path, content) -> str  # create or overwrite entire file\n"
         "  patch_config(path, ops, format=None) -> str\n"
         "  set_contract(criteria, check_cmd=None, check_python=None) -> str\n"
         "  search_system(mode, query, path=None, max_results=20) -> str  # mode: files|grep|system|os_delta|docs_local\n"
@@ -1075,12 +1149,20 @@ def read_file(path, start_line=None, end_line=None, numbered=False):
     return _require(_call("read_file", **params))
 
 
-def edit_file(path, target=None, replacement="", replace_all=False, create=False, symbol=None, start_line=None, end_line=None):
+def list_dir(path="."):
+    return read_file(path)
+
+
+def read_files(paths, numbered=False):
+    return {str(p): read_file(p, numbered=numbered) for p in paths}
+
+
+def edit_file(path, target=None, replacement="", replace_all=False, create=False, overwrite=False, symbol=None, start_line=None, end_line=None):
     params = {
         "path": str(path),
         "replacement": replacement,
         "replace_all": bool(replace_all),
-        "create": bool(create),
+        "create": bool(create or overwrite),
     }
     if target is not None:
         params["target"] = target
@@ -1091,6 +1173,10 @@ def edit_file(path, target=None, replacement="", replace_all=False, create=False
     if end_line is not None:
         params["end_line"] = int(end_line)
     return _require(_call("edit_file", **params))
+
+
+def write_file(path, content):
+    return edit_file(path, replacement=content, create=True)
 
 
 def patch_config(path, ops, format=None):
@@ -1505,6 +1591,77 @@ print("EDIT_BLOCKED:", edit_blocked)
     }
 
     #[tokio::test]
+    async fn python_read_files_and_write_file_overwrite_work() {
+        let dir = create_bridge_dir().unwrap();
+        let f1 = dir.join("a.txt");
+        let f2 = dir.join("b.txt");
+        stdfs::write(&f1, "alpha\n").unwrap();
+        stdfs::write(&f2, "beta\n").unwrap();
+
+        let cfg = test_config();
+        let client = reqwest::Client::new();
+        let mut ctx_store = CtxStore::new().unwrap();
+        let mut todos = Vec::new();
+        let mut contract = None;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let cancel = CancelFlag::default();
+        let skills = SkillRegistry::load_default();
+        let mut loaded_skills = Vec::new();
+        let mut pending_images = Vec::new();
+
+        let code = format!(
+            r#"import vexo
+files = vexo.read_files([{f1:?}, {f2:?}])
+vexo.write_file({f2:?}, "gamma\n")
+vexo.edit_file({f1:?}, replacement="delta\n", overwrite=True)
+after2 = vexo.read_file({f2:?})
+after1 = vexo.read_file({f1:?})
+print("BEFORE_A:", files[{f1:?}].strip())
+print("AFTER_1:", after1.strip())
+print("AFTER_2:", after2.strip())
+"#
+        );
+
+        let mut mode_ctx = CodeModeContext {
+            config: &cfg,
+            client: &client,
+            ctx_store: &mut ctx_store,
+            todos: &mut todos,
+            contract: &mut contract,
+            event_tx: &tx,
+            cancel: &cancel,
+            active_model: "test-model",
+            skill_registry: &skills,
+            loaded_skills: &mut loaded_skills,
+            pending_images: &mut pending_images,
+            undo: None,
+            step_id: 1,
+        };
+        let res = run_code_mode(CodeLanguage::Python, &code, 15, &mut mode_ctx)
+            .await
+            .unwrap();
+        assert_eq!(res.exit_code, Some(0), "output: {}", res.output);
+        assert!(
+            res.output.contains("BEFORE_A: alpha"),
+            "output: {}",
+            res.output
+        );
+        assert!(
+            res.output.contains("AFTER_1: delta"),
+            "output: {}",
+            res.output
+        );
+        assert!(
+            res.output.contains("AFTER_2: gamma"),
+            "output: {}",
+            res.output
+        );
+        assert_eq!(res.stats.file_calls, 6);
+
+        let _ = stdfs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn python_code_mode_loads_skill_and_mounts_vexo_skill() {
         let cfg = test_config();
         let client = reqwest::Client::new();
@@ -1518,10 +1675,10 @@ print("EDIT_BLOCKED:", edit_blocked)
         let mut pending_images = Vec::new();
 
         let code = r#"import vexo
-vexo.load_skill("pptx")
+vexo.load_skill("systemd-ops")
 import vexo_skill
-print("HAS_DECK:", hasattr(vexo_skill, "build_deck"))
-print("HAS_VERIFY:", hasattr(vexo_skill, "verify_deck"))
+print("HAS_UNIT:", hasattr(vexo_skill, "check_systemd_unit"))
+print("HAS_GEN:", hasattr(vexo_skill, "generate_hardened_service"))
 "#;
         let mut mode_ctx = CodeModeContext {
             config: &cfg,
@@ -1543,16 +1700,16 @@ print("HAS_VERIFY:", hasattr(vexo_skill, "verify_deck"))
             .unwrap();
         assert_eq!(res.exit_code, Some(0), "output: {}", res.output);
         assert!(
-            res.output.contains("HAS_DECK: True"),
+            res.output.contains("HAS_UNIT: True"),
             "output: {}",
             res.output
         );
         assert!(
-            res.output.contains("HAS_VERIFY: True"),
+            res.output.contains("HAS_GEN: True"),
             "output: {}",
             res.output
         );
-        assert!(loaded_skills.iter().any(|s| s == "pptx"));
+        assert!(loaded_skills.iter().any(|s| s == "systemd-ops"));
     }
 
     #[tokio::test]

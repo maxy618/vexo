@@ -6,23 +6,23 @@
   </defs>
   <rect width="960" height="492" rx="16" fill="url(#bg)"/>
   <rect x="1" y="1" width="958" height="490" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
-  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">Why vexo v1.0.0 Differs from OpenCode and Heavy Coding Agents</text>
+  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">Why vexo v1.1.0 Differs from OpenCode and Heavy Coding Agents</text>
   <text x="32" y="64" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">Built around the daily Linux terminal workflow, small local/free models, and single-process simplicity</text>
   <g>
     <rect x="28" y="92" width="904" height="84" rx="12" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
     <rect x="44" y="110" width="38" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.6" stroke-width="1"/>
     <text x="63" y="125" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">01</text>
     <text x="96" y="121" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Inline TUI + Live Steering + Vex 4.1</text>
-    <text x="96" y="142" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">vexo: Right-beside-output ceramic fox (190 behaviors, 30 skill scenes, 200 captions), live queue, Ctrl+O inspector.</text>
+    <text x="96" y="142" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">vexo: Right-beside-output ceramic fox (291 behaviors, 22 SceneFx, 6 Linux skills), live queue, Ctrl+O inspector.</text>
     <text x="96" y="161" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">OpenCode: Opens an alternate-screen or server-backed workspace.</text>
   </g>
   <g>
     <rect x="28" y="188" width="904" height="84" rx="12" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
     <rect x="44" y="206" width="38" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.6" stroke-width="1"/>
     <text x="63" y="221" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">02</text>
-    <text x="96" y="217" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Code Mode + Skills + Document Studio</text>
-    <text x="96" y="238" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">vexo: Python/Bash chains over Unix socket, 9 executable @skills, @pptx/@docx/@pdf verified without Vision.</text>
-    <text x="96" y="257" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">OpenCode: Fixed single-tool calls per turn; raw logs fill context window.</text>
+    <text x="96" y="217" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Code Mode + Parallel Reads + Auto-Loaded Skills</text>
+    <text x="96" y="238" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">vexo: Unix-socket Python/Bash chains, concurrent read-only batch calls, zero-turn skill auto-load, 6 Linux @skills.</text>
+    <text x="96" y="257" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">OpenCode: Single-tool calls per turn; raw logs overflow context.</text>
   </g>
   <g>
     <rect x="28" y="284" width="904" height="84" rx="12" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
@@ -36,8 +36,8 @@
     <rect x="28" y="380" width="904" height="84" rx="12" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
     <rect x="44" y="398" width="38" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.6" stroke-width="1"/>
     <text x="63" y="413" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">04</text>
-    <text x="96" y="409" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Offline Docs + Desktop + 7.6 MiB Binary</text>
-    <text x="96" y="430" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">vexo: Local man/stdlib docs, AT-SPI2 UI map, contracts, 2-choice updater in one 7.8 MiB binary.</text>
-    <text x="96" y="449" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">OpenCode: 271 MB Node/Bun runtime install without offline stdlib FTS5.</text>
+    <text x="96" y="409" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Offline Docs + Live Runtime + Rust Binary</text>
+    <text x="96" y="430" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">vexo: Local man pages + live Python stdlib introspection, AT-SPI2 UI map, 2-choice updater in one 8.0 MiB binary.</text>
+    <text x="96" y="449" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">OpenCode: 259 MiB Node/Bun runtime install without offline stdlib introspection.</text>
   </g>
 </svg>

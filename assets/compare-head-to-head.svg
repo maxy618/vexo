@@ -1,111 +1,191 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 556" width="960" height="556">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 854" width="960" height="854">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0c1017"/><stop offset="55%" stop-color="#111722"/><stop offset="100%" stop-color="#0e141d"/>
     </linearGradient>
   </defs>
-  <rect width="960" height="556" rx="16" fill="url(#bg)"/>
-  <rect x="1" y="1" width="958" height="554" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
+  <rect width="960" height="854" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="958" height="852" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
 
-  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">5 Live Linux and Dev Tasks: vexo v1.0.0 vs OpenCode v2.6.7</text>
-  <text x="32" y="64" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Model: nvidia/nemotron-3.5-super-vl:free via OpenRouter · identical sandboxes, natural prompts, strict verifiers</text>
+  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">10 Live Linux and Dev Tasks: vexo v1.1.0 vs OpenCode v2.6.7</text>
+  <text x="32" y="63" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Model: nvidia/nemotron-3.5-super-vl:free via OpenRouter · identical sandboxes, natural prompts, strict verifiers</text>
 
-  <text x="96" y="94" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">REALISTIC TASK + VEXO TRACE</text>
-  <text x="497" y="94" text-anchor="middle" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">VEXO v1.0.0</text>
-  <text x="634" y="94" text-anchor="middle" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">OPENCODE</text>
-  <text x="704" y="94" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">OPENCODE USAGE</text>
+  <text x="94" y="93" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">REALISTIC TASK (T1-T10) + VEXO TRACE</text>
+  <text x="490" y="93" text-anchor="middle" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">VEXO v1.1.0</text>
+  <text x="623" y="93" text-anchor="middle" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">OPENCODE</text>
+  <text x="696" y="93" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">OPENCODE USAGE</text>
 
   <g>
-    <rect x="28" y="108" width="904" height="58" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
-    <rect x="28" y="118" width="4" height="38" rx="2" fill="#56d4dd"/>
-    <rect x="42" y="124" width="44" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
-    <text x="64" y="139" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T1</text>
-    <text x="96" y="133" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">Production port lookup</text>
-    <text x="96" y="152" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">vexo 7st · 26.1s · 14,918 tok · 0 KB ctx</text>
+    <rect x="28" y="106" width="904" height="56" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+    <rect x="28" y="115" width="4" height="38" rx="2" fill="#56d4dd"/>
+    <rect x="42" y="122" width="40" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="62" y="137" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T1</text>
+    <text x="94" y="130" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">Production port lookup</text>
+    <text x="94" y="149" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">vexo 6st · 14.2s · 9,613 tok</text>
 
-    <rect x="430" y="124" width="134" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
-    <text x="497" y="141" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">vexo PASS</text>
+    <rect x="428" y="121" width="124" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="490" y="138" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">vexo PASS</text>
 
-    <rect x="572" y="124" width="124" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
-    <text x="634" y="141" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">OC PASS</text>
-    <text x="704" y="132" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">OC 9 steps · 34.1s</text>
-    <text x="704" y="150" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">19,549 input tok</text>
+    <rect x="562" y="121" width="122" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="623" y="138" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">OC PASS</text>
+    <text x="696" y="130" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">OC 11st · 18.8s</text>
+    <text x="696" y="148" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">20,153 in tok</text>
   </g>
   <g>
-    <rect x="28" y="176" width="904" height="58" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
-    <rect x="28" y="186" width="4" height="38" rx="2" fill="#56d4dd"/>
-    <rect x="42" y="192" width="44" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
-    <text x="64" y="207" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T2</text>
-    <text x="96" y="201" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">Billing script bugfix</text>
-    <text x="96" y="220" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">vexo 15st · 41.4s · 49,036 tok · 0 KB ctx</text>
+    <rect x="28" y="170" width="904" height="56" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+    <rect x="28" y="179" width="4" height="38" rx="2" fill="#56d4dd"/>
+    <rect x="42" y="186" width="40" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="62" y="201" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T2</text>
+    <text x="94" y="194" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">Billing script bugfix</text>
+    <text x="94" y="213" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">vexo 10st · 28.4s · 24,716 tok</text>
 
-    <rect x="430" y="192" width="134" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
-    <text x="497" y="209" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">vexo PASS</text>
+    <rect x="428" y="185" width="124" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="490" y="202" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">vexo PASS</text>
 
-    <rect x="572" y="192" width="124" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
-    <text x="634" y="209" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">OC PASS</text>
-    <text x="704" y="200" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">OC 13 steps · 35.2s</text>
-    <text x="704" y="218" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">25,725 input tok</text>
+    <rect x="562" y="185" width="122" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="623" y="202" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">OC PASS</text>
+    <text x="696" y="194" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">OC 14st · 37.9s</text>
+    <text x="696" y="212" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">20,659 in tok</text>
   </g>
   <g>
-    <rect x="28" y="244" width="904" height="58" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
-    <rect x="28" y="254" width="4" height="38" rx="2" fill="#56d4dd"/>
-    <rect x="42" y="260" width="44" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
-    <text x="64" y="275" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T3</text>
-    <text x="96" y="269" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">Systemd and sysctl hardening</text>
-    <text x="96" y="288" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">vexo 41st · 358.5s · 302,343 tok · 14 KB ctx</text>
+    <rect x="28" y="234" width="904" height="56" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+    <rect x="28" y="243" width="4" height="38" rx="2" fill="#56d4dd"/>
+    <rect x="42" y="250" width="40" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="62" y="265" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T3</text>
+    <text x="94" y="258" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">Nginx 502 spike analysis</text>
+    <text x="94" y="277" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">vexo 8st · 35.6s · 53,039 tok · 2478 KB ctx</text>
 
-    <rect x="430" y="260" width="134" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
-    <text x="497" y="277" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">vexo PASS 4/4</text>
+    <rect x="428" y="249" width="124" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="490" y="266" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">vexo PASS 4/4</text>
 
-    <rect x="572" y="260" width="124" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
-    <text x="634" y="277" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">OC PASS 4/4</text>
-    <text x="704" y="268" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">OC 12 steps · 214.7s</text>
-    <text x="704" y="286" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">28,363 input tok</text>
+    <rect x="562" y="249" width="122" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="623" y="266" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">OC PASS 4/4</text>
+    <text x="696" y="258" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">OC 12st · 45.9s</text>
+    <text x="696" y="276" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">145,080 in tok</text>
   </g>
   <g>
-    <rect x="28" y="312" width="904" height="58" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
-    <rect x="28" y="322" width="4" height="38" rx="2" fill="#56d4dd"/>
-    <rect x="42" y="328" width="44" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
-    <text x="64" y="343" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T4</text>
-    <text x="96" y="337" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">Python 3.15 stdlib migration</text>
-    <text x="96" y="356" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">vexo 48st · 362.6s · 386,245 tok · 2 KB ctx</text>
+    <rect x="28" y="298" width="904" height="56" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+    <rect x="28" y="307" width="4" height="38" rx="2" fill="#56d4dd"/>
+    <rect x="42" y="314" width="40" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="62" y="329" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T4</text>
+    <text x="94" y="322" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">Staging-to-prod config alignment</text>
+    <text x="94" y="341" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">vexo 17st · 23.7s · 23,411 tok</text>
 
-    <rect x="430" y="328" width="134" height="26" rx="13" fill="#2e2412" stroke="#eeba58" stroke-opacity="0.8" stroke-width="1.1"/>
-    <text x="497" y="345" text-anchor="middle" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">vexo 3/4 (4/4 UT)</text>
+    <rect x="428" y="313" width="124" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="490" y="330" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">vexo PASS</text>
 
-    <rect x="572" y="328" width="124" height="26" rx="13" fill="#2e2412" stroke="#eeba58" stroke-opacity="0.8" stroke-width="1.1"/>
-    <text x="634" y="345" text-anchor="middle" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">OC FAIL (TO)</text>
-    <text x="704" y="336" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">OC 20 steps · 240.1s (timeout)</text>
-    <text x="704" y="354" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">53,716 input tok</text>
+    <rect x="562" y="313" width="122" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="623" y="330" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">OC PASS</text>
+    <text x="696" y="322" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">OC 14st · 21.5s</text>
+    <text x="696" y="340" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">17,369 in tok</text>
   </g>
   <g>
-    <rect x="28" y="380" width="904" height="58" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
-    <rect x="28" y="390" width="4" height="38" rx="2" fill="#56d4dd"/>
-    <rect x="42" y="396" width="44" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
-    <text x="64" y="411" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T5</text>
-    <text x="96" y="405" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">Telemetry collector outage</text>
-    <text x="96" y="424" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">vexo 62st · 435.5s · 656,171 tok · 474 KB ctx</text>
+    <rect x="28" y="362" width="904" height="56" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+    <rect x="28" y="371" width="4" height="38" rx="2" fill="#56d4dd"/>
+    <rect x="42" y="378" width="40" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="62" y="393" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T5</text>
+    <text x="94" y="386" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">CSV and SQLite warehouse sync</text>
+    <text x="94" y="405" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">vexo 16st · 60.7s · 82,341 tok · 18 KB ctx</text>
 
-    <rect x="430" y="396" width="134" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
-    <text x="497" y="413" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">vexo PASS 6/6</text>
+    <rect x="428" y="377" width="124" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="490" y="394" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">vexo PASS</text>
 
-    <rect x="572" y="396" width="124" height="26" rx="13" fill="#2e2412" stroke="#eeba58" stroke-opacity="0.8" stroke-width="1.1"/>
-    <text x="634" y="413" text-anchor="middle" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">OC 1/6 (TO)</text>
-    <text x="704" y="404" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">OC 31 steps · 300.1s (timeout)</text>
-    <text x="704" y="422" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">124,052 input tok</text>
+    <rect x="562" y="377" width="122" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="623" y="394" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">OC PASS</text>
+    <text x="696" y="386" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">OC 14st · 99.1s</text>
+    <text x="696" y="404" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">52,674 in tok</text>
+  </g>
+  <g>
+    <rect x="28" y="426" width="904" height="56" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+    <rect x="28" y="435" width="4" height="38" rx="2" fill="#56d4dd"/>
+    <rect x="42" y="442" width="40" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="62" y="457" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T6</text>
+    <text x="94" y="450" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">Systemd and sysctl hardening</text>
+    <text x="94" y="469" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">vexo 19st · 89.5s · 84,635 tok</text>
+
+    <rect x="428" y="441" width="124" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="490" y="458" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">vexo PASS 4/4</text>
+
+    <rect x="562" y="441" width="122" height="26" rx="13" fill="#2e2412" stroke="#eeba58" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="623" y="458" text-anchor="middle" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">OC 3/4</text>
+    <text x="696" y="450" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">OC 19st · 167.1s</text>
+    <text x="696" y="468" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">40,816 in tok</text>
+  </g>
+  <g>
+    <rect x="28" y="490" width="904" height="56" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+    <rect x="28" y="499" width="4" height="38" rx="2" fill="#56d4dd"/>
+    <rect x="42" y="506" width="40" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="62" y="521" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T7</text>
+    <text x="94" y="514" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">Edge TLS, SSH and nftables audit</text>
+    <text x="94" y="533" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">vexo 16st · 62.7s · 55,523 tok</text>
+
+    <rect x="428" y="505" width="124" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="490" y="522" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">vexo PASS 4/4</text>
+
+    <rect x="562" y="505" width="122" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="623" y="522" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">OC PASS 4/4</text>
+    <text x="696" y="514" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">OC 16st · 55.7s</text>
+    <text x="696" y="532" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">41,489 in tok</text>
+  </g>
+  <g>
+    <rect x="28" y="554" width="904" height="56" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+    <rect x="28" y="563" width="4" height="38" rx="2" fill="#56d4dd"/>
+    <rect x="42" y="570" width="40" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="62" y="585" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T8</text>
+    <text x="94" y="578" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">Python 3.15 stdlib migration</text>
+    <text x="94" y="597" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">vexo 36st · 304.5s · 353,164 tok · 3 KB ctx</text>
+
+    <rect x="428" y="569" width="124" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="490" y="586" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">vexo PASS</text>
+
+    <rect x="562" y="569" width="122" height="26" rx="13" fill="#2e2412" stroke="#eeba58" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="623" y="586" text-anchor="middle" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">OC FAIL (TO)</text>
+    <text x="696" y="578" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">OC 43st · 240.0s (TO)</text>
+    <text x="696" y="596" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">93,185 in tok</text>
+  </g>
+  <g>
+    <rect x="28" y="618" width="904" height="56" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+    <rect x="28" y="627" width="4" height="38" rx="2" fill="#56d4dd"/>
+    <rect x="42" y="634" width="40" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="62" y="649" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T9</text>
+    <text x="94" y="642" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">Threaded job runner debugging</text>
+    <text x="94" y="661" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">vexo 17st · 114.7s · 59,000 tok</text>
+
+    <rect x="428" y="633" width="124" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="490" y="650" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">vexo PASS</text>
+
+    <rect x="562" y="633" width="122" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="623" y="650" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">OC PASS</text>
+    <text x="696" y="642" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">OC 20st · 94.3s</text>
+    <text x="696" y="660" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">34,872 in tok</text>
+  </g>
+  <g>
+    <rect x="28" y="682" width="904" height="56" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+    <rect x="28" y="691" width="4" height="38" rx="2" fill="#56d4dd"/>
+    <rect x="42" y="698" width="40" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="62" y="713" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T10</text>
+    <text x="94" y="706" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">Telemetry collector outage</text>
+    <text x="94" y="725" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">vexo 52st · 361.3s · 461,377 tok · 504 KB ctx</text>
+
+    <rect x="428" y="697" width="124" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="490" y="714" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">vexo PASS 6/6</text>
+
+    <rect x="562" y="697" width="122" height="26" rx="13" fill="#123326" stroke="#56d392" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="623" y="714" text-anchor="middle" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">OC PASS 6/6</text>
+    <text x="696" y="706" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">OC 39st · 198.5s</text>
+    <text x="696" y="724" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">133,314 in tok</text>
   </g>
 
-  <rect x="28" y="454" width="904" height="82" rx="12" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
-  <text x="44" y="482" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">vexo: 4/5 PASS</text>
-  <text x="44" y="504" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">OpenCode 3/5 (2 TO)</text>
+  <rect x="28" y="756" width="904" height="80" rx="12" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
+  <text x="44" y="784" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">vexo: 10/10 PASS</text>
+  <text x="44" y="806" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2">OpenCode 8/10 PASS (1 TO)</text>
 
-  <text x="220" y="482" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">1,408,713 vs 251,405</text>
-  <text x="220" y="504" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">input tokens (vexo / OC)</text>
+  <text x="218" y="784" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">1,206,819 vs 599,611</text>
+  <text x="218" y="806" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2">total input tokens (vexo / OC)</text>
 
-  <text x="442" y="482" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">173 vs 85 steps</text>
-  <text x="442" y="504" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">wall 1224s vs 824s</text>
+  <text x="442" y="784" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">197 vs 202 steps</text>
+  <text x="442" y="806" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2">wall 1095s vs 979s</text>
 
-  <text x="672" y="482" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">491 KB ctx</text>
-  <text x="672" y="504" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">local FTS5 saved</text>
+  <text x="672" y="784" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">3,004 KB ctx</text>
+  <text x="672" y="806" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2">local FTS5 saved</text>
 </svg>

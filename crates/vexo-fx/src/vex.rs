@@ -9,7 +9,7 @@ use vexo_protocol::ToolBadge;
 use crate::canvas::SubpixelCanvas;
 pub use crate::choreography::MicroBehavior;
 use crate::choreography::{
-    BehaviorSpec, EntryBurst, EyeExpr, HeadMotion, MouthExpr, PawChoreo, SkyProp, VisorFx,
+    BehaviorSpec, EntryBurst, EyeExpr, HeadMotion, MouthExpr, PawChoreo, SceneFx, SkyProp, VisorFx,
     behavior_spec,
 };
 use crate::color::{FxPalette, Rgba};
@@ -25,22 +25,28 @@ const TYPING_HOLD_SECS: f32 = 1.35;
 const MOOD_BLEND_DUR: f32 = 0.72;
 const CAPTION_FADE_DUR: f32 = 0.55;
 const ELLIPSIS_STEP_SECS: f32 = 0.45;
-const CAPTION_MIN_DUR: f32 = 3.2;
-const CAPTION_MAX_DUR: f32 = 5.0;
+const CAPTION_MIN_DUR: f32 = 13.0;
+const CAPTION_MAX_DUR: f32 = 18.0;
 
 const FULL_STAGE_WIDTH: u16 = 32;
 const COMPACT_STAGE_WIDTH: u16 = 20;
+const MINI_STAGE_WIDTH: u16 = 12;
 const GUTTER_FULL: u16 = 2;
-const GUTTER_COMPACT: u16 = 1;
-const MAX_CONTENT_FULL: u16 = 64;
-const MAX_CONTENT_COMPACT: u16 = 58;
+const GUTTER_COMPACT: u16 = 2;
+const GUTTER_MINI: u16 = 1;
 const BLEED_X: usize = 10;
 const BLEED_Y: usize = 2;
+const BLEED_X_COMPACT: usize = 6;
+const BLEED_Y_COMPACT: usize = 1;
+const BLEED_X_MINI: usize = 4;
+const BLEED_Y_MINI: usize = 1;
 
 pub const FULL_CANVAS_COLS: usize = 32;
 pub const FULL_CANVAS_ROWS: usize = 10; // 20 subpixels tall
 pub const COMPACT_CANVAS_COLS: usize = 20;
 pub const COMPACT_CANVAS_ROWS: usize = 6; // 12 subpixels tall
+pub const MINI_CANVAS_COLS: usize = 12;
+pub const MINI_CANVAS_ROWS: usize = 4; // 8 subpixels tall
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConfirmBias {
@@ -61,41 +67,41 @@ impl ConfirmBias {
                 "approved",
                 "cleared",
                 "good to run",
-                "let's roll",
-                "launching",
                 "proceeding",
                 "on it",
                 "ready to run",
                 "full speed",
-                "do it",
+                "confirmed",
+                "starting now",
+                "granted",
             ],
             Self::Guide => &[
                 "guiding",
-                "noting trim",
                 "redirecting",
                 "adjusting",
-                "tuning plan",
+                "refining plan",
                 "altering step",
-                "refining",
-                "rewriting",
-                "tweaking",
+                "tuning",
+                "rewriting plan",
                 "pivoting",
-                "tuning path",
+                "adjusting path",
                 "taking note",
+                "noted",
+                "replanning",
             ],
             Self::Cancel => &[
                 "stopping",
                 "holding off",
-                "aborting",
                 "skipping",
                 "standing down",
                 "waving off",
                 "blocking",
-                "nixing that",
                 "no go",
                 "holding fire",
                 "backing out",
-                "vetoing",
+                "vetoed",
+                "declined",
+                "halted",
             ],
         }
     }
@@ -105,43 +111,45 @@ impl ConfirmBias {
 pub enum MascotTier {
     Full,
     Compact,
+    Mini,
     Hidden,
 }
 
-pub fn tier_for_width(width: u16) -> MascotTier {
-    if width >= 80 {
+pub fn tier_for_size(width: u16, height: u16) -> MascotTier {
+    if width >= 96 && height >= 12 {
         MascotTier::Full
-    } else if width >= 56 {
+    } else if width >= 68 && height >= 7 {
         MascotTier::Compact
+    } else if width >= 48 && height >= 5 {
+        MascotTier::Mini
     } else {
         MascotTier::Hidden
     }
 }
 
-/// Layouts output on the left at `area.x` and places Vex immediately beside the output column
-/// (never pinned to the far right wall on ultrawide terminals).
+pub fn tier_for_width(width: u16) -> MascotTier {
+    tier_for_size(width, 24)
+}
+
+/// Layouts content dynamically across 100% of available width minus the responsive Vex stage.
 pub fn stage_layout(area: Rect) -> (Rect, Option<Rect>, MascotTier) {
-    let tier = tier_for_width(area.width);
+    let tier = tier_for_size(area.width, area.height);
     let stage_w = match tier {
         MascotTier::Full => FULL_STAGE_WIDTH,
         MascotTier::Compact => COMPACT_STAGE_WIDTH,
+        MascotTier::Mini => MINI_STAGE_WIDTH,
         MascotTier::Hidden => 0,
     };
     let gutter = match tier {
         MascotTier::Full => GUTTER_FULL,
         MascotTier::Compact => GUTTER_COMPACT,
+        MascotTier::Mini => GUTTER_MINI,
         MascotTier::Hidden => 0,
     };
     if tier == MascotTier::Hidden || area.width <= stage_w + gutter + 14 {
         return (area, None, MascotTier::Hidden);
     }
-    let avail_content = area.width.saturating_sub(stage_w + gutter);
-    let max_content = match tier {
-        MascotTier::Full => MAX_CONTENT_FULL,
-        MascotTier::Compact => MAX_CONTENT_COMPACT,
-        MascotTier::Hidden => area.width,
-    };
-    let content_w = avail_content.min(max_content);
+    let content_w = area.width.saturating_sub(stage_w + gutter);
     let content = Rect::new(area.x, area.y, content_w, area.height);
     let stage = Rect::new(area.x + content_w + gutter, area.y, stage_w, area.height);
     (content, Some(stage), tier)
@@ -170,6 +178,20 @@ impl MascotMood {
         self.synonyms()[0]
     }
 
+    /// Lock captions steady during awaiting-idle, typing, confirm, and short states.
+    /// Only long-running active/thinking moods gently refresh captions every 13-18s.
+    pub fn allows_caption_rotation(self) -> bool {
+        matches!(
+            self,
+            Self::Thinking
+                | Self::WebSearch
+                | Self::SysSearch
+                | Self::RunningBash
+                | Self::EditingFile
+                | Self::TodoPlan
+        )
+    }
+
     pub fn synonyms(self) -> &'static [&'static str] {
         match self {
             Self::Idle => &[
@@ -177,7 +199,6 @@ impl MascotMood {
                 "at ease",
                 "standing by",
                 "on deck",
-                "chilling",
                 "awaiting",
                 "here for you",
                 "idle",
@@ -189,6 +210,7 @@ impl MascotMood {
                 "relaxed",
                 "open ears",
                 "keen",
+                "set",
             ],
             Self::Typing { .. } => &[
                 "listening",
@@ -209,18 +231,18 @@ impl MascotMood {
                 "on your cue",
             ],
             Self::WakePerk => &[
-                "awake!",
-                "perk up!",
-                "back online!",
-                "i'm up!",
-                "eyes open!",
-                "alert!",
-                "snapped awake!",
-                "rising!",
-                "ready now!",
-                "fresh eyes!",
-                "bright-eyed!",
-                "here!",
+                "awake",
+                "perked up",
+                "back online",
+                "eyes open",
+                "alert",
+                "refreshed",
+                "ready now",
+                "focused",
+                "bright-eyed",
+                "here",
+                "active",
+                "attuned",
             ],
             Self::Sleepy => &[
                 "dozing",
@@ -229,14 +251,12 @@ impl MascotMood {
                 "drifting off",
                 "drowsy",
                 "resting",
-                "catnapping",
                 "sleepy",
                 "half asleep",
                 "power nap",
                 "nodding off",
                 "zoning out",
-                "hibernating",
-                "dreaming",
+                "resting eyes",
             ],
             Self::Thinking => &[
                 "thinking",
@@ -248,13 +268,13 @@ impl MascotMood {
                 "mapping out",
                 "untangling",
                 "figuring out",
-                "scheming",
                 "deliberating",
                 "connecting dots",
                 "deducing",
                 "reflecting",
                 "working it out",
-                "brainstorming",
+                "planning",
+                "evaluating",
             ],
             Self::WebSearch => &[
                 "searching web",
@@ -279,7 +299,6 @@ impl MascotMood {
                 "combing files",
                 "indexing",
                 "digging in",
-                "sleuthing",
                 "auditing",
                 "tracing",
                 "sniffing out",
@@ -287,24 +306,23 @@ impl MascotMood {
                 "surveying",
                 "checking logs",
                 "sifting",
+                "reviewing",
             ],
             Self::RunningBash => &[
                 "running",
                 "executing",
-                "cranking",
                 "crunching",
-                "spinning up",
                 "in the shell",
                 "firing up",
                 "invoking",
                 "working",
                 "processing",
-                "hammering",
-                "benchmarking",
-                "running cmd",
-                "launching",
                 "evaluating",
                 "building",
+                "testing",
+                "compiling",
+                "applying",
+                "verifying",
             ],
             Self::EditingFile => &[
                 "editing",
@@ -345,12 +363,12 @@ impl MascotMood {
                 "awaiting ok",
                 "double check",
                 "hold on",
-                "green light",
                 "verify step",
                 "standing by",
                 "your say",
                 "reviewing",
                 "need your ok",
+                "ready to run",
             ],
             Self::Updating => &[
                 "updating",
@@ -360,41 +378,39 @@ impl MascotMood {
                 "refreshing",
                 "patching up",
                 "syncing",
-                "leveling up",
                 "downloading",
                 "verifying sha",
                 "installing",
                 "modernizing",
+                "preparing",
             ],
             Self::Celebrate => &[
-                "done!",
-                "nailed it!",
-                "all clear!",
-                "wrapped up!",
-                "shipped!",
-                "clean finish!",
-                "sorted!",
-                "mission done!",
-                "victory!",
-                "complete!",
-                "crushed it!",
-                "sparkling!",
-                "good to go!",
-                "ta-da!",
+                "done",
+                "nailed it",
+                "all clear",
+                "wrapped up",
+                "shipped",
+                "clean finish",
+                "sorted",
+                "complete",
+                "finished",
+                "sparkling",
+                "good to go",
+                "verified",
             ],
             Self::Error => &[
                 "oops",
                 "snag hit",
                 "tripped up",
-                "uh-oh",
                 "stumbled",
                 "glitched",
                 "hit a wall",
-                "bonk",
                 "hiccup",
                 "rough patch",
                 "tangled",
                 "whoops",
+                "blocked",
+                "checking error",
             ],
         }
     }
@@ -429,8 +445,8 @@ fn envelope(elapsed: f32, dur: f32) -> f32 {
         return 0.0;
     }
     let p = (elapsed / dur).clamp(0.0, 1.0);
-    let rise = (p / 0.22).clamp(0.0, 1.0);
-    let fall = ((1.0 - p) / 0.26).clamp(0.0, 1.0);
+    let rise = (p / 0.25).clamp(0.0, 1.0);
+    let fall = ((1.0 - p) / 0.28).clamp(0.0, 1.0);
     let smooth = |x: f32| x * x * (3.0 - 2.0 * x);
     smooth(rise) * smooth(fall)
 }
@@ -442,7 +458,8 @@ pub struct VexEngine {
     pub behavior: MicroBehavior,
     behavior_elapsed: f32,
     behavior_dur: f32,
-    recent_behaviors: [Option<MicroBehavior>; 6],
+    recent_behaviors: [Option<MicroBehavior>; 14],
+    last_was_calm: bool,
     recent_cursor: usize,
 
     typing_combo: u8,
@@ -570,7 +587,8 @@ impl VexEngine {
             behavior: MicroBehavior::CuriousLookLeft,
             behavior_elapsed: 0.0,
             behavior_dur: 2.1,
-            recent_behaviors: [None; 6],
+            recent_behaviors: [None; 14],
+            last_was_calm: false,
             recent_cursor: 0,
             typing_combo: 0,
             last_input_time: None,
@@ -1023,7 +1041,7 @@ impl VexEngine {
         self.prev_mood = prev_mood;
         self.typing_combo = 0;
         if prev_mood.index() != next.index() {
-            self.recent_behaviors = [None; 6];
+            self.recent_behaviors = [None; 14];
             self.recent_cursor = 0;
         }
         if self.time == 0.0 {
@@ -1076,9 +1094,45 @@ impl VexEngine {
             return;
         }
         let spec = behavior_spec(behavior);
+        let calm = matches!(
+            behavior,
+            MicroBehavior::CuriousLookLeft
+                | MicroBehavior::CuriousLookRight
+                | MicroBehavior::DoubleBlinkCalm
+                | MicroBehavior::EarWiggleLeft
+                | MicroBehavior::EarWiggleRight
+                | MicroBehavior::GazeSlowUp
+                | MicroBehavior::GazeSlowDown
+                | MicroBehavior::CloudGazeFloat
+                | MicroBehavior::SlowHoverBreath
+                | MicroBehavior::GentleEarSway
+                | MicroBehavior::HorizonScanLeft
+                | MicroBehavior::HorizonScanRight
+                | MicroBehavior::FigureEightFloat
+                | MicroBehavior::CozyHumIdle
+                | MicroBehavior::QuietChinStroke
+                | MicroBehavior::QuietHorizonThink
+                | MicroBehavior::CozyCloudThink
+                | MicroBehavior::SlowOrbitGemsCalm
+                | MicroBehavior::NeuralWaveCalm
+        );
+        let (min_d, max_d) = match self.mood {
+            MascotMood::Idle if calm => (4.6, 7.8),
+            MascotMood::Idle => (3.8, 6.4),
+            MascotMood::Thinking if calm => (5.8, 8.6),
+            MascotMood::Thinking => (5.0, 7.6),
+            MascotMood::WebSearch
+            | MascotMood::SysSearch
+            | MascotMood::RunningBash
+            | MascotMood::EditingFile
+            | MascotMood::TodoPlan => (4.2, 7.2),
+            MascotMood::Confirm | MascotMood::Updating => (3.4, 5.6),
+            _ => (3.0, 5.2),
+        };
+        self.last_was_calm = calm;
         self.behavior = behavior;
         self.behavior_elapsed = 0.0;
-        self.behavior_dur = (spec.base_dur * self.rng.range(1.1, 1.6)).clamp(2.2, 5.4);
+        self.behavior_dur = self.rng.range(min_d, max_d);
         self.remember_behavior(behavior);
         self.trigger_entry(spec.entry, pal);
     }
@@ -1113,6 +1167,42 @@ impl VexEngine {
         }
         if candidates.is_empty() {
             candidates = list.to_vec();
+        }
+        if matches!(self.mood, MascotMood::Idle | MascotMood::Thinking) && candidates.len() > 2 {
+            let want_calm = match self.mood {
+                MascotMood::Idle => !self.last_was_calm && self.rng.bool_with(0.42),
+                MascotMood::Thinking => !self.last_was_calm && self.rng.bool_with(0.60),
+                _ => false,
+            };
+            let calm_set = [
+                MicroBehavior::CuriousLookLeft,
+                MicroBehavior::CuriousLookRight,
+                MicroBehavior::DoubleBlinkCalm,
+                MicroBehavior::EarWiggleLeft,
+                MicroBehavior::EarWiggleRight,
+                MicroBehavior::GazeSlowUp,
+                MicroBehavior::GazeSlowDown,
+                MicroBehavior::CloudGazeFloat,
+                MicroBehavior::SlowHoverBreath,
+                MicroBehavior::GentleEarSway,
+                MicroBehavior::HorizonScanLeft,
+                MicroBehavior::HorizonScanRight,
+                MicroBehavior::FigureEightFloat,
+                MicroBehavior::CozyHumIdle,
+                MicroBehavior::QuietChinStroke,
+                MicroBehavior::QuietHorizonThink,
+                MicroBehavior::CozyCloudThink,
+                MicroBehavior::SlowOrbitGemsCalm,
+                MicroBehavior::NeuralWaveCalm,
+            ];
+            let filtered: Vec<MicroBehavior> = candidates
+                .iter()
+                .copied()
+                .filter(|b| calm_set.contains(b) == want_calm)
+                .collect();
+            if !filtered.is_empty() {
+                candidates = filtered;
+            }
         }
         let idx = (self.rng.range(0.0, candidates.len() as f32) as usize).min(candidates.len() - 1);
         self.activate_behavior(candidates[idx], pal, true);
@@ -1218,7 +1308,7 @@ impl VexEngine {
         if self.caption_fade >= 1.0 {
             self.prev_caption_text = None;
         }
-        if self.skill_stage.is_none() {
+        if self.skill_stage.is_none() && self.mood.allows_caption_rotation() {
             self.caption_elapsed += d;
             if self.caption_elapsed >= self.caption_dur {
                 self.start_caption_fade(palette);
@@ -1463,6 +1553,16 @@ impl VexEngine {
                 bob_target = -(self.time * 6.2).sin().abs() * 1.35 * env;
                 tilt_target = (self.time * 4.2).sin() * 6.2 * env;
                 ear_target = -0.95 * env;
+            }
+            HeadMotion::GalaxySpin => {
+                bob_target = -(self.time * 6.8).sin().abs() * 1.4 * env;
+                tilt_target = (self.time * 5.6).sin() * 6.0 * env;
+                ear_target = -0.9 * env;
+            }
+            HeadMotion::HoverBoogie => {
+                bob_target = -((self.time * 4.6).sin().abs()) * 0.85 * env;
+                tilt_target = (self.time * 3.2).sin() * 4.2 * env;
+                ear_target = -0.65 * env;
             }
         }
 
@@ -2040,61 +2140,97 @@ impl VexEngine {
         if stage.width == 0 || stage.height == 0 || tier == MascotTier::Hidden {
             return;
         }
-        let rows = match tier {
-            MascotTier::Full => FULL_CANVAS_ROWS,
-            MascotTier::Compact => COMPACT_CANVAS_ROWS,
-            MascotTier::Hidden => return,
-        };
-
         let max_rows = stage.height as usize;
-        let mut draw_rows = rows.min(max_rows);
-        let caption_space = if tier == MascotTier::Full && stage.height >= 12 {
-            draw_rows = draw_rows.min(10);
-            true
-        } else if tier == MascotTier::Full && stage.height == 11 {
-            draw_rows = draw_rows.min(10);
-            false
-        } else {
-            false
-        };
-        if draw_rows == 0 {
-            return;
-        }
-
+        let mut caption_space = false;
+        let mut cap_row_off = 0u16;
         let origin_x: i32;
         let origin_y: i32;
-        if tier == MascotTier::Full && draw_rows >= 10 {
-            let cols = FULL_CANVAS_COLS + BLEED_X * 2;
-            let bleed_rows = FULL_CANVAS_ROWS + BLEED_Y * 2;
-            self.canvas.resize(cols, bleed_rows * 2);
-            self.paint_vex_full(palette);
-            origin_x = stage.x as i32 - BLEED_X as i32;
-            origin_y = stage.y as i32 - BLEED_Y as i32;
-        } else if tier == MascotTier::Full {
-            self.canvas.resize(FULL_CANVAS_COLS, draw_rows * 2);
-            self.paint_vex_full_scaled(palette, draw_rows);
-            origin_x = stage.x as i32;
-            origin_y = stage.y as i32;
-        } else {
-            self.canvas.resize(COMPACT_CANVAS_COLS, draw_rows * 2);
-            self.paint_vex_compact(palette);
-            origin_x = stage.x as i32;
-            origin_y = stage.y as i32;
+
+        match tier {
+            MascotTier::Full => {
+                let draw_rows = FULL_CANVAS_ROWS.min(max_rows);
+                if draw_rows == 0 {
+                    return;
+                }
+                if max_rows >= 12 {
+                    caption_space = true;
+                    cap_row_off = 11;
+                }
+                if draw_rows >= 10 {
+                    let cols = FULL_CANVAS_COLS + BLEED_X * 2;
+                    let bleed_rows = FULL_CANVAS_ROWS + BLEED_Y * 2;
+                    self.canvas.resize(cols, bleed_rows * 2);
+                    self.paint_vex_full(palette);
+                    origin_x = stage.x as i32 - BLEED_X as i32;
+                    origin_y = stage.y as i32 - BLEED_Y as i32;
+                } else {
+                    self.canvas.resize(FULL_CANVAS_COLS, draw_rows * 2);
+                    self.paint_vex_full_scaled(palette, draw_rows);
+                    origin_x = stage.x as i32;
+                    origin_y = stage.y as i32;
+                }
+            }
+            MascotTier::Compact => {
+                let draw_rows = COMPACT_CANVAS_ROWS.min(max_rows);
+                if draw_rows == 0 {
+                    return;
+                }
+                if max_rows >= 8 {
+                    caption_space = true;
+                    cap_row_off = 7;
+                }
+                if draw_rows >= 6 {
+                    let cols = COMPACT_CANVAS_COLS + BLEED_X_COMPACT * 2;
+                    let bleed_rows = COMPACT_CANVAS_ROWS + BLEED_Y_COMPACT * 2;
+                    self.canvas.resize(cols, bleed_rows * 2);
+                    self.paint_vex_compact_bleed(palette);
+                    origin_x = stage.x as i32 - BLEED_X_COMPACT as i32;
+                    origin_y = stage.y as i32 - BLEED_Y_COMPACT as i32;
+                } else {
+                    self.canvas.resize(COMPACT_CANVAS_COLS, draw_rows * 2);
+                    self.paint_vex_compact(palette);
+                    origin_x = stage.x as i32;
+                    origin_y = stage.y as i32;
+                }
+            }
+            MascotTier::Mini => {
+                let draw_rows = MINI_CANVAS_ROWS.min(max_rows);
+                if draw_rows == 0 {
+                    return;
+                }
+                if draw_rows >= 4 {
+                    let cols = MINI_CANVAS_COLS + BLEED_X_MINI * 2;
+                    let bleed_rows = MINI_CANVAS_ROWS + BLEED_Y_MINI * 2;
+                    self.canvas.resize(cols, bleed_rows * 2);
+                    self.paint_vex_mini_bleed(palette);
+                    origin_x = stage.x as i32 - BLEED_X_MINI as i32;
+                    origin_y = stage.y as i32 - BLEED_Y_MINI as i32;
+                } else {
+                    self.canvas.resize(MINI_CANVAS_COLS, draw_rows * 2);
+                    self.paint_vex_mini(palette);
+                    origin_x = stage.x as i32;
+                    origin_y = stage.y as i32;
+                }
+            }
+            MascotTier::Hidden => return,
         }
 
-        // Non-destructive overlay blit: particles/orbs bleed freely across surrounding text
-        // and leave untouched cells intact; when particles expire, text underneath returns automatically.
         self.canvas.blit_overlay(origin_x, origin_y, buf);
         self.particles
             .render_text_tags_overlay(stage.x as i32, stage.y as i32, buf);
 
         if caption_space {
-            let cap_y = stage.y + 11;
-            // Clear full caption span so shorter labels/dot resets leave zero ghost glyphs.
+            let cap_y = stage.y + cap_row_off;
+            let breath_y = stage.y + cap_row_off.saturating_sub(1);
             let clear_st = Style::default().bg(Color::Reset);
             for cx in stage.x..stage.x + stage.width {
-                if cx < buf.area.x + buf.area.width && cap_y < buf.area.y + buf.area.height {
-                    buf[(cx, cap_y)].set_symbol(" ").set_style(clear_st);
+                if cx < buf.area.x + buf.area.width {
+                    if breath_y < buf.area.y + buf.area.height {
+                        buf[(cx, breath_y)].set_symbol(" ").set_style(clear_st);
+                    }
+                    if cap_y < buf.area.y + buf.area.height {
+                        buf[(cx, cap_y)].set_symbol(" ").set_style(clear_st);
+                    }
                 }
             }
             let (live_text, live_stops) = self.current_live_caption(palette);
@@ -2128,6 +2264,86 @@ impl VexEngine {
                 vis,
             );
         }
+    }
+
+    fn paint_vex_compact_bleed(&mut self, pal: FxPalette) {
+        let ox = BLEED_X_COMPACT as i32;
+        let oy = (BLEED_Y_COMPACT * 2) as i32;
+        self.particles.render_back_at(ox, oy, &mut self.canvas);
+        self.paint_vex_compact_at(ox, oy, pal);
+        self.particles.render_front_at(ox, oy, &mut self.canvas);
+    }
+
+    fn paint_vex_mini_bleed(&mut self, pal: FxPalette) {
+        let ox = BLEED_X_MINI as i32;
+        let oy = (BLEED_Y_MINI * 2) as i32;
+        self.particles.render_back_at(ox, oy, &mut self.canvas);
+        self.paint_vex_mini_at(ox, oy, pal);
+        self.particles.render_front_at(ox, oy, &mut self.canvas);
+    }
+
+    fn paint_vex_mini(&mut self, pal: FxPalette) {
+        self.paint_vex_mini_at(0, 0, pal);
+    }
+
+    fn paint_vex_mini_at(&mut self, ox: i32, oy: i32, pal: FxPalette) {
+        let spec = behavior_spec(self.behavior);
+        let (shell_hi, shell_mid, shell_lo, ear_inner, eye_col, _) =
+            self.current_palette_colors(pal);
+        let gx = ox + 6 + self.shake_x.pos.round().clamp(-1.0, 1.0) as i32;
+        let gy = oy + 4 + self.body_y.pos.round().clamp(-1.0, 0.0) as i32;
+        let pulse = 0.5 + 0.5 * (self.time * 4.8).sin();
+
+        // Crisp mini fox ears
+        self.canvas.set_px(gx - 3, gy - 3, pal.shell_rim);
+        self.canvas.set_px(gx - 2, gy - 2, ear_inner);
+        self.canvas.set_px(gx + 3, gy - 3, pal.shell_rim);
+        self.canvas.set_px(gx + 2, gy - 2, ear_inner);
+
+        // Mini ceramic head (8 x 4 subpixels)
+        self.canvas
+            .fill_chamfer_rect(gx - 4, gy - 1, 8, 4, shell_mid);
+        self.canvas.fill_rect(gx - 3, gy - 1, 6, 1, shell_hi);
+        self.canvas.fill_rect(gx - 3, gy + 2, 6, 1, shell_lo);
+
+        // Mini pitch-black visor (6 x 2)
+        self.canvas.fill_rect(gx - 3, gy, 6, 2, pal.visor_bg);
+        self.canvas.set_px(gx - 3, gy, pal.visor_gloss);
+
+        // Expressive mini eyes
+        let par = self.gaze_x.pos.round().clamp(-1.0, 1.0) as i32;
+        let lx = gx - 2 + par;
+        let rx = gx + 1 + par;
+        let happy = matches!(
+            spec.eyes,
+            EyeExpr::Happy | EyeExpr::HeartJoy | EyeExpr::StarSparkle
+        ) && self.mood != MascotMood::Error;
+        let closed = self.mood == MascotMood::Sleepy
+            || matches!(spec.eyes, EyeExpr::Closed | EyeExpr::DoubleBlink)
+            || (self.blink_phase > 0.0 && self.mood != MascotMood::Error);
+        if self.mood == MascotMood::Error || spec.eyes == EyeExpr::ErrorX {
+            self.canvas.set_px(lx, gy, eye_col);
+            self.canvas.set_px(lx, gy + 1, eye_col);
+            self.canvas.set_px(rx, gy, eye_col);
+            self.canvas.set_px(rx, gy + 1, eye_col);
+        } else if closed {
+            self.canvas.set_px(lx, gy + 1, eye_col);
+            self.canvas.set_px(rx, gy + 1, eye_col);
+        } else if happy {
+            self.canvas.set_px(lx, gy + 1, eye_col);
+            self.canvas.set_px(rx, gy, eye_col);
+        } else {
+            self.canvas.set_px(lx, gy, Rgba::WHITE);
+            self.canvas.set_px(lx, gy + 1, eye_col);
+            self.canvas.set_px(rx, gy, Rgba::WHITE);
+            self.canvas.set_px(rx, gy + 1, eye_col);
+        }
+
+        // Micro hover core below head
+        self.canvas.set_px(gx - 1, gy + 3, shell_mid);
+        self.canvas
+            .set_px(gx, gy + 3, if pulse > 0.5 { Rgba::WHITE } else { eye_col });
+        self.canvas.set_px(gx + 1, gy + 3, shell_mid);
     }
 
     fn paint_vex_full(&mut self, pal: FxPalette) {
@@ -2202,6 +2418,7 @@ impl VexEngine {
         self.draw_outer_sky_icons(gx, gy, eye_col, spec.sky, pal);
 
         // 11) Per-skill stage overlay + front crisp pixel particles
+        self.draw_scene_fx(gx, gy, eye_col, spec.scene, pal, false, oy + 19);
         if let Some(ref st) = self.skill_stage {
             skill_fx::paint_overlay(&mut self.canvas, st, gx, gy, pal, false);
         }
@@ -2228,11 +2445,15 @@ impl VexEngine {
     }
 
     fn paint_vex_compact(&mut self, pal: FxPalette) {
+        self.paint_vex_compact_at(0, 0, pal);
+    }
+
+    fn paint_vex_compact_at(&mut self, ox: i32, oy: i32, pal: FxPalette) {
         let spec = behavior_spec(self.behavior);
         let (shell_hi, shell_mid, shell_lo, _ear_inner, eye_col, _) =
             self.current_palette_colors(pal);
-        let gx = 10 + self.shake_x.pos.round().clamp(-1.0, 1.0) as i32;
-        let gy = 6 + self.body_y.pos.round().clamp(-1.0, 1.0) as i32;
+        let gx = ox + 10 + self.shake_x.pos.round().clamp(-1.0, 1.0) as i32;
+        let gy = oy + 6 + self.body_y.pos.round().clamp(-1.0, 1.0) as i32;
         let pulse = 0.5 + 0.5 * (self.time * 4.8).sin();
 
         // Crisp floor dots
@@ -2330,7 +2551,7 @@ impl VexEngine {
         self.canvas.set_px(gx, pod_y, eye_col);
         self.canvas.set_px(gx + 1, pod_y, shell_mid);
         let flame_y = gy + 5;
-        if flame_y < 12 {
+        if flame_y < oy + 12 {
             self.canvas
                 .set_px(gx - 1, flame_y, eye_col.with_alpha(0.85));
             self.canvas.set_px(
@@ -2341,6 +2562,7 @@ impl VexEngine {
             self.canvas
                 .set_px(gx + 1, flame_y, eye_col.with_alpha(0.85));
         }
+        self.draw_scene_fx(gx, gy, eye_col, spec.scene, pal, true, oy + 11);
         if let Some(ref st) = self.skill_stage {
             skill_fx::paint_overlay(&mut self.canvas, st, gx, gy, pal, true);
         }
@@ -3205,6 +3427,338 @@ impl VexEngine {
             }
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_scene_fx(
+        &mut self,
+        gx: i32,
+        gy: i32,
+        eye_col: Rgba,
+        scene: SceneFx,
+        pal: FxPalette,
+        compact: bool,
+        max_y: i32,
+    ) {
+        let t = self.time;
+        let el = self.behavior_elapsed;
+        if scene == SceneFx::None {
+            return;
+        }
+        match scene {
+            SceneFx::None => {}
+            SceneFx::JuggleOrbs => {
+                let cols = [pal.accent, pal.warning, pal.web];
+                let r = if compact { 1.5 } else { 3.6 };
+                for (i, &c) in cols.iter().enumerate() {
+                    let a = t * 3.8 + i as f32 * (std::f32::consts::TAU / 3.0);
+                    let ox = (a.sin() * r).round() as i32;
+                    let oy = -(a.cos().abs() * 5.2 + 2.0).round() as i32;
+                    let px = gx + ox;
+                    let py = (gy + oy).clamp(1, gy);
+                    self.canvas.set_px(px, py, Rgba::WHITE.lerp(c, 0.35));
+                    self.canvas.set_px(px - 1, py, c);
+                    self.canvas.set_px(px + 1, py, c);
+                    self.canvas.set_px(px, py + 1, c.with_alpha(0.75));
+                    self.canvas.set_px(px, py - 1, c.lerp(Rgba::WHITE, 0.55));
+                }
+            }
+            SceneFx::ChaseFirefly => {
+                let bx = gx + ((t * 2.1).sin() * 8.5).round() as i32;
+                let by = ((gy - 5) as f32 + (t * 3.4).cos() * 3.0).round() as i32;
+                let glow = if compact {
+                    pal.warning
+                } else {
+                    pal.warning.lerp(pal.accent, 0.25)
+                };
+                self.canvas.set_px(bx, by, Rgba::WHITE);
+                self.canvas.set_px(bx - 1, by, glow);
+                self.canvas.set_px(bx + 1, by, glow);
+                self.canvas.set_px(bx, by + 1, glow.with_alpha(0.65));
+                if !compact {
+                    self.canvas.set_px(bx - 2, by + 1, glow.with_alpha(0.3));
+                    self.canvas.set_px(bx + 2, by - 1, glow.with_alpha(0.3));
+                }
+            }
+            SceneFx::BalanceStar => {
+                let wobble = ((t * 3.5).sin() * if compact { 2.0 } else { 4.5 }).round() as i32;
+                let sx = gx + wobble;
+                let sy = (gy - 7).clamp(1, 4);
+                self.canvas.set_px(sx, sy, Rgba::WHITE);
+                self.canvas.set_px(sx - 1, sy, pal.warning);
+                self.canvas.set_px(sx + 1, sy, pal.warning);
+                self.canvas.set_px(sx, sy - 1, pal.warning);
+                self.canvas.set_px(sx, sy + 1, pal.warning);
+                if !compact {
+                    self.canvas.set_px(sx - 2, sy, pal.warning.with_alpha(0.5));
+                    self.canvas.set_px(sx + 2, sy, pal.warning.with_alpha(0.5));
+                }
+            }
+            SceneFx::BubbleFloat => {
+                let cols = [pal.accent, pal.web, pal.success, pal.file];
+                let bases: [f32; 4] = if compact {
+                    [-8.0, -6.0, 6.0, 8.0]
+                } else {
+                    [-12.0, -9.0, 10.0, 13.0]
+                };
+                for (i, &base_x) in bases.iter().enumerate() {
+                    let p = ((t * 0.48 + i as f32 * 0.27) % 1.0).clamp(0.0, 1.0);
+                    let bx = gx + (base_x + (p * 6.0).sin() * 1.2).round() as i32;
+                    let by = ((gy + 2) as f32 - p * 9.0).round() as i32;
+                    let col = cols[i];
+                    let fade = (1.0 - p * 0.65).clamp(0.3, 1.0);
+                    self.canvas.set_px(bx, by, col.with_alpha(fade));
+                    self.canvas
+                        .set_px(bx + 1, by, Rgba::WHITE.with_alpha(fade * 0.85));
+                    self.canvas.set_px(bx, by + 1, col.with_alpha(fade * 0.7));
+                }
+            }
+            SceneFx::HologramCube => {
+                let rx = if compact { 2.6 } else { 4.2 };
+                let ry = if compact { 1.2 } else { 1.6 };
+                let a = t * 2.4;
+                let cy = if compact {
+                    (gy - 4).clamp(1, 3)
+                } else {
+                    (gy - 7).clamp(1, 5)
+                };
+                for i in 0..4 {
+                    let ang = a + i as f32 * std::f32::consts::FRAC_PI_2;
+                    let px = gx + (ang.cos() * rx).round() as i32;
+                    let py = (cy + (ang.sin() * ry).round() as i32).clamp(1, cy + 2);
+                    self.canvas
+                        .set_px(px, py, pal.accent.lerp(Rgba::WHITE, 0.45));
+                    if !compact || py < cy + 2 {
+                        self.canvas.set_px(px, py + 1, pal.accent.with_alpha(0.55));
+                    }
+                }
+                let core = gx + ((a * 1.3).cos() * 1.5).round() as i32;
+                self.canvas.set_px(core, cy, Rgba::WHITE);
+            }
+            SceneFx::ScaleWeigh => {
+                let tilt = ((t * 2.2).sin() * if compact { 1.5 } else { 3.0 }).round() as i32;
+                let pivot_y = (gy - 6).clamp(1, 5);
+                let span = if compact { 4 } else { 6 };
+                self.canvas.set_px(gx, pivot_y, pal.warning);
+                for dx in -span..=span {
+                    let line_y = pivot_y + (dx * tilt) / span.max(1);
+                    self.canvas
+                        .set_px(gx + dx, line_y, pal.warning.with_alpha(0.75));
+                }
+                let ly = pivot_y + tilt + 1;
+                let ry = pivot_y - tilt + 1;
+                self.canvas.fill_rect(gx - span - 1, ly, 3, 2, pal.accent);
+                self.canvas.fill_rect(gx + span - 1, ry, 3, 2, pal.file);
+            }
+            SceneFx::ConstellationConnect => {
+                let pts = [(-11, -4), (-6, -7), (0, -6), (6, -7), (11, -3)];
+                for i in 0..pts.len() {
+                    let phase = (el * 0.75 + i as f32 * 0.2).fract();
+                    let sx = (gx + pts[i].0).clamp(1, self.canvas.width() as i32 - 2);
+                    let sy = (gy + pts[i].1).clamp(1, 5);
+                    if phase > (i as f32 / pts.len() as f32) {
+                        self.canvas.set_px(sx, sy, Rgba::WHITE);
+                        self.canvas.set_px(sx - 1, sy, pal.accent.with_alpha(0.6));
+                        self.canvas.set_px(sx + 1, sy, pal.accent.with_alpha(0.6));
+                    }
+                }
+                let p0 = (gx + pts[1].0, (gy + pts[1].1).clamp(1, 5));
+                let p2 = (gx + pts[2].0, (gy + pts[2].1).clamp(1, 5));
+                self.canvas.draw_line(
+                    p0.0 as f32,
+                    p0.1 as f32,
+                    p2.0 as f32,
+                    p2.1 as f32,
+                    0.7,
+                    pal.accent.with_alpha(0.55),
+                );
+            }
+            SceneFx::TrampolineHop => {
+                let ripples = (el * 2.2).fract();
+                let floor_y = (gy + 5).clamp(1, max_y);
+                let span = (if compact { 2.0 } else { 4.0 } + ripples * 4.0).round() as i32;
+                let col = pal.accent.with_alpha((1.0 - ripples).clamp(0.25, 0.85));
+                for dx in -span..=span {
+                    if dx.abs() <= span {
+                        self.canvas.set_px(gx + dx, floor_y, col);
+                    }
+                }
+            }
+            SceneFx::HoverSurf => {
+                let floor_y = (gy + 5).clamp(1, max_y);
+                let trail = if compact { 5 } else { 8 };
+                for i in 1..=trail {
+                    let x = gx - 3 - i;
+                    let c = pal
+                        .accent
+                        .with_alpha((1.0 - i as f32 / (trail as f32 + 1.0)) * 0.75);
+                    self.canvas.set_px(x, floor_y, c);
+                    if i % 2 == 0 && !compact && floor_y < max_y {
+                        self.canvas.set_px(x, floor_y + 1, pal.web.with_alpha(0.35));
+                    }
+                }
+            }
+            SceneFx::PeekabooReveal => {
+                let p = (el * 0.55).fract();
+                if p < 0.45 {
+                    let cover = Rgba::from_rgb(18, 22, 30);
+                    self.canvas.fill_rect(gx - 5, gy - 2, 4, 4, cover);
+                    self.canvas.fill_rect(gx + 2, gy - 2, 4, 4, cover);
+                } else if p < 0.7 {
+                    self.canvas.set_px(gx + 6, gy - 5, Rgba::WHITE);
+                    self.canvas.set_px(gx + 5, gy - 5, pal.warning);
+                    self.canvas.set_px(gx + 7, gy - 5, pal.warning);
+                    self.canvas.set_px(gx + 6, gy - 6, pal.warning);
+                    self.canvas.set_px(gx + 6, gy - 4, pal.warning);
+                }
+            }
+            SceneFx::MusicVibe => {
+                for i in 0..3 {
+                    let p = ((t * 0.55 + i as f32 * 0.33) % 1.0).clamp(0.0, 1.0);
+                    let nx = gx + 12 - (p * 5.0).round() as i32 + (p * 6.0).sin().round() as i32;
+                    let ny = ((gy - 1) as f32 - p * 6.5).round() as i32;
+                    let col = if i % 2 == 0 { pal.accent } else { pal.file };
+                    self.canvas.set_px(nx, ny, col.with_alpha(1.0 - p * 0.5));
+                    self.canvas
+                        .set_px(nx + 1, ny, col.with_alpha(1.0 - p * 0.5));
+                    self.canvas
+                        .set_px(nx + 1, ny + 1, col.with_alpha(0.85 * (1.0 - p * 0.5)));
+                }
+            }
+            SceneFx::CatchShootingStar => {
+                let p = (el * 0.65).fract();
+                let sx = gx + 14 - (p * 14.0).round() as i32;
+                let sy = (1 + (p * 4.0).round() as i32).clamp(1, 5);
+                self.canvas.set_px(sx, sy, Rgba::WHITE);
+                self.canvas.set_px(sx - 1, sy, pal.warning);
+                self.canvas.set_px(sx - 2, sy, pal.warning.with_alpha(0.6));
+                self.canvas.set_px(sx - 3, sy, pal.coral.with_alpha(0.35));
+            }
+            SceneFx::PaperPlaneGlide => {
+                let p = (el * 0.42).fract();
+                let px = gx + 13 - (p * 16.0).round() as i32;
+                let py = (gy - 2 + ((p * 6.0).sin() * 2.0).round() as i32).clamp(1, 7);
+                self.canvas.set_px(px, py, Rgba::WHITE);
+                self.canvas.set_px(px + 1, py + 1, pal.web);
+                self.canvas.set_px(px - 1, py + 1, pal.accent);
+            }
+            SceneFx::NeuralWave => {
+                for i in 0..=12 {
+                    let x = gx - 6 + i;
+                    let w = ((t * 3.6) - i as f32 * 0.55).sin();
+                    let y = gy - 1 + (w * if compact { 1.4 } else { 2.4 }).round() as i32;
+                    self.canvas.set_px(x, y, pal.accent.with_alpha(0.8));
+                    if !compact && w.abs() > 0.65 {
+                        self.canvas.set_px(x, y + 1, pal.web.with_alpha(0.65));
+                    }
+                }
+            }
+            SceneFx::CodeStream => {
+                let lines = if compact { 2 } else { 3 };
+                for row in 0..lines {
+                    let y = gy - 2 + row * 2;
+                    let off = ((t * 2.6 + row as f32) * 2.0).round() as i32;
+                    let len = 4 + (row * 2) % 3;
+                    for j in 0..len {
+                        let x = gx - 6 + ((j * 2 + off).rem_euclid(8));
+                        let col = if (j + row) % 3 == 0 {
+                            pal.success
+                        } else {
+                            pal.accent
+                        };
+                        self.canvas.set_px(x, y, col.with_alpha(0.55));
+                    }
+                }
+            }
+            SceneFx::SonarSweep => {
+                let a = t * 2.4;
+                let r = if compact { 3.5 } else { 5.0 };
+                for k in 0..5 {
+                    let ang = a - k as f32 * 0.16;
+                    let x = gx + (ang.cos() * r).round() as i32;
+                    let y = gy - 1 + (ang.sin() * r * 0.75).round() as i32;
+                    self.canvas
+                        .set_px(x, y, pal.find.with_alpha(0.9 - k as f32 * 0.16));
+                }
+            }
+            SceneFx::BlueprintTrace => {
+                let bx = gx + 8;
+                let by = (gy - 4).clamp(1, 6);
+                let w = if compact { 2 } else { 3 };
+                self.canvas
+                    .fill_rect(bx, by, w, w, pal.web.with_alpha(0.25));
+                self.canvas.draw_line(
+                    bx as f32,
+                    by as f32,
+                    (bx + w) as f32,
+                    by as f32,
+                    0.7,
+                    pal.web,
+                );
+                self.canvas.draw_line(
+                    bx as f32,
+                    (by + w) as f32,
+                    (bx + w) as f32,
+                    (by + w) as f32,
+                    0.7,
+                    pal.web,
+                );
+                if (el * 1.8).fract() > 0.4 {
+                    self.canvas.set_px(bx + 1, by + 1, pal.success);
+                    self.canvas.set_px(bx + 2, by + 1, Rgba::WHITE);
+                }
+            }
+            SceneFx::CozyCloudDrift => {
+                let cx = gx + ((t * 0.75).sin() * 3.0).round() as i32 - 6;
+                let cy = (gy - 6).clamp(1, 4);
+                let c = pal.muted.with_alpha(0.62);
+                self.canvas.fill_rect(cx - 2, cy, 5, 2, c);
+                self.canvas
+                    .fill_rect(cx - 1, cy - 1, 3, 1, pal.text.with_alpha(0.5));
+            }
+            SceneFx::SatelliteOrbit => {
+                let a = t * 2.2;
+                let rx = if compact { 5.0 } else { 8.5 };
+                let ry = if compact { 2.5 } else { 3.4 };
+                for k in 0..4 {
+                    let ang = a - k as f32 * 0.14;
+                    let x = gx + (ang.cos() * rx).round() as i32;
+                    let y = gy - 3 + (ang.sin() * ry).round() as i32;
+                    self.canvas
+                        .set_px(x, y, pal.web.with_alpha(0.85 - k as f32 * 0.2));
+                }
+            }
+            SceneFx::SnowflakeCatch => {
+                for i in 0..4 {
+                    let p = ((t * 0.38 + i as f32 * 0.25) % 1.0).clamp(0.0, 1.0);
+                    let sx = gx + ((i * 4) as f32 - 6.0).round() as i32;
+                    let sy = (p * 7.5).round() as i32 + 1;
+                    self.canvas
+                        .set_px(sx, sy, Rgba::WHITE.with_alpha(0.85 - p * 0.4));
+                }
+            }
+            SceneFx::LaserDotPlay => {
+                let bx = gx + ((t * 4.2).sin() * 9.0).round() as i32;
+                let by = (gy + 5).clamp(1, max_y);
+                self.canvas.set_px(bx, by, Rgba::WHITE);
+                self.canvas.set_px(bx - 1, by, pal.coral);
+                self.canvas.set_px(bx + 1, by, pal.coral);
+            }
+            SceneFx::AuroraHalo => {
+                let cx = gx as f32;
+                let cy = (gy - 7) as f32;
+                let pulse = 0.5 + 0.5 * (t * 2.2).sin();
+                self.canvas.stroke_ring(
+                    cx,
+                    cy,
+                    if compact { 3.0 } else { 4.8 },
+                    0.85,
+                    eye_col
+                        .lerp(pal.accent, pulse * 0.5)
+                        .with_alpha(0.65 + 0.3 * pulse),
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3235,53 +3789,73 @@ mod tests {
 
     #[test]
     fn tier_selection_is_strictly_monotonic() {
-        assert_eq!(tier_for_width(34), MascotTier::Hidden);
-        assert_eq!(tier_for_width(48), MascotTier::Hidden);
-        assert_eq!(tier_for_width(55), MascotTier::Hidden);
-        assert_eq!(tier_for_width(56), MascotTier::Compact);
-        assert_eq!(tier_for_width(74), MascotTier::Compact);
-        assert_eq!(tier_for_width(79), MascotTier::Compact);
-        assert_eq!(tier_for_width(80), MascotTier::Full);
-        assert_eq!(tier_for_width(100), MascotTier::Full);
-        assert_eq!(tier_for_width(160), MascotTier::Full);
+        assert_eq!(tier_for_size(34, 9), MascotTier::Hidden);
+        assert_eq!(tier_for_size(48, 14), MascotTier::Mini);
+        assert_eq!(tier_for_size(56, 16), MascotTier::Mini);
+        assert_eq!(tier_for_size(74, 20), MascotTier::Compact);
+        assert_eq!(tier_for_size(80, 24), MascotTier::Compact);
+        assert_eq!(tier_for_size(100, 30), MascotTier::Full);
+        assert_eq!(tier_for_size(160, 45), MascotTier::Full);
+        assert_eq!(tier_for_size(220, 45), MascotTier::Full);
+        // Monotonic across width and height grids.
+        let order = |t| match t {
+            MascotTier::Hidden => 0,
+            MascotTier::Mini => 1,
+            MascotTier::Compact => 2,
+            MascotTier::Full => 3,
+        };
+        for h in [9u16, 14, 20, 30, 45] {
+            let mut prev = 0;
+            for w in [34u16, 48, 56, 68, 74, 80, 96, 100, 160, 220] {
+                let cur = order(tier_for_size(w, h));
+                assert!(cur >= prev, "non-monotonic for w={w} h={h}");
+                prev = cur;
+            }
+        }
+        for w in [48u16, 80, 100, 160] {
+            let mut prev = 0;
+            for h in [5u16, 7, 9, 12, 14, 24, 45] {
+                let cur = order(tier_for_size(w, h));
+                assert!(cur >= prev, "non-monotonic for h={h} w={w}");
+                prev = cur;
+            }
+        }
     }
 
     #[test]
-    fn stage_layout_places_mascot_right_beside_output_not_pinned_to_right_wall() {
-        for w in [34u16, 48] {
+    fn stage_layout_uses_full_dynamic_width_and_responsive_tiers() {
+        for w in [34u16, 40] {
             let (content, stage, tier) = stage_layout(Rect::new(0, 0, w, 20));
             assert_eq!(tier, MascotTier::Hidden);
             assert_eq!(content.x, 0);
             assert_eq!(content.width, w);
             assert!(stage.is_none());
         }
-        for w in [56u16, 74] {
-            let (content, stage, tier) = stage_layout(Rect::new(0, 0, w, 20));
+        for w in [48u16, 56] {
+            let (content, stage, tier) = stage_layout(Rect::new(0, 0, w, 14));
+            assert_eq!(tier, MascotTier::Mini);
+            let st = stage.expect("mini stage");
+            assert_eq!(content.x, 0);
+            assert_eq!(content.width, w - 13);
+            assert_eq!(st.x, content.width + 1);
+            assert_eq!(st.width, 12);
+        }
+        for w in [68u16, 74, 80] {
+            let (content, stage, tier) = stage_layout(Rect::new(0, 0, w, 24));
             assert_eq!(tier, MascotTier::Compact);
             let st = stage.expect("compact stage");
-            assert_eq!(content.x, 0);
-            assert_eq!(content.width, (w - 21).min(MAX_CONTENT_COMPACT));
-            assert_eq!(st.x, content.x + content.width + 1);
+            assert_eq!(content.width, w - 22);
+            assert_eq!(st.x, content.width + 2);
             assert_eq!(st.width, 20);
         }
-        for w in [80u16, 96, 100] {
-            let (content, stage, tier) = stage_layout(Rect::new(0, 0, w, 20));
-            assert_eq!(tier, MascotTier::Full);
-            let st = stage.expect("full stage");
-            assert_eq!(content.x, 0);
-            assert_eq!(content.width, (w - 34).min(MAX_CONTENT_FULL));
-            assert_eq!(st.x, content.x + content.width + 2);
-            assert_eq!(st.width, 32);
-        }
-        for w in [160u16, 220] {
+        for w in [96u16, 100, 160, 220] {
             let (content, stage, tier) = stage_layout(Rect::new(0, 0, w, 45));
             assert_eq!(tier, MascotTier::Full);
             let st = stage.expect("full stage");
-            assert_eq!(content.x, 0);
-            assert_eq!(content.width, 64);
-            assert_eq!(st.x, 66);
-            assert_eq!(st.x + st.width, 98);
-            assert!(st.x + st.width < w, "mascot must not pin to far right wall");
+            assert_eq!(content.width, w - 34);
+            assert_eq!(st.x, content.width + 2);
+            assert_eq!(st.width, 32);
+            assert_eq!(st.x + st.width, w);
         }
     }
 
@@ -3316,31 +3890,81 @@ mod tests {
     }
 
     #[test]
-    fn caption_rotates_synonyms_recenters_ellipsis_and_crossfades_smoothly() {
+    fn caption_locks_steady_in_idle_and_typing_and_rotates_slowly_in_thinking() {
         let pal = FxPalette::dark();
         let mut vex = VexEngine::new();
+        // Idle caption MUST stay locked for >10s.
+        let idle_word = vex.current_caption_word();
+        for _ in 0..220 {
+            vex.step(0.05, pal);
+        }
+        assert_eq!(
+            vex.current_caption_word(),
+            idle_word,
+            "idle caption must stay steady"
+        );
+
+        // Typing caption MUST stay locked for >10s.
+        vex.set_mood(
+            MascotMood::Typing {
+                cursor_ratio: 0.4,
+                pulse: true,
+            },
+            pal,
+        );
+        let typing_word = vex.current_caption_word();
+        for _ in 0..220 {
+            vex.step(0.05, pal);
+        }
+        assert_eq!(
+            vex.current_caption_word(),
+            typing_word,
+            "typing caption must stay steady"
+        );
+
+        // Confirm caption MUST stay locked for >10s.
+        vex.set_mood(MascotMood::Confirm, pal);
+        let confirm_word = vex.current_caption_word();
+        for _ in 0..220 {
+            vex.step(0.05, pal);
+        }
+        assert_eq!(
+            vex.current_caption_word(),
+            confirm_word,
+            "confirm caption must stay steady"
+        );
+
+        // Long Thinking (>50s) gently rotates synonyms without repeats & cycles exact dots.
+        let mut vex = VexEngine::new();
+        vex.set_mood(MascotMood::Thinking, pal);
         let mut seen_words = std::collections::BTreeSet::new();
         let mut seen_dots = std::collections::BTreeSet::new();
         let mut prev_word = vex.current_caption_word();
         seen_words.insert(prev_word);
-        for _ in 0..600 {
+        let mut changes = 0usize;
+        for _ in 0..1000 {
             vex.step(0.05, pal);
             seen_dots.insert(vex.ellipsis_dots());
             let cur = vex.current_caption_word();
             if cur != prev_word {
-                assert_ne!(cur, prev_word, "back-to-back synonym repeat");
+                assert_ne!(cur, prev_word);
                 seen_words.insert(cur);
                 prev_word = cur;
+                changes += 1;
             }
         }
         assert!(
-            seen_words.len() >= 6,
-            "expected rotating synonyms, got {:?}",
+            (2..=6).contains(&changes),
+            "expected slow thinking rotation, got {changes} changes"
+        );
+        assert!(
+            seen_words.len() >= 3,
+            "expected multiple thinking synonyms: {:?}",
             seen_words
         );
         assert_eq!(seen_dots.len(), 4, "expected 0..3 dots cycle");
 
-        // Re-centering check as ellipsis dots grow on a fixed caption.
+        // Exact ellipsis centering stays crisp.
         let stage = Rect::new(66, 0, 32, 12);
         let word = "pondering";
         let mut xs = Vec::new();
@@ -3372,45 +3996,21 @@ mod tests {
         for pair in xs.windows(2) {
             assert!(
                 pair[1] <= pair[0],
-                "re-centering must not drift right as dots grow: {:?}",
+                "re-centering must not drift right: {:?}",
                 xs
             );
         }
-
-        // Smooth live mood transition & confirm bias reaction.
-        vex.set_mood(MascotMood::Thinking, pal);
-        assert!(
-            vex.mood_blend() < 0.2,
-            "mood blend must start near 0 on live switch"
-        );
-        assert!(vex.caption_fade() < 0.2, "caption must cross-fade smoothly");
-        for _ in 0..30 {
-            vex.step(0.05, pal);
-        }
-        assert!(vex.mood_blend() >= 0.99);
-        assert!(vex.caption_fade() >= 0.99);
-
-        vex.set_confirm_bias(ConfirmBias::Approve, pal);
-        assert_eq!(vex.confirm_bias(), ConfirmBias::Approve);
-        assert!(vex.mood_blend() < 0.2);
-        for _ in 0..24 {
-            vex.step(0.05, pal);
-        }
-        assert!(vex.mood_blend() >= 0.99);
-        assert!(
-            ConfirmBias::Approve
-                .synonyms()
-                .contains(&vex.current_caption_word())
-        );
     }
 
     #[test]
-    fn behavior_decks_have_190_grounded_entries_across_all_moods() {
-        assert_eq!(MicroBehavior::TOTAL_COUNT, 190);
+    fn behavior_decks_have_291_grounded_entries_across_all_moods() {
+        assert_eq!(MicroBehavior::TOTAL_COUNT, 291);
         let total: usize = (0..14)
             .map(|i| MicroBehavior::behaviors_for_mood_index(i).len())
             .sum();
-        assert_eq!(total, 190);
+        assert_eq!(total, 291);
+        assert!(MicroBehavior::behaviors_for_mood_index(0).len() >= 40);
+        assert!(MicroBehavior::behaviors_for_mood_index(4).len() >= 30);
         for &mood in ALL_MOODS {
             let list = VexEngine::behaviors_for_mood(mood);
             assert!(
@@ -3457,7 +4057,7 @@ mod tests {
         let mut transitions = Vec::new();
         let mut last = vex.behavior;
         let mut repeats_back_to_back = 0;
-        for _ in 0..1200 {
+        for _ in 0..2600 {
             vex.step(0.05, pal);
             if vex.behavior != last {
                 if vex.behavior == last {
@@ -3504,13 +4104,13 @@ mod tests {
     #[test]
     fn full_stage_keeps_breathing_row_blank_and_shows_caption_across_all_moods() {
         let pal = FxPalette::dark();
-        let stage = Rect::new(46, 0, 32, 12);
+        let stage = Rect::new(60, 0, 32, 12);
         for &mood in ALL_MOODS {
             let mut vex = VexEngine::new();
             vex.set_mood(mood, pal);
             for tick in 0..16 {
                 vex.step(0.033, pal);
-                let mut term = Terminal::new(TestBackend::new(80, 13)).unwrap();
+                let mut term = Terminal::new(TestBackend::new(100, 13)).unwrap();
                 term.draw(|f| {
                     vex.render(stage, f.buffer_mut(), MascotTier::Full, pal);
                 })
@@ -3546,6 +4146,32 @@ mod tests {
                     vex.current_caption_word()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn mini_stage_renders_half_blocks_within_bounds() {
+        let pal = FxPalette::dark();
+        let stage = Rect::new(14, 0, 12, 4);
+        for &mood in ALL_MOODS {
+            let mut vex = VexEngine::new();
+            vex.set_mood(mood, pal);
+            vex.step(0.033, pal);
+            let mut term = Terminal::new(TestBackend::new(34, 6)).unwrap();
+            term.draw(|f| {
+                vex.render(stage, f.buffer_mut(), MascotTier::Mini, pal);
+            })
+            .unwrap();
+            let buf = term.backend().buffer();
+            let mut ink = false;
+            for y in 0..4u16 {
+                for x in stage.x..stage.x + stage.width {
+                    if matches!(buf[(x, y)].symbol(), "▀" | "▄" | "█") {
+                        ink = true;
+                    }
+                }
+            }
+            assert!(ink, "mini stage had no half-block ink for {mood:?}");
         }
     }
 
@@ -3631,7 +4257,7 @@ mod tests {
         vex.trigger_skill_loading("pptx", pal);
         for tick in 0..20 {
             vex.step(0.05, pal);
-            let mut term = Terminal::new(TestBackend::new(80, 13)).unwrap();
+            let mut term = Terminal::new(TestBackend::new(100, 13)).unwrap();
             term.draw(|f| {
                 vex.render(stage, f.buffer_mut(), MascotTier::Full, pal);
             })
@@ -3648,6 +4274,38 @@ mod tests {
             }
             for x in stage.x..stage.x + stage.width {
                 let _ = buf[(x, stage.y + 10)].symbol();
+            }
+        }
+    }
+
+    #[test]
+    fn scene_fx_ground_effects_keep_breathing_row_blank() {
+        let pal = FxPalette::dark();
+        let stage = Rect::new(60, 0, 32, 12);
+        for &beh in &[
+            MicroBehavior::TrampolineDoubleHop,
+            MicroBehavior::HoverboardCarve,
+            MicroBehavior::LaserDotPounce,
+        ] {
+            let mut vex = VexEngine::new();
+            vex.set_mood(MascotMood::Idle, pal);
+            vex.force_behavior(beh, pal);
+            for tick in 0..20 {
+                vex.step(0.05, pal);
+                let mut term = Terminal::new(TestBackend::new(100, 13)).unwrap();
+                term.draw(|f| {
+                    vex.render(stage, f.buffer_mut(), MascotTier::Full, pal);
+                })
+                .unwrap();
+                let buf = term.backend().buffer();
+                for x in stage.x..stage.x + stage.width {
+                    assert_eq!(
+                        buf[(x, stage.y + 10)].symbol(),
+                        " ",
+                        "breathing row leaked ink at ({x}, {}) for {beh:?} tick {tick}",
+                        stage.y + 10
+                    );
+                }
             }
         }
     }

@@ -12,6 +12,7 @@ pub mod llm;
 pub mod local_docs;
 pub mod os_telemetry;
 pub mod prompt;
+pub mod providers;
 pub mod safety;
 pub mod shadow;
 pub mod skills;

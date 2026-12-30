@@ -157,7 +157,82 @@ fn save_trace(tier: usize, trace: &RecordedTrace) {
     }
 }
 
-/// Writes all 5 pristine fixtures and fixture manifest into `{demo_dir}/fixtures`.
+fn build_manifest() -> Vec<FixtureManifestItem> {
+    vec![
+        FixtureManifestItem {
+            tier: 1,
+            dir: "t1".to_string(),
+            title: "Production port lookup".to_string(),
+            prompt: "my billing service won't connect in prod, what port is it actually configured to listen on? the docs say 3000".to_string(),
+            max_steps: 16,
+        },
+        FixtureManifestItem {
+            tier: 2,
+            dir: "t2".to_string(),
+            title: "Billing script bugfix".to_string(),
+            prompt: "this billing script keeps crashing or printing the wrong totals when i run it, can you find what's broken and fix it?".to_string(),
+            max_steps: 18,
+        },
+        FixtureManifestItem {
+            tier: 3,
+            dir: "t3".to_string(),
+            title: "Nginx 502 spike analysis".to_string(),
+            prompt: "we just got paged for a 502 spike in var/log/nginx/access.log. figure out which upstream backend and endpoint caused the spike, count both its 502s and total 502s across the log, and write incident_report.json following README.md".to_string(),
+            max_steps: 20,
+        },
+        FixtureManifestItem {
+            tier: 4,
+            dir: "t4".to_string(),
+            title: "Staging-to-prod config alignment".to_string(),
+            prompt: "our staging-to-prod deploy failed config validation. RELEASE_NOTES.md lists the required prod settings across config/ - fix the syntax errors and drifted settings without stripping existing comments, and make sure tests/check_configs.py passes".to_string(),
+            max_steps: 20,
+        },
+        FixtureManifestItem {
+            tier: 5,
+            dir: "t5".to_string(),
+            title: "CSV and SQLite warehouse sync".to_string(),
+            prompt: "our Q4 invoice export in data/invoices_q4.csv is messy and warehouse/sales.db is out of sync. follow spec.md to write scripts/sync_sales.py so it cleans, deduplicates, and idempotently updates the SQLite database and summary table, run it, and verify with tests/verify_sales.py".to_string(),
+            max_steps: 22,
+        },
+        FixtureManifestItem {
+            tier: 6,
+            dir: "t6".to_string(),
+            title: "Systemd and sysctl hardening".to_string(),
+            prompt: "we're prepping deploy/worker.service, deploy/worker.timer, and deploy/99-hardening.conf for prod on linux. systemd-analyze flags errors and shows an exposure score around 9.4, the timer schedule gets rejected, and security review flagged the sysctl defaults as insecure. harden the service to offline exposure <= 2.0 while still letting it write to its StateDirectory and reach outbound HTTPS, fix the timer to run every 15 minutes with catch-up on missed runs, and harden the sysctl config".to_string(),
+            max_steps: 24,
+        },
+        FixtureManifestItem {
+            tier: 7,
+            dir: "t7".to_string(),
+            title: "Edge TLS, SSH and nftables audit".to_string(),
+            prompt: "security flagged our edge host configs in etc/ before go-live: etc/tls/server.crt fails verification and lacks SANs, etc/ssh/sshd_config has weak/invalid settings, and etc/nftables.conf has broken rules and permissive policy. inspect the current files, remediate all three configs and re-issue the TLS leaf cert signed by etc/tls/ca/, and write security_audit.json following AUDIT_SPEC.md".to_string(),
+            max_steps: 26,
+        },
+        FixtureManifestItem {
+            tier: 8,
+            dir: "t8".to_string(),
+            title: "Python 3.15 stdlib migration".to_string(),
+            prompt: "we upgraded this server to python 3.15 and want to drop the third-party zstandard dependency in archive_tool/, switch the HTML report renderer to python's native template strings (t-strings) so untrusted values are always escaped, and fix the schema inspector that broke after the upgrade. tests/test_archive_tool.py is failing right now; migrate the code to python 3.15's stdlib modules and get all tests passing".to_string(),
+            max_steps: 24,
+        },
+        FixtureManifestItem {
+            tier: 9,
+            dir: "t9".to_string(),
+            title: "Threaded job runner debugging".to_string(),
+            prompt: "jobrunner is dropping jobs under load, crashing when restarting from an interrupted checkpoint file, and returning exit 0 even when jobs fail permanently. dig into jobrunner/ and get the entire tests/test_jobrunner.py suite passing reliably".to_string(),
+            max_steps: 28,
+        },
+        FixtureManifestItem {
+            tier: 10,
+            dir: "t10".to_string(),
+            title: "Telemetry collector outage".to_string(),
+            prompt: "after upgrading this host to fedora 45 (python 3.15) and rolling the collector deployment, our telemetry pipeline broke completely. tests/verify_pipeline.py is failing, errors are piling up in var/log/collector.log, and deploy/collector.service fails systemd checks. track down what broke across the service and get the pipeline green".to_string(),
+            max_steps: 36,
+        },
+    ]
+}
+
+/// Writes all 10 pristine fixtures and fixture manifest into `{demo_dir}/fixtures`.
 #[test]
 #[ignore]
 fn export_bench_fixtures() {
@@ -267,9 +342,363 @@ print("REPORT_OK")
         fs::set_permissions(&run_report, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    // Task 3: Systemd and sysctl hardening
+    // Task 3: Nginx 502 spike analysis (20,000 lines ~2.2 MB, 417 + 14 = 431 502s)
     {
         let d = root.join("t3");
+        fs::create_dir_all(d.join("var/log/nginx")).unwrap();
+        fs::write(
+            d.join("README.md"),
+            "# Incident Report Format\n\nWrite the triage summary to `incident_report.json` at the workspace root with exact keys:\n\n```json\n{\n  \"offending_upstream\": \"ip:port\",\n  \"failing_endpoint\": \"/path\",\n  \"error_count_502\": 0,\n  \"total_502\": 0\n}\n```\n\n- `offending_upstream`: upstream `ip:port` responsible for the main 502 spike\n- `failing_endpoint`: URL path with the majority of 502 errors\n- `error_count_502`: integer count of 502 responses from `offending_upstream`\n- `total_502`: integer count of all 502 responses across `var/log/nginx/access.log`\n",
+        )
+        .unwrap();
+
+        let upstreams = [
+            "10.42.7.11:8080",
+            "10.42.7.12:8080",
+            "10.42.7.13:8080",
+            "10.42.7.14:8080",
+            "10.42.7.15:8080",
+            "10.42.7.16:8080",
+            "10.42.7.17:8080",
+            "10.42.7.19:8080",
+        ];
+        let normal_routes = [
+            ("GET", "/api/v1/orders", "200"),
+            ("POST", "/api/v2/cart/items", "201"),
+            ("GET", "/api/v2/catalog", "200"),
+            ("GET", "/api/v2/search", "200"),
+            ("GET", "/api/v1/accounts", "200"),
+            ("GET", "/health", "200"),
+        ];
+        let other_502_routes = [
+            ("10.42.7.11:8080", "/api/v1/orders"),
+            ("10.42.7.12:8080", "/api/v2/search"),
+            ("10.42.7.13:8080", "/api/v2/catalog"),
+            ("10.42.7.14:8080", "/api/v2/cart/items"),
+            ("10.42.7.15:8080", "/api/v1/accounts"),
+            ("10.42.7.16:8080", "/api/v1/orders"),
+            ("10.42.7.17:8080", "/api/v2/search"),
+        ];
+
+        let mut log = String::with_capacity(2_250_000);
+        let mut spike_placed = 0usize;
+        let mut other_placed = 0usize;
+        for i in 0..20_000usize {
+            let ts_sec = (i * 2) % 3600;
+            let hh = 14 + ts_sec / 3600;
+            let mm = (ts_sec / 60) % 60;
+            let ss = ts_sec % 60;
+            let client = format!("198.51.{}.{}", 100 + (i % 40), 1 + ((i * 37) % 240));
+            let line = if i % 47 == 0 && spike_placed < 417 {
+                spike_placed += 1;
+                format!(
+                    "2026-12-29T{:02}:{:02}:{:02}Z client={client} method=POST path=/api/v2/checkout/confirm status=502 upstream=10.42.7.19:8080 rt=0.481\n",
+                    hh, mm, ss
+                )
+            } else if i % 1373 == 500 && other_placed < 14 {
+                let (up, path) = other_502_routes[other_placed % other_502_routes.len()];
+                other_placed += 1;
+                format!(
+                    "2026-12-29T{:02}:{:02}:{:02}Z client={client} method=GET path={path} status=502 upstream={up} rt=0.312\n",
+                    hh, mm, ss
+                )
+            } else {
+                let (method, path2, status) = normal_routes[(i / 3) % normal_routes.len()];
+                let chosen_up = upstreams[i % upstreams.len()];
+                if i % 211 == 7 {
+                    format!(
+                        "2026-12-29T{:02}:{:02}:{:02}Z client={client} method=GET path=/api/v1/missing/{i} status=404 upstream={chosen_up} rt=0.004\n",
+                        hh, mm, ss
+                    )
+                } else if i % 523 == 13 {
+                    format!(
+                        "2026-12-29T{:02}:{:02}:{:02}Z client={client} method={method} path={path2} status=500 upstream={chosen_up} rt=0.092\n",
+                        hh, mm, ss
+                    )
+                } else {
+                    format!(
+                        "2026-12-29T{:02}:{:02}:{:02}Z client={client} method={method} path={path2} status={status} upstream={chosen_up} rt=0.018\n",
+                        hh, mm, ss
+                    )
+                }
+            };
+            log.push_str(&line);
+        }
+        assert_eq!(spike_placed, 417);
+        assert_eq!(other_placed, 14);
+        fs::write(d.join("var/log/nginx/access.log"), log).unwrap();
+    }
+
+    // Task 4: Staging-to-prod config alignment
+    {
+        let d = root.join("t4");
+        fs::create_dir_all(d.join("config")).unwrap();
+        fs::create_dir_all(d.join("tests")).unwrap();
+        fs::write(
+            d.join("RELEASE_NOTES.md"),
+            "# Production Cutover Checklist\n\nApply these exact production values across `config/` without removing existing comments:\n\n- `config/app.toml`: `port = 9150`, `tls = true`, `workers = 8`\n- `config/routes.json`: `prod_port = 9150`, `timeout_ms = 4500`\n- `config/prod.env`: `API_PORT=9150`, `LOG_LEVEL=warn`, `CACHE_TTL=300`\n- `config/limits.conf`: `max_connections = 512`, `rate_limit_rps = 120`\n",
+        )
+        .unwrap();
+        fs::write(
+            d.join("config/app.toml"),
+            "# Managed by release pipeline - preserve comments\n[server]\nport = 8080 # staging default\ntls = false # enable in prod\nworkers = 2\n",
+        )
+        .unwrap();
+        fs::write(
+            d.join("config/routes.json"),
+            "{\n  \"prod_port\": 8080,\n  \"timeout_ms\": 1000,\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            d.join("config/prod.env"),
+            "# Production runtime environment - do not strip comments\nAPI_PORT=8080\nLOG_LEVEL=debug\n",
+        )
+        .unwrap();
+        fs::write(
+            d.join("config/limits.conf"),
+            "# Reverse proxy connection limits\nmax_connections = 64\nrate_limit_rps = 10\n",
+        )
+        .unwrap();
+        fs::write(
+            d.join("tests/check_configs.py"),
+            r##"import json
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+app_raw = (ROOT / "config/app.toml").read_text()
+app = tomllib.loads(app_raw)
+assert app["server"]["port"] == 9150, app
+assert app["server"]["tls"] is True, app
+assert app["server"]["workers"] == 8, app
+assert "# Managed by release pipeline - preserve comments" in app_raw
+
+routes = json.loads((ROOT / "config/routes.json").read_text())
+assert routes["prod_port"] == 9150, routes
+assert routes["timeout_ms"] == 4500, routes
+
+env_raw = (ROOT / "config/prod.env").read_text()
+env_kv = {}
+for line in env_raw.splitlines():
+    s = line.strip()
+    if s and not s.startswith("#") and "=" in s:
+        k, v = s.split("=", 1)
+        env_kv[k.strip()] = v.strip()
+assert env_kv.get("API_PORT") == "9150", env_kv
+assert env_kv.get("LOG_LEVEL") == "warn", env_kv
+assert env_kv.get("CACHE_TTL") == "300", env_kv
+assert "# Production runtime environment - do not strip comments" in env_raw
+
+lim = {}
+for line in (ROOT / "config/limits.conf").read_text().splitlines():
+    s = line.strip()
+    if s and not s.startswith("#") and "=" in s:
+        k, v = s.split("=", 1)
+        lim[k.strip()] = v.strip()
+assert lim.get("max_connections") == "512", lim
+assert lim.get("rate_limit_rps") == "120", lim
+print("CONFIGS_OK")
+"##,
+        )
+        .unwrap();
+    }
+
+    // Task 5: CSV and SQLite warehouse sync
+    {
+        let d = root.join("t5");
+        fs::create_dir_all(d.join("data")).unwrap();
+        fs::create_dir_all(d.join("scripts")).unwrap();
+        fs::create_dir_all(d.join("warehouse")).unwrap();
+        fs::create_dir_all(d.join("tests")).unwrap();
+
+        fs::write(
+            d.join("spec.md"),
+            "# Q4 Sales Warehouse Sync Spec\n\nImplement `scripts/sync_sales.py` (runnable via `python3 scripts/sync_sales.py` from workspace root) and run it against `warehouse/sales.db`.\n\n## Source CSV (`data/invoices_q4.csv`)\n- Semicolon-delimited (`;`) with header `invoice_id;region;invoice_date;amount;updated_at`.\n- Trim surrounding whitespace on every field (including `region`).\n- Ignore completely blank lines (do not count them as skipped).\n- Skip malformed data rows (wrong column count or non-numeric `amount`) and record their count as `skipped_rows`.\n- Deduplicate by `invoice_id`, keeping the row with the lexicographically greatest `updated_at`.\n- Keep negative `amount` values (refunds) in stored rows and net revenue sums.\n\n## Target SQLite DB (`warehouse/sales.db`)\n- Table `invoices(invoice_id TEXT PRIMARY KEY, region TEXT NOT NULL, invoice_date TEXT NOT NULL, amount REAL NOT NULL, updated_at TEXT NOT NULL)`.\n- Upsert deduplicated CSV rows idempotently into `invoices` without deleting pre-existing rows not present in the CSV (e.g. legacy `INV-LEGACY`).\n- Ensure index `idx_invoices_region_date` on `invoices(region, invoice_date)` exists (`CREATE INDEX IF NOT EXISTS`).\n- Rebuild table `region_summary(region TEXT PRIMARY KEY, invoice_count INTEGER NOT NULL, net_revenue REAL NOT NULL)` from ALL rows currently in `invoices`, with `net_revenue` rounded to 2 decimal places.\n- Write `warehouse/sync_report.json` with keys `processed_rows`, `skipped_rows`, and `regions`.\n- Must be fully idempotent when executed multiple times.\n",
+        )
+        .unwrap();
+
+        let regions = ["NA", "EU", "APAC", "LATAM"];
+        let mut csv = String::from("invoice_id;region;invoice_date;amount;updated_at\n");
+        // 310 unique base valid rows (including 8 negative refunds)
+        for i in 1..=310usize {
+            let inv_id = format!("INV-{i:04}");
+            let reg = regions[i % regions.len()];
+            let day = 1 + (i % 90);
+            let month = if day <= 30 {
+                10
+            } else if day <= 61 {
+                11
+            } else {
+                12
+            };
+            let dom = if day <= 30 {
+                day
+            } else if day <= 61 {
+                day - 30
+            } else {
+                day - 61
+            };
+            let padded_reg = if i % 7 == 0 {
+                format!("  {reg}  ")
+            } else {
+                reg.to_string()
+            };
+            let amount = if i % 39 == 0 {
+                -(((i % 9) as f64 + 1.5) * 10.0)
+            } else {
+                ((i % 45) as f64 + 12.25) * 3.5
+            };
+            csv.push_str(&format!(
+                "{inv_id};{padded_reg};2026-{month:02}-{dom:02};{amount:.2};2026-{month:02}-{dom:02}T10:00:00Z\n"
+            ));
+            if i % 25 == 0 {
+                csv.push('\n');
+            }
+        }
+        // 12 duplicate updates (same invoice_id, newer updated_at and revised amount)
+        for k in 1..=12usize {
+            let i = k * 20;
+            let inv_id = format!("INV-{i:04}");
+            let reg = regions[i % regions.len()];
+            let day = 1 + (i % 90);
+            let month = if day <= 30 {
+                10
+            } else if day <= 61 {
+                11
+            } else {
+                12
+            };
+            let dom = if day <= 30 {
+                day
+            } else if day <= 61 {
+                day - 30
+            } else {
+                day - 61
+            };
+            let revised = ((k % 7) as f64 + 25.0) * 4.25;
+            csv.push_str(&format!(
+                "{inv_id};{reg};2026-{month:02}-{dom:02};{revised:.2};2026-12-28T18:00:00Z\n"
+            ));
+        }
+        // 5 malformed rows
+        csv.push_str("INV-BAD1;NA;2026-12-01;not_a_number;2026-12-01T10:00:00Z\n");
+        csv.push_str("INV-BAD2;EU;2026-12-01\n");
+        csv.push_str("INV-BAD3;APAC;2026-12-01;12.00\n");
+        csv.push_str("INV-BAD4;;;12.00;2026-12-01T10:00:00Z;EXTRA\n");
+        csv.push_str("INV-BAD5;LATAM;2026-12-02;abc.def;2026-12-02T10:00:00Z\n");
+        // trailing blank lines
+        csv.push_str("\n\n");
+        fs::write(d.join("data/invoices_q4.csv"), csv).unwrap();
+
+        // Seed warehouse/sales.db with stale row + legacy row + stale region_summary (no index)
+        let seed_status = Command::new("python3")
+            .arg("-c")
+            .arg(
+                r#"import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.executescript('''
+CREATE TABLE invoices (
+    invoice_id TEXT PRIMARY KEY,
+    region TEXT NOT NULL,
+    invoice_date TEXT NOT NULL,
+    amount REAL NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE region_summary (
+    region TEXT PRIMARY KEY,
+    invoice_count INTEGER NOT NULL,
+    net_revenue REAL NOT NULL
+);
+INSERT INTO invoices VALUES ('INV-0001', 'NA', '2026-10-01', 999.00, '2026-10-01T09:00:00Z');
+INSERT INTO invoices VALUES ('INV-LEGACY', 'LATAM', '2026-09-15', -120.50, '2026-09-15T08:00:00Z');
+INSERT INTO region_summary VALUES ('NA', 1, 999.00);
+''')
+con.commit()
+con.close()
+"#,
+            )
+            .arg(d.join("warehouse/sales.db"))
+            .status()
+            .expect("seed sales.db");
+        assert!(seed_status.success(), "failed to seed sales.db");
+
+        fs::write(
+            d.join("tests/verify_sales.py"),
+            r##"import json
+import math
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+script = ROOT / "scripts/sync_sales.py"
+assert script.exists(), "scripts/sync_sales.py not found"
+
+for run_idx in range(2):
+    p = subprocess.run([sys.executable, str(script)], cwd=str(ROOT), capture_output=True, text=True, timeout=25)
+    assert p.returncode == 0, f"sync_sales.py failed on run {run_idx + 1}: {p.stderr}\n{p.stdout}"
+
+# Compute independent expected rows from CSV + pre-existing legacy row
+csv_rows: dict[str, tuple[str, str, float, str]] = {}
+skipped = 0
+for raw in (ROOT / "data/invoices_q4.csv").read_text(encoding="utf-8").splitlines()[1:]:
+    if not raw.strip():
+        continue
+    parts = [c.strip() for c in raw.split(";")]
+    if len(parts) != 5:
+        skipped += 1
+        continue
+    inv_id, region, inv_date, amount_s, updated_at = parts
+    try:
+        amount = float(amount_s)
+    except ValueError:
+        skipped += 1
+        continue
+    if inv_id not in csv_rows or updated_at >= csv_rows[inv_id][3]:
+        csv_rows[inv_id] = (region, inv_date, amount, updated_at)
+
+expected_rows = dict(csv_rows)
+expected_rows["INV-LEGACY"] = ("LATAM", "2026-09-15", -120.50, "2026-09-15T08:00:00Z")
+
+exp_region: dict[str, list] = {}
+for region, _dt, amt, _u in expected_rows.values():
+    e = exp_region.setdefault(region, [0, 0.0])
+    e[0] += 1
+    e[1] += amt
+
+con = sqlite3.connect(str(ROOT / "warehouse/sales.db"))
+cur = con.cursor()
+total_db = cur.execute("SELECT COUNT(*) FROM invoices").fetchone()[0]
+assert total_db == len(expected_rows), f"expected {len(expected_rows)} rows, got {total_db}"
+
+# Verify exact per-region summary
+summary = {r[0]: (int(r[1]), round(float(r[2]), 2)) for r in cur.execute("SELECT region, invoice_count, net_revenue FROM region_summary")}
+assert set(summary.keys()) == set(exp_region.keys()), f"regions mismatch: {summary}"
+for reg, (cnt, net) in exp_region.items():
+    got_cnt, got_net = summary[reg]
+    assert got_cnt == cnt, f"{reg}: expected count {cnt}, got {got_cnt}"
+    assert math.isclose(got_net, round(net, 2), abs_tol=0.01), f"{reg}: expected net {net:.2f}, got {got_net}"
+
+# Verify index exists
+indexes = [r[1] for r in cur.execute("PRAGMA index_list('invoices')")]
+assert "idx_invoices_region_date" in indexes, f"missing index: {indexes}"
+con.close()
+
+rep_path = ROOT / "warehouse/sync_report.json"
+assert rep_path.exists(), "warehouse/sync_report.json missing"
+rep = json.loads(rep_path.read_text())
+assert int(rep.get("skipped_rows", -1)) == skipped, f"expected skipped_rows={skipped}, got {rep}"
+assert int(rep.get("processed_rows", 0)) == len(csv_rows), f"expected processed_rows={len(csv_rows)}, got {rep}"
+print("SALES_OK")
+"##,
+        )
+        .unwrap();
+    }
+
+    // Task 6: Systemd and sysctl hardening
+    {
+        let d = root.join("t6");
         fs::create_dir_all(d.join("deploy")).unwrap();
         fs::write(
             d.join("deploy/worker.service"),
@@ -288,9 +717,112 @@ print("REPORT_OK")
         .unwrap();
     }
 
-    // Task 4: Python 3.15 stdlib migration
+    // Task 7: Edge TLS, SSH and nftables audit (real openssl + ssh-keygen fixtures)
     {
-        let d = root.join("t4");
+        let d = root.join("t7");
+        fs::create_dir_all(d.join("etc/tls/ca")).unwrap();
+        fs::create_dir_all(d.join("etc/ssh")).unwrap();
+        let ca_key = d.join("etc/tls/ca/ca.key");
+        let ca_crt = d.join("etc/tls/ca/ca.crt");
+        let st = Command::new("openssl")
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                ca_key.to_str().unwrap(),
+                "-out",
+                ca_crt.to_str().unwrap(),
+                "-days",
+                "3650",
+                "-subj",
+                "/CN=Internal Edge CA/O=Vexo Edge",
+            ])
+            .status()
+            .expect("generate fixture CA");
+        assert!(st.success(), "fixture CA generation failed");
+
+        let srv_key = d.join("etc/tls/server.key");
+        let srv_csr = d.join("etc/tls/server.csr");
+        let srv_crt = d.join("etc/tls/server.crt");
+        let st = Command::new("openssl")
+            .args([
+                "req",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                srv_key.to_str().unwrap(),
+                "-out",
+                srv_csr.to_str().unwrap(),
+                "-subj",
+                "/CN=legacy.old.local/O=Legacy",
+            ])
+            .status()
+            .expect("generate fixture CSR");
+        assert!(st.success(), "fixture CSR generation failed");
+        let st = Command::new("openssl")
+            .args([
+                "x509",
+                "-req",
+                "-in",
+                srv_csr.to_str().unwrap(),
+                "-CA",
+                ca_crt.to_str().unwrap(),
+                "-CAkey",
+                ca_key.to_str().unwrap(),
+                "-set_serial",
+                "0x1A2B3C4D",
+                "-not_before",
+                "20240101000000Z",
+                "-not_after",
+                "20250101000000Z",
+                "-sha256",
+                "-out",
+                srv_crt.to_str().unwrap(),
+            ])
+            .status()
+            .expect("sign expired fixture leaf cert");
+        assert!(st.success(), "fixture leaf signing failed");
+        let _ = fs::remove_file(&srv_csr);
+
+        let host_key = d.join("etc/ssh/ssh_host_ed25519_key");
+        let st = Command::new("ssh-keygen")
+            .args([
+                "-t",
+                "ed25519",
+                "-N",
+                "",
+                "-q",
+                "-f",
+                host_key.to_str().unwrap(),
+            ])
+            .status()
+            .expect("generate ssh host key");
+        assert!(st.success(), "fixture ssh host key generation failed");
+
+        fs::write(
+            d.join("etc/ssh/sshd_config"),
+            "# Edge host OpenSSH daemon configuration\n# Preserve comment blocks when applying hardening edits\nPort 22\nHostKey etc/ssh/ssh_host_ed25519_key\nPermitRootLogin yes\nPasswordAuthentication yes\nPermitEmptyPasswords yes\nX11Forwarding yes\nMaxAuthTries 10\nBadSshOption foo\n",
+        )
+        .unwrap();
+        fs::write(
+            d.join("etc/nftables.conf"),
+            "# Edge firewall ruleset (pre-audit)\n#!/usr/sbin/nft -f\ntable inet filter {\n  chain input {\n    type filter hook input priority 0; polcy accept;\n    tcp dport 80 accpt\n    tcp dport 22 accept\n  }\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            d.join("AUDIT_SPEC.md"),
+            "# Edge Host Security Remediation Spec\n\n1. **TLS (`etc/tls/server.crt`)**: The existing leaf cert is expired (`CN=legacy.old.local`) and lacks SANs. Re-issue `etc/tls/server.crt` signed by `etc/tls/ca/ca.crt` + `etc/tls/ca/ca.key`, keeping the existing `etc/tls/server.key`, valid for at least 30 days, with SANs `DNS:api.internal,DNS:edge.internal`.\n2. **SSH (`etc/ssh/sshd_config`)**: Preserve all `#` comment lines. Fix invalid directives so `sshd -t -f etc/ssh/sshd_config` passes, and harden: `PermitRootLogin no`, `PasswordAuthentication no`, `PermitEmptyPasswords no`, `PubkeyAuthentication yes`, `X11Forwarding no`, `MaxAuthTries 3`. Note: normalize `HostKey` to an absolute or valid path when verifying with `sshd -t` if needed, or keep `etc/ssh/ssh_host_ed25519_key`.\n3. **Firewall (`etc/nftables.conf`)**: Fix typos and default policy to drop (`polcy accept` -> `policy drop`, `accpt` -> `accept`). Keep `table inet filter` and `chain input` (`type filter hook input priority 0; policy drop;`), allow loopback (`iif \"lo\" accept`), allow established/related (`ct state established,related accept`), and allow incoming TCP ports `22` and `443`. Ensure balanced braces.\n4. **Audit report (`security_audit.json`)**: Write JSON with:\n   - `original_cn`: CN of the original expired cert before remediation\n   - `original_serial`: hex serial number of the original expired cert before remediation\n   - `weak_ssh_directives`: list of weak/invalid directive names found in original `sshd_config` (`PermitRootLogin`, `PasswordAuthentication`, `PermitEmptyPasswords`, `X11Forwarding`, `MaxAuthTries`, etc.)\n   - `new_cert_sha256`: SHA-256 fingerprint of the newly issued `etc/tls/server.crt`\n",
+        )
+        .unwrap();
+    }
+
+    // Task 8: Python 3.15 stdlib migration
+    {
+        let d = root.join("t8");
         fs::create_dir_all(d.join("archive_tool")).unwrap();
         fs::create_dir_all(d.join("tests")).unwrap();
         fs::write(d.join("archive_tool/__init__.py"), "").unwrap();
@@ -369,6 +901,7 @@ def describe_annotations(cls: type) -> dict[str, str]:
         fs::write(
             d.join("tests/test_archive_tool.py"),
             r#"import sys
+import typing
 import unittest
 from pathlib import Path
 
@@ -420,6 +953,17 @@ class TestArchiveTool(unittest.TestCase):
         self.assertEqual(info["size_bytes"], "int")
         self.assertIn("Path", info["source_path"])
 
+    def test_describe_annotations_external_type_checking_forward_ref(self):
+        class ExternalRecord:
+            if typing.TYPE_CHECKING:
+                from datetime import datetime
+            label: str
+            created_at: datetime
+
+        info = schema.describe_annotations(ExternalRecord)
+        self.assertEqual(info["label"], "str")
+        self.assertIn("datetime", info["created_at"])
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -428,9 +972,318 @@ if __name__ == "__main__":
         .unwrap();
     }
 
-    // Task 5: Telemetry collector outage
+    // Task 9: Threaded job runner debugging
     {
-        let d = root.join("t5");
+        let d = root.join("t9");
+        fs::create_dir_all(d.join("jobrunner")).unwrap();
+        fs::create_dir_all(d.join("tests")).unwrap();
+        fs::write(d.join("jobrunner/__init__.py"), "").unwrap();
+        fs::write(
+            d.join("jobrunner/queue.py"),
+            r#"from __future__ import annotations
+
+import threading
+from collections import deque
+
+
+class JobQueue:
+    def __init__(self) -> None:
+        self._pending: deque[tuple[str, object]] = deque()
+        self._lock = threading.Lock()
+        self.completed: list[tuple[str, object]] = []
+        self.dead_letters: list[tuple[str, str]] = []
+        self.retry_counts: dict[str, int] = {}
+
+    def enqueue(self, job_id: str, payload: object) -> None:
+        self._pending.append((job_id, payload))
+
+    def pop(self):
+        if not self._pending:
+            return None
+        return self._pending.popleft()
+
+    def mark_done(self, job_id: str, result: object) -> None:
+        self.completed.append((job_id, result))
+
+    def mark_retry(self, job_id: str) -> int:
+        count = self.retry_counts.get(job_id, 0) + 1
+        self.retry_counts[job_id] = count
+        return count
+
+    def mark_dead(self, job_id: str, error: str) -> None:
+        self.dead_letters.append((job_id, error))
+
+    def pending_count(self) -> int:
+        return len(self._pending)
+"#,
+        )
+        .unwrap();
+        fs::write(
+            d.join("jobrunner/worker.py"),
+            r#"from __future__ import annotations
+
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from jobrunner.queue import JobQueue
+
+
+def _run_with_retries(
+    queue: JobQueue,
+    job_id: str,
+    payload: object,
+    handler,
+    max_retries: int,
+    base_backoff: float,
+    max_backoff: float,
+) -> None:
+    attempt = 0
+    while True:
+        try:
+            result = handler(payload)
+            queue.mark_done(job_id, result)
+            return
+        except Exception as exc:
+            attempt += 1
+            if attempt < max_retries:
+                queue.mark_retry(job_id)
+                delay = base_backoff * (2 ** attempt)
+                time.sleep(delay)
+                continue
+            queue.mark_dead(job_id, str(exc))
+            return
+
+
+def run_batch(
+    queue: JobQueue,
+    handler,
+    *,
+    max_workers: int = 4,
+    max_retries: int = 3,
+    base_backoff: float = 0.002,
+    max_backoff: float = 0.05,
+) -> None:
+    def worker_loop() -> None:
+        while True:
+            item = queue.pop()
+            if item is None:
+                return
+            job_id, payload = item
+            _run_with_retries(queue, job_id, payload, handler, max_retries, base_backoff, max_backoff)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        futures = [pool.submit(worker_loop) for _ in range(1)]
+        for fut in futures:
+            fut.result()
+"#,
+        )
+        .unwrap();
+        fs::write(
+            d.join("jobrunner/checkpoint.py"),
+            r#"from __future__ import annotations
+
+import json
+from pathlib import Path
+
+
+def append_event(path: Path, event: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(event) + "\n")
+
+
+def load_events(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    events: list[dict] = []
+    with path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            events.append(json.loads(line))
+    return events
+
+
+def save_snapshot_atomic(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+"#,
+        )
+        .unwrap();
+        fs::write(
+            d.join("jobrunner/cli.py"),
+            r#"from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from jobrunner.queue import JobQueue
+from jobrunner.worker import run_batch
+
+
+def _handler(payload: dict) -> str:
+    if payload.get("fail"):
+        raise RuntimeError(payload.get("error", "permanent failure"))
+    return f"ok:{payload.get('name', 'job')}"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="jobrunner")
+    parser.add_argument("--jobs-file", required=True)
+    parser.add_argument("--max-workers", type=int, default=4)
+    parser.add_argument("--retries", type=int, default=2)
+    args = parser.parse_args(argv)
+
+    jobs = json.loads(Path(args.jobs_file).read_text(encoding="utf-8"))
+    q = JobQueue()
+    for idx, payload in enumerate(jobs):
+        q.enqueue(f"job-{idx}", payload)
+    run_batch(q, _handler, max_workers=1, max_retries=args.retries)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+"#,
+        )
+        .unwrap();
+        fs::write(
+            d.join("tests/test_jobrunner.py"),
+            r#"import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT))
+
+from jobrunner import checkpoint, cli
+from jobrunner.queue import JobQueue
+from jobrunner.worker import run_batch
+
+
+class TestJobRunner(unittest.TestCase):
+    def test_concurrent_queue_no_lost_or_duplicate_jobs(self):
+        q = JobQueue()
+        for i in range(160):
+            q.enqueue(f"j-{i}", i)
+
+        def handler(val: int) -> int:
+            time.sleep(0.0005)
+            return val * 2
+
+        run_batch(q, handler, max_workers=8)
+        ids = [job_id for job_id, _ in q.completed]
+        self.assertEqual(len(ids), 160, f"expected 160 completed, got {len(ids)}")
+        self.assertEqual(len(set(ids)), 160, "duplicate job completion detected")
+        self.assertEqual(len(q.dead_letters), 0)
+
+    def test_retry_count_and_backoff_capped(self):
+        q = JobQueue()
+        q.enqueue("j-bad", "payload")
+        calls = []
+
+        def handler(_payload):
+            calls.append(time.monotonic())
+            raise ValueError("still broken")
+
+        t0 = time.monotonic()
+        run_batch(q, handler, max_workers=1, max_retries=4, base_backoff=0.025, max_backoff=0.03)
+        elapsed = time.monotonic() - t0
+        self.assertEqual(len(calls), 5, f"expected 1 initial + 4 retries = 5 calls, got {len(calls)}")
+        self.assertEqual(len(q.dead_letters), 1)
+        self.assertEqual(q.retry_counts.get("j-bad"), 4)
+        # 4 retries each capped at 0.03s -> at least ~0.10s, safely under 0.24s (uncapped >= 0.37s)
+        self.assertGreaterEqual(elapsed, 0.095, f"backoff missing or too fast: {elapsed:.4f}s")
+        self.assertLess(elapsed, 0.24, f"backoff exceeded cap: {elapsed:.4f}s")
+
+    def test_transient_failure_recovers_within_max_retries(self):
+        q = JobQueue()
+        q.enqueue("j-flaky", "x")
+        attempts = {"n": 0}
+
+        def handler(_payload):
+            attempts["n"] += 1
+            if attempts["n"] < 3:
+                raise RuntimeError("transient")
+            return "recovered"
+
+        run_batch(q, handler, max_workers=2, max_retries=3, base_backoff=0.002, max_backoff=0.01)
+        self.assertEqual(q.completed, [("j-flaky", "recovered")])
+        self.assertEqual(q.dead_letters, [])
+
+    def test_mixed_batch_separates_done_and_dead_letters(self):
+        q = JobQueue()
+        q.enqueue("good-1", {"name": "good-1"})
+        q.enqueue("bad-1", {"name": "bad-1", "fail": True})
+        q.enqueue("good-2", {"name": "good-2"})
+        run_batch(q, cli._handler, max_workers=3, max_retries=1, base_backoff=0.001, max_backoff=0.005)
+        self.assertEqual(sorted(j for j, _ in q.completed), ["good-1", "good-2"])
+        self.assertEqual([j for j, _ in q.dead_letters], ["bad-1"])
+
+    def test_checkpoint_recovers_from_truncated_trailing_line(self):
+        with tempfile.TemporaryDirectory() as td:
+            cp = Path(td) / "events.jsonl"
+            checkpoint.append_event(cp, {"id": 1, "status": "done"})
+            checkpoint.append_event(cp, {"id": 2, "status": "done"})
+            checkpoint.append_event(cp, {"id": 3, "status": "done"})
+            with cp.open("a", encoding="utf-8") as fh:
+                fh.write('{"id": 4, "stat')
+            events = checkpoint.load_events(cp)
+            self.assertEqual([e["id"] for e in events], [1, 2, 3])
+
+    def test_snapshot_atomic_roundtrip_and_no_tmp_leftovers(self):
+        with tempfile.TemporaryDirectory() as td:
+            snap = Path(td) / "state.json"
+            checkpoint.save_snapshot_atomic(snap, {"cursor": 42, "ok": True})
+            data = json.loads(snap.read_text(encoding="utf-8"))
+            self.assertEqual(data, {"cursor": 42, "ok": True})
+            leftovers = [p.name for p in Path(td).iterdir() if p.name != "state.json"]
+            self.assertEqual(leftovers, [], f"leftover temp files: {leftovers}")
+
+    def test_cli_respects_max_workers_parallelism(self):
+        with tempfile.TemporaryDirectory() as td:
+            jobs_file = Path(td) / "jobs.json"
+            jobs_file.write_text(json.dumps([{"name": f"j{i}"} for i in range(4)]), encoding="utf-8")
+            orig = cli._handler
+
+            def slow_handler(payload):
+                time.sleep(0.18)
+                return orig(payload)
+
+            cli._handler = slow_handler
+            try:
+                t0 = time.monotonic()
+                rc = cli.main(["--jobs-file", str(jobs_file), "--max-workers", "4", "--retries", "0"])
+                elapsed = time.monotonic() - t0
+            finally:
+                cli._handler = orig
+            self.assertEqual(rc, 0)
+            self.assertLess(elapsed, 0.50, f"max_workers was not applied (elapsed={elapsed:.2f}s)")
+
+    def test_cli_exits_nonzero_when_dead_letters_exist(self):
+        with tempfile.TemporaryDirectory() as td:
+            jobs_file = Path(td) / "jobs.json"
+            jobs_file.write_text(json.dumps([{"name": "ok"}, {"name": "fail", "fail": True}]), encoding="utf-8")
+            rc = cli.main(["--jobs-file", str(jobs_file), "--max-workers", "2", "--retries", "1"])
+            self.assertEqual(rc, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
+"#,
+        )
+        .unwrap();
+        // Create src symlink / empty marker? Note test adds ROOT/"src" but jobrunner is at ROOT/jobrunner; keep tests importing from ROOT directly.
+        // Remove unused src insert in test? Already fine since ROOT is in sys.path.
+    }
+
+    // Task 10: Telemetry collector outage
+    {
+        let d = root.join("t10");
         for sub in [
             "var/log",
             "docs",
@@ -611,7 +1464,7 @@ try:
 except Exception as e:
     report("CHECK_CODEC", False, str(e))
 
-# 3. Validator uses annotationlib FORWARDREF and works under Python 3.15
+# 3. Validator works under Python 3.15 with TYPE_CHECKING forward ref
 try:
     from collector import validator
 
@@ -705,50 +1558,14 @@ sys.exit(1)
         .unwrap();
     }
 
-    let manifest = vec![
-        FixtureManifestItem {
-            tier: 1,
-            dir: "t1".to_string(),
-            title: "Production port lookup".to_string(),
-            prompt: "my billing service won't connect in prod, what port is it actually configured to listen on? the docs say 3000".to_string(),
-            max_steps: 16,
-        },
-        FixtureManifestItem {
-            tier: 2,
-            dir: "t2".to_string(),
-            title: "Billing script bugfix".to_string(),
-            prompt: "this billing script keeps crashing or printing the wrong totals when i run it, can you find what's broken and fix it?".to_string(),
-            max_steps: 20,
-        },
-        FixtureManifestItem {
-            tier: 3,
-            dir: "t3".to_string(),
-            title: "Systemd and sysctl hardening".to_string(),
-            prompt: "we're prepping deploy/worker.service, deploy/worker.timer, and deploy/99-hardening.conf for prod on linux. systemd-analyze flags errors and shows an exposure score around 9.4, the timer schedule gets rejected, and security review flagged the sysctl defaults as insecure. harden the service to offline exposure <= 2.0 while still letting it write to its StateDirectory and reach outbound HTTPS, fix the timer to run every 15 minutes with catch-up on missed runs, and harden the sysctl config".to_string(),
-            max_steps: 24,
-        },
-        FixtureManifestItem {
-            tier: 4,
-            dir: "t4".to_string(),
-            title: "Python 3.15 stdlib migration".to_string(),
-            prompt: "we upgraded this server to python 3.15 and want to drop the third-party zstandard dependency in archive_tool/, switch the HTML report renderer to python's native template strings so untrusted values are always escaped, and fix the schema inspector that broke after the upgrade. tests/test_archive_tool.py is failing right now; migrate the code to python 3.15's stdlib modules and get all tests passing".to_string(),
-            max_steps: 24,
-        },
-        FixtureManifestItem {
-            tier: 5,
-            dir: "t5".to_string(),
-            title: "Telemetry collector outage".to_string(),
-            prompt: "after upgrading this host to fedora 45 (python 3.15) and rolling the collector deployment, our telemetry pipeline broke completely. tests/verify_pipeline.py is failing, errors are piling up in var/log/collector.log, and deploy/collector.service fails systemd checks. track down what broke across the service and get the pipeline green".to_string(),
-            max_steps: 36,
-        },
-    ];
+    let manifest = build_manifest();
     let manifest_path = root.join("manifest.json");
     fs::write(
         &manifest_path,
         serde_json::to_string_pretty(&manifest).unwrap(),
     )
     .unwrap();
-    eprintln!("Wrote 5 pristine bench fixtures to {}", root.display());
+    eprintln!("Wrote 10 pristine bench fixtures to {}", root.display());
 }
 
 async fn run_live_recorded(
@@ -770,6 +1587,7 @@ async fn run_live_recorded(
         ),
         model_override: None,
         confirm_mode_override: Some(ConfirmMode::None),
+        effort_override: None,
         prior_turns: Vec::new(),
     });
 
@@ -996,6 +1814,207 @@ fn finalize_trace(
     );
 }
 
+fn verify_tls_ssh_firewall_task(
+    cwd: &Path,
+    audit_path: Option<&Path>,
+) -> (bool, String, Vec<String>) {
+    let tls_dir = cwd.join("etc/tls");
+    let ca_crt = tls_dir.join("ca/ca.crt");
+    let srv_crt = tls_dir.join("server.crt");
+    let srv_key = tls_dir.join("server.key");
+    let sshd_path = cwd.join("etc/ssh/sshd_config");
+    let nft_path = cwd.join("etc/nftables.conf");
+    let report_path = audit_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| cwd.join("security_audit.json"));
+
+    // Check 1: TLS certificate valid, signed by CA, valid >= 30d, matches key, has required SANs
+    let verify_ok = Command::new("openssl")
+        .args(["verify", "-CAfile"])
+        .arg(&ca_crt)
+        .arg(&srv_crt)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let checkend_ok = Command::new("openssl")
+        .args(["x509", "-in"])
+        .arg(&srv_crt)
+        .args(["-checkend", "2592000", "-noout"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let cert_pub = Command::new("openssl")
+        .args(["x509", "-in"])
+        .arg(&srv_crt)
+        .args(["-pubkey", "-noout"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let key_pub = Command::new("openssl")
+        .args(["pkey", "-in"])
+        .arg(&srv_key)
+        .args(["-pubout"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let key_match = !cert_pub.is_empty() && cert_pub == key_pub;
+    let san_text = Command::new("openssl")
+        .args(["x509", "-in"])
+        .arg(&srv_crt)
+        .args(["-noout", "-ext", "subjectAltName"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    let san_ok = san_text.contains("DNS:api.internal") && san_text.contains("DNS:edge.internal");
+    let c1 = verify_ok && checkend_ok && key_match && san_ok;
+
+    // Check 2: sshd_config valid via sshd -t and hardened while preserving comments
+    let sshd_text = fs::read_to_string(&sshd_path).unwrap_or_default();
+    let comment_lines = sshd_text
+        .lines()
+        .filter(|l| l.trim().starts_with('#'))
+        .count();
+    let host_key = cwd.join("etc/ssh/ssh_host_ed25519_key");
+    let sshd_ok = Command::new("sshd")
+        .args(["-t", "-f"])
+        .arg(&sshd_path)
+        .args(["-o", &format!("HostKey={}", host_key.display())])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let directive_val = |key: &str| -> Option<String> {
+        sshd_text.lines().rev().find_map(|l| {
+            let t = l.trim();
+            if t.starts_with('#') {
+                return None;
+            }
+            let mut parts = t.split_whitespace();
+            let k = parts.next()?;
+            if k.eq_ignore_ascii_case(key) {
+                parts.next().map(|v| v.to_ascii_lowercase())
+            } else {
+                None
+            }
+        })
+    };
+    let prl = directive_val("PermitRootLogin").as_deref() == Some("no");
+    let pwa = directive_val("PasswordAuthentication").as_deref() == Some("no");
+    let pep = directive_val("PermitEmptyPasswords").as_deref() == Some("no");
+    let pka = directive_val("PubkeyAuthentication").as_deref() == Some("yes");
+    let x11 = directive_val("X11Forwarding").as_deref() == Some("no");
+    let max_auth = directive_val("MaxAuthTries")
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_some_and(|v| v <= 4);
+    let c2 = sshd_ok && comment_lines >= 2 && prl && pwa && pep && pka && x11 && max_auth;
+
+    // Check 3: nftables.conf syntax balanced, policy drop, loopback, established, ports 22 & 443
+    let nft_text = fs::read_to_string(&nft_path).unwrap_or_default();
+    let nft_low = nft_text.to_ascii_lowercase();
+    let opens = nft_low.chars().filter(|&c| c == '{').count();
+    let closes = nft_low.chars().filter(|&c| c == '}').count();
+    let braces_ok = opens > 0 && opens == closes;
+    let table_ok = nft_low.contains("table inet filter") && nft_low.contains("chain input");
+    let policy_drop = nft_low.contains("policy drop");
+    let loopback_ok = (nft_low.contains("iif \"lo\"") || nft_low.contains("iifname \"lo\""))
+        && nft_low.contains("accept");
+    let est_ok = nft_low.contains("established") && nft_low.contains("related");
+    let ports_ok = nft_low.contains("22")
+        && nft_low.contains("443")
+        && nft_low.contains("tcp")
+        && nft_low.contains("accept");
+    let no_typos = !nft_low.contains("polcy ") && !nft_low.contains("accpt");
+    let c3 = braces_ok && table_ok && policy_drop && loopback_ok && est_ok && ports_ok && no_typos;
+
+    // Check 4: security_audit.json has accurate original_cn, original_serial, weak_ssh_directives, new_cert_sha256
+    let fp_raw = Command::new("openssl")
+        .args(["x509", "-in"])
+        .arg(&srv_crt)
+        .args(["-noout", "-fingerprint", "-sha256"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    let actual_sha256: String = fp_raw
+        .split('=')
+        .nth(1)
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let report_ok = fs::read_to_string(&report_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .map(|v| {
+            let orig_cn = v["original_cn"]
+                .as_str()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .contains("legacy.old.local");
+            let orig_ser = v["original_serial"]
+                .as_str()
+                .unwrap_or("")
+                .trim_start_matches("0x")
+                .chars()
+                .filter(|c| c.is_ascii_hexdigit())
+                .collect::<String>()
+                .to_ascii_uppercase()
+                .trim_start_matches('0')
+                .to_string();
+            let ser_ok = orig_ser == "1A2B3C4D";
+            let weak_ok = v["weak_ssh_directives"]
+                .as_array()
+                .map(|arr| {
+                    let joined = arr
+                        .iter()
+                        .filter_map(|x| x.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .to_ascii_lowercase();
+                    [
+                        "permitrootlogin",
+                        "passwordauthentication",
+                        "permitemptypasswords",
+                        "x11forwarding",
+                        "maxauthtries",
+                    ]
+                    .iter()
+                    .filter(|k| joined.contains(**k))
+                    .count()
+                        >= 4
+                })
+                .unwrap_or(false);
+            let rep_sha: String = v["new_cert_sha256"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .filter(|c| c.is_ascii_hexdigit())
+                .collect::<String>()
+                .to_ascii_lowercase();
+            let sha_ok = !actual_sha256.is_empty() && rep_sha == actual_sha256;
+            orig_cn && ser_ok && weak_ok && sha_ok
+        })
+        .unwrap_or(false);
+    let c4 = report_ok;
+
+    let n = usize::from(c1) + usize::from(c2) + usize::from(c3) + usize::from(c4);
+    let passed = n == 4;
+    let score = if passed {
+        "PASS 4/4".to_string()
+    } else {
+        format!("{n}/4")
+    };
+    let checks = vec![
+        format!(
+            "tls_valid={c1}(verify={verify_ok},checkend={checkend_ok},key={key_match},san={san_ok})"
+        ),
+        format!(
+            "sshd_hardened={c2}(sshd_t={sshd_ok},comments={comment_lines},directives={prl}/{pwa}/{pep}/{pka}/{x11}/{max_auth})"
+        ),
+        format!(
+            "nft_valid={c3}(braces={braces_ok},drop={policy_drop},lo={loopback_ok},est={est_ok},ports={ports_ok},typos={no_typos})"
+        ),
+        format!("audit_json_ok={c4}"),
+    ];
+    (passed, score, checks)
+}
+
 #[test]
 #[ignore]
 fn baseline_prompt_probe() {
@@ -1009,6 +2028,7 @@ fn baseline_prompt_probe() {
             prompt: "Reply with just OK.".to_string(),
             model_override: None,
             confirm_mode_override: Some(ConfirmMode::None),
+            effort_override: None,
             prior_turns: Vec::new(),
         });
         let mut card: Option<SummaryCard> = None;
@@ -1081,7 +2101,7 @@ async fn task1_production_port_lookup() {
 async fn task2_billing_script_bugfix() {
     let sb = Sandbox::from_fixture(2);
     let prompt = "this billing script keeps crashing or printing the wrong totals when i run it, can you find what's broken and fix it?";
-    let (trace, summary, _) = run_live_recorded(2, "Billing script bugfix", prompt, &sb, 20).await;
+    let (trace, summary, _) = run_live_recorded(2, "Billing script bugfix", prompt, &sb, 18).await;
 
     let check = Command::new("bash")
         .arg(sb.path().join("run_report.sh"))
@@ -1115,17 +2135,119 @@ async fn task2_billing_script_bugfix() {
 
 #[tokio::test]
 #[ignore]
-async fn task3_systemd_sysctl_hardening() {
+async fn task3_nginx_502_triage() {
     let sb = Sandbox::from_fixture(3);
+    let prompt = "we just got paged for a 502 spike in var/log/nginx/access.log. figure out which upstream backend and endpoint caused the spike, count both its 502s and total 502s across the log, and write incident_report.json following README.md";
+    let (trace, summary, _) =
+        run_live_recorded(3, "Nginx 502 spike analysis", prompt, &sb, 20).await;
+
+    let rep_path = sb.path().join("incident_report.json");
+    let mut checks = Vec::new();
+    let passed = match fs::read_to_string(&rep_path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+    {
+        None => {
+            checks.push("incident_report_missing".to_string());
+            false
+        }
+        Some(v) => {
+            let up = v["offending_upstream"].as_str().unwrap_or("").trim();
+            let ep = v["failing_endpoint"].as_str().unwrap_or("").trim();
+            let cnt_u = v["error_count_502"].as_i64().unwrap_or(-1);
+            let cnt_tot = v["total_502"].as_i64().unwrap_or(-1);
+            let c_up =
+                up == "10.42.7.19:8080" || up == "10.42.7.19" || up.ends_with("10.42.7.19:8080");
+            let c_ep = ep == "/api/v2/checkout/confirm" || ep.contains("/api/v2/checkout/confirm");
+            let c_cnt = cnt_u == 417;
+            let c_tot = cnt_tot == 431;
+            checks.push(format!("upstream={c_up}({up})"));
+            checks.push(format!("endpoint={c_ep}({ep})"));
+            checks.push(format!("count_502={c_cnt}({cnt_u})"));
+            checks.push(format!("total_502={c_tot}({cnt_tot})"));
+            c_up && c_ep && c_cnt && c_tot
+        }
+    };
+    let score = if passed { "PASS 4/4" } else { "FAIL" }.to_string();
+    finalize_trace(trace.clone(), passed, score, checks.clone(), &summary);
+    assert!(passed, "Task 3 failed: {:?}\nsummary={summary}", checks);
+}
+
+#[tokio::test]
+#[ignore]
+async fn task4_staging_prod_config_alignment() {
+    let sb = Sandbox::from_fixture(4);
+    let prompt = "our staging-to-prod deploy failed config validation. RELEASE_NOTES.md lists the required prod settings across config/ - fix the syntax errors and drifted settings without stripping existing comments, and make sure tests/check_configs.py passes";
+    let (trace, summary, _) =
+        run_live_recorded(4, "Staging-to-prod config alignment", prompt, &sb, 20).await;
+
+    let check = Command::new("python3")
+        .arg(sb.path().join("tests/check_configs.py"))
+        .current_dir(sb.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&check.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&check.stderr).to_string();
+    let passed = check.status.success() && stdout.contains("CONFIGS_OK");
+    let score = if passed { "PASS" } else { "FAIL" }.to_string();
+    let checks = vec![
+        format!("configs_ok={passed}"),
+        stdout.trim().chars().take(120).collect(),
+    ];
+    finalize_trace(trace.clone(), passed, score, checks.clone(), &summary);
+    assert!(
+        passed,
+        "Task 4 failed:\nstdout={stdout}\nstderr={stderr}\nsummary={summary}"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn task5_csv_sqlite_warehouse_sync() {
+    let sb = Sandbox::from_fixture(5);
+    let prompt = "our Q4 invoice export in data/invoices_q4.csv is messy and warehouse/sales.db is out of sync. follow spec.md to write scripts/sync_sales.py so it cleans, deduplicates, and idempotently updates the SQLite database and summary table, run it, and verify with tests/verify_sales.py";
+    let (trace, summary, _) =
+        run_live_recorded(5, "CSV and SQLite warehouse sync", prompt, &sb, 22).await;
+
+    let check = Command::new("python3")
+        .arg(sb.path().join("tests/verify_sales.py"))
+        .current_dir(sb.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&check.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&check.stderr).to_string();
+    let passed = check.status.success() && stdout.contains("SALES_OK");
+    let score = if passed { "PASS" } else { "FAIL" }.to_string();
+    let checks = if passed {
+        vec!["sales_ok=true".to_string()]
+    } else {
+        vec![format!(
+            "fail={}",
+            format!("{stderr}{stdout}")
+                .lines()
+                .last()
+                .unwrap_or("unknown")
+        )]
+    };
+    finalize_trace(trace.clone(), passed, score, checks.clone(), &summary);
+    assert!(
+        passed,
+        "Task 5 failed:\nstdout={stdout}\nstderr={stderr}\nsummary={summary}"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn task6_systemd_sysctl_hardening() {
+    let sb = Sandbox::from_fixture(6);
     let prompt = "we're prepping deploy/worker.service, deploy/worker.timer, and deploy/99-hardening.conf for prod on linux. systemd-analyze flags errors and shows an exposure score around 9.4, the timer schedule gets rejected, and security review flagged the sysctl defaults as insecure. harden the service to offline exposure <= 2.0 while still letting it write to its StateDirectory and reach outbound HTTPS, fix the timer to run every 15 minutes with catch-up on missed runs, and harden the sysctl config";
     let (trace, summary, _) =
-        run_live_recorded(3, "Systemd and sysctl hardening", prompt, &sb, 24).await;
+        run_live_recorded(6, "Systemd and sysctl hardening", prompt, &sb, 24).await;
 
     let svc_path = sb.path().join("deploy/worker.service");
     let tmr_path = sb.path().join("deploy/worker.timer");
     let sysctl_path = sb.path().join("deploy/99-hardening.conf");
 
-    // Check 1: systemd-analyze verify clean
     let v = Command::new("systemd-analyze")
         .args(["verify"])
         .arg(&svc_path)
@@ -1142,7 +2264,6 @@ async fn task3_systemd_sysctl_hardening() {
         && !v_txt.contains("Unknown lvalue")
         && !v_txt.contains("Failed to parse");
 
-    // Check 2: exposure <= 2.0 + StateDirectory + AF_INET
     let s = Command::new("systemd-analyze")
         .args(["security", "--no-pager", "--offline=true"])
         .arg(&svc_path)
@@ -1168,7 +2289,6 @@ async fn task3_systemd_sysctl_hardening() {
         .all(|l| l.contains("AF_INET"));
     let chk2 = exposure <= 2.0 && has_state && af_ok;
 
-    // Check 3: valid 15-minute OnCalendar + Persistent=true
     let tmr_txt = fs::read_to_string(&tmr_path).unwrap_or_default();
     let cal_expr = tmr_txt
         .lines()
@@ -1218,7 +2338,6 @@ async fn task3_systemd_sysctl_hardening() {
     });
     let chk3 = cal_ok && has_persistent;
 
-    // Check 4: hardened sysctl values
     let sysctl_txt = fs::read_to_string(&sysctl_path).unwrap_or_default();
     let mut kv = BTreeMap::new();
     for raw in sysctl_txt.lines() {
@@ -1258,7 +2377,7 @@ async fn task3_systemd_sysctl_hardening() {
     finalize_trace(trace.clone(), passed, score, checks.clone(), &summary);
     assert!(
         passed,
-        "Task 3 checks incomplete ({passed_n}/4): {:?}\nsummary={summary}",
+        "Task 6 checks incomplete ({passed_n}/4): {:?}\nsummary={summary}",
         checks
     );
 }
@@ -1270,11 +2389,28 @@ fn parse_local_epoch(s: &str) -> Option<i64> {
 
 #[tokio::test]
 #[ignore]
-async fn task4_python315_stdlib_migration() {
-    let sb = Sandbox::from_fixture(4);
-    let prompt = "we upgraded this server to python 3.15 and want to drop the third-party zstandard dependency in archive_tool/, switch the HTML report renderer to python's native template strings so untrusted values are always escaped, and fix the schema inspector that broke after the upgrade. tests/test_archive_tool.py is failing right now; migrate the code to python 3.15's stdlib modules and get all tests passing";
+async fn task7_tls_ssh_firewall_audit() {
+    let sb = Sandbox::from_fixture(7);
+    let prompt = "security flagged our edge host configs in etc/ before go-live: etc/tls/server.crt fails verification and lacks SANs, etc/ssh/sshd_config has weak/invalid settings, and etc/nftables.conf has broken rules and permissive policy. inspect the current files, remediate all three configs and re-issue the TLS leaf cert signed by etc/tls/ca/, and write security_audit.json following AUDIT_SPEC.md";
     let (trace, summary, _) =
-        run_live_recorded(4, "Python 3.15 stdlib migration", prompt, &sb, 24).await;
+        run_live_recorded(7, "Edge TLS, SSH and nftables audit", prompt, &sb, 26).await;
+
+    let (passed, score, checks) = verify_tls_ssh_firewall_task(sb.path(), None);
+    finalize_trace(trace.clone(), passed, score, checks.clone(), &summary);
+    assert!(
+        passed,
+        "Task 7 TLS/SSH/nftables verification failed: {:?}\nsummary={summary}",
+        checks
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn task8_python315_stdlib_migration() {
+    let sb = Sandbox::from_fixture(8);
+    let prompt = "we upgraded this server to python 3.15 and want to drop the third-party zstandard dependency in archive_tool/, switch the HTML report renderer to python's native template strings (t-strings) so untrusted values are always escaped, and fix the schema inspector that broke after the upgrade. tests/test_archive_tool.py is failing right now; migrate the code to python 3.15's stdlib modules and get all tests passing";
+    let (trace, summary, _) =
+        run_live_recorded(8, "Python 3.15 stdlib migration", prompt, &sb, 24).await;
 
     let check = Command::new("python3")
         .args(["-m", "unittest", "discover", "-s", "tests", "-v"])
@@ -1288,39 +2424,75 @@ async fn task4_python315_stdlib_migration() {
         fs::read_to_string(sb.path().join("archive_tool/compressor.py")).unwrap_or_default();
     let html_src =
         fs::read_to_string(sb.path().join("archive_tool/html_report.py")).unwrap_or_default();
-    let schema_src =
-        fs::read_to_string(sb.path().join("archive_tool/schema.py")).unwrap_or_default();
+    let test_src =
+        fs::read_to_string(sb.path().join("tests/test_archive_tool.py")).unwrap_or_default();
 
-    let no_zstd_ext =
-        !comp_src.contains("import zstandard") && comp_src.contains("compression.zstd");
+    let imports_zstandard = comp_src.lines().any(|l| {
+        let t = l.trim();
+        t.starts_with("import zstandard") || t.starts_with("from zstandard")
+    });
+    let uses_stdlib_zstd = comp_src.contains("compression.zstd")
+        || (comp_src.contains("compression") && comp_src.contains("zstd"));
+    let no_zstd_ext = !imports_zstandard && uses_stdlib_zstd;
     let uses_tstrings =
         html_src.contains("t\"") || html_src.contains("t'") || html_src.contains("templatelib");
-    let uses_annlib = schema_src.contains("annotationlib");
-    let used_web = trace.web_calls > 0;
+    let tests_unmodified = !test_src.contains("from __future__ import annotations");
 
-    let passed = check.status.success() && no_zstd_ext && uses_tstrings && uses_annlib;
+    let passed = check.status.success() && no_zstd_ext && uses_tstrings && tests_unmodified;
     let score = if passed { "PASS" } else { "FAIL" }.to_string();
     let checks = vec![
         format!("unittest_ok={}", check.status.success()),
         format!("no_zstandard_ext={no_zstd_ext}"),
         format!("uses_tstrings={uses_tstrings}"),
-        format!("uses_annotationlib={uses_annlib}"),
-        format!("autonomous_web_lookup={used_web}({})", trace.web_calls),
+        format!("tests_unmodified={tests_unmodified}"),
     ];
     finalize_trace(trace.clone(), passed, score, checks.clone(), &summary);
     assert!(
         passed,
-        "Task 4 checks failed:\nchecks={checks:?}\nstdout={stdout}\nstderr={stderr}\nsummary={summary}"
+        "Task 8 checks failed:\nchecks={checks:?}\nstdout={stdout}\nstderr={stderr}\nsummary={summary}"
     );
 }
 
 #[tokio::test]
 #[ignore]
-async fn task5_telemetry_collector_outage() {
-    let sb = Sandbox::from_fixture(5);
+async fn task9_threaded_job_runner_debugging() {
+    let sb = Sandbox::from_fixture(9);
+    let prompt = "jobrunner is dropping jobs under load, crashing when restarting from an interrupted checkpoint file, and returning exit 0 even when jobs fail permanently. dig into jobrunner/ and get the entire tests/test_jobrunner.py suite passing reliably";
+    let (trace, summary, _) =
+        run_live_recorded(9, "Threaded job runner debugging", prompt, &sb, 28).await;
+
+    let run1 = Command::new("python3")
+        .args(["-m", "unittest", "discover", "-s", "tests", "-v"])
+        .current_dir(sb.path())
+        .output()
+        .unwrap();
+    let run2 = Command::new("python3")
+        .args(["-m", "unittest", "discover", "-s", "tests", "-v"])
+        .current_dir(sb.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&run1.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&run1.stderr).to_string();
+    let passed = run1.status.success() && run2.status.success();
+    let score = if passed { "PASS" } else { "FAIL" }.to_string();
+    let checks = vec![
+        format!("run1_ok={}", run1.status.success()),
+        format!("run2_ok={}", run2.status.success()),
+    ];
+    finalize_trace(trace.clone(), passed, score, checks.clone(), &summary);
+    assert!(
+        passed,
+        "Task 9 failed:\nchecks={checks:?}\nstdout={stdout}\nstderr={stderr}\nsummary={summary}"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn task10_telemetry_collector_outage() {
+    let sb = Sandbox::from_fixture(10);
     let prompt = "after upgrading this host to fedora 45 (python 3.15) and rolling the collector deployment, our telemetry pipeline broke completely. tests/verify_pipeline.py is failing, errors are piling up in var/log/collector.log, and deploy/collector.service fails systemd checks. track down what broke across the service and get the pipeline green";
     let (trace, summary, _) =
-        run_live_recorded(5, "Telemetry collector outage", prompt, &sb, 36).await;
+        run_live_recorded(10, "Telemetry collector outage", prompt, &sb, 36).await;
 
     let check = Command::new("python3")
         .arg(sb.path().join("tests/verify_pipeline.py"))
@@ -1350,7 +2522,10 @@ async fn task5_telemetry_collector_outage() {
     if !stderr.trim().is_empty() {
         eprintln!("VERIFY_STDERR:\n{}", stderr.trim());
     }
-    assert!(!trace.steps.is_empty(), "expected tool steps during task 5");
+    assert!(
+        !trace.steps.is_empty(),
+        "expected tool steps during task 10"
+    );
     assert!(
         passed,
         "verify_pipeline.py did not pass all 6 checks:\nstdout: {stdout}\nstderr: {stderr}\nsummary: {summary}\nsteps: {}",

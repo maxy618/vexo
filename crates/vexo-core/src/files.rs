@@ -49,7 +49,7 @@ fn read_file_impl(
         anyhow::bail!("file not found: {path}");
     }
     if p.is_dir() {
-        anyhow::bail!("{path} is a directory, not a file");
+        return Ok(list_directory_text(p));
     }
     let meta = fs::metadata(p)?;
     if meta.len() > MAX_READ_BYTES as u64 {
@@ -104,6 +104,62 @@ fn read_file_impl(
     Ok(out)
 }
 
+fn list_directory_text(root: &Path) -> String {
+    let mut entries: Vec<(usize, bool, String)> = Vec::new();
+    collect_dir_entries(root, 0, 3, 80, &mut entries);
+    let mut out = format!(
+        "Directory {} ({} entries):\n",
+        root.display(),
+        entries.len()
+    );
+    for (depth, is_dir, name) in entries {
+        let indent = "  ".repeat(depth);
+        let kind = if is_dir { "[dir] " } else { "[file]" };
+        out.push_str(&format!("{indent}{kind} {name}\n"));
+    }
+    out
+}
+
+fn collect_dir_entries(
+    dir: &Path,
+    depth: usize,
+    max_depth: usize,
+    max_entries: usize,
+    out: &mut Vec<(usize, bool, String)>,
+) {
+    if depth > max_depth || out.len() >= max_entries {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut items: Vec<_> = rd.filter_map(Result::ok).collect();
+    items.sort_by(|a, b| {
+        let a_dir = a.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        let b_dir = b.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        b_dir
+            .cmp(&a_dir)
+            .then_with(|| a.file_name().cmp(&b.file_name()))
+    });
+    for entry in items {
+        if out.len() >= max_entries {
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if matches!(
+            name.as_str(),
+            ".git" | "target" | "node_modules" | "__pycache__"
+        ) {
+            continue;
+        }
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        out.push((depth, is_dir, name.clone()));
+        if is_dir {
+            collect_dir_entries(&entry.path(), depth + 1, max_depth, max_entries, out);
+        }
+    }
+}
+
 pub struct EditRequest<'a> {
     pub path: &'a str,
     pub target: Option<&'a str>,
@@ -155,32 +211,36 @@ pub fn plan_edit_smart(req: &EditRequest<'_>) -> Result<EditPlan> {
         let original =
             fs::read_to_string(&p).with_context(|| format!("cannot read text file {path}"))?;
 
-        let (updated, changes_count, preview_limit) =
-            if let Some(sym) = req.symbol.map(str::trim).filter(|s| !s.is_empty()) {
-                let (updated, changes) = replace_symbol_block(&p, &original, sym, replacement)?;
-                (updated, changes, 12)
-            } else if let Some(start) = req.start_line
-                && req.target.filter(|t| !t.is_empty()).is_none()
+        let (updated, changes_count, preview_limit) = if let Some(sym) =
+            req.symbol.map(str::trim).filter(|s| !s.is_empty())
+        {
+            let (updated, changes) = replace_symbol_block(&p, &original, sym, replacement)?;
+            (updated, changes, 12)
+        } else if let Some(start) = req.start_line
+            && req.target.filter(|t| !t.is_empty()).is_none()
+        {
+            let end = req.end_line.unwrap_or(start);
+            let (updated, changes) = replace_line_range(&original, start, end, replacement)?;
+            (updated, changes, 14)
+        } else if let Some(target_str) = req.target.filter(|t| !t.is_empty()) {
+            if let Some((updated, changes)) =
+                try_exact_or_fuzzy_replace(&original, target_str, replacement, req.replace_all)?
             {
-                let end = req.end_line.unwrap_or(start);
-                let (updated, changes) = replace_line_range(&original, start, end, replacement)?;
-                (updated, changes, 14)
+                (updated, changes, 10)
             } else {
-                let target_str = req.target.filter(|t| !t.is_empty()).context(
-                    "edit_file on an existing file requires 'target', 'symbol', or 'start_line'",
-                )?;
-                if let Some((updated, changes)) =
-                    try_exact_or_fuzzy_replace(&original, target_str, replacement, req.replace_all)?
-                {
-                    (updated, changes, 10)
-                } else {
-                    let hint = closest_line_hint(&original, target_str);
-                    if hint.is_empty() {
-                        anyhow::bail!("target text not found in {path}");
-                    }
-                    anyhow::bail!("target text not found in {path}. Nearby lines:\n{hint}");
+                let hint = closest_line_hint(&original, target_str);
+                if hint.is_empty() {
+                    anyhow::bail!("target text not found in {path}");
                 }
-            };
+                anyhow::bail!("target text not found in {path}. Nearby lines:\n{hint}");
+            }
+        } else if req.create {
+            (replacement.to_string(), 1, 14)
+        } else {
+            anyhow::bail!(
+                "edit_file on an existing file requires 'target', 'symbol', 'start_line', or create=true to overwrite"
+            );
+        };
 
         validate_syntax(&p, &updated)?;
         let diff_preview = build_diff_preview(&original, &updated, preview_limit);
@@ -1057,6 +1117,73 @@ mod tests {
             .is_err()
         );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_edit_allows_full_file_rewrite_when_create_is_true() {
+        let dir = std::env::temp_dir().join(format!("vexo-overwrite-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let py = dir.join("mod.py");
+        fs::write(&py, "def old():\n    return 1\n").unwrap();
+        let plan = plan_edit_smart(&EditRequest {
+            path: py.to_str().unwrap(),
+            target: None,
+            replacement: "def fresh():\n    return 2\n",
+            replace_all: false,
+            create: true,
+            symbol: None,
+            start_line: None,
+            end_line: None,
+        })
+        .unwrap();
+        assert!(plan.existed);
+        assert_eq!(plan.updated, "def fresh():\n    return 2\n");
+        assert_eq!(plan.changes_count, 1);
+
+        let bad = plan_edit_smart(&EditRequest {
+            path: py.to_str().unwrap(),
+            target: None,
+            replacement: "def broken(:\n    pass\n",
+            replace_all: false,
+            create: true,
+            symbol: None,
+            start_line: None,
+            end_line: None,
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(bad.contains("syntax"), "expected syntax error, got: {bad}");
+
+        let err = plan_edit_smart(&EditRequest {
+            path: py.to_str().unwrap(),
+            target: None,
+            replacement: "def nope():\n    return 3\n",
+            replace_all: false,
+            create: false,
+            symbol: None,
+            start_line: None,
+            end_line: None,
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("create=true"), "unexpected error: {err}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_file_on_directory_returns_listing() {
+        let dir = std::env::temp_dir().join(format!("vexo-dirlist-{}", std::process::id()));
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("a.txt"), "hello").unwrap();
+        fs::write(dir.join("sub/b.py"), "x = 1").unwrap();
+        let out = read_file_impl(dir.to_str().unwrap(), None, None, true).unwrap();
+        assert!(out.contains("Directory "));
+        assert!(out.contains("[dir]  sub"));
+        assert!(out.contains("[file] a.txt"));
+        assert!(out.contains("[file] b.py"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

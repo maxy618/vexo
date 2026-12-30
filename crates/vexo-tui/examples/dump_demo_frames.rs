@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -7,8 +8,12 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 use serde_json::{Value, json};
+use vexo_core::config::Config;
 use vexo_fx::{ConfirmBias, MascotMood, MascotTier, MicroBehavior, VexEngine};
-use vexo_protocol::{RiskLevel, SummaryCard, TodoItem, TodoStatus, ToolBadge, UpdateInfo};
+use vexo_protocol::{
+    ConfirmMode, EffortLevel, RiskLevel, SummaryCard, TodoItem, TodoStatus, ToolBadge, UpdateInfo,
+};
+use vexo_tui::settings::SettingsState;
 use vexo_tui::text::{clean_inline_markdown, short_model_name};
 use vexo_tui::theme::Theme;
 use vexo_tui::ui::{
@@ -138,8 +143,28 @@ fn build_inline_fix_demo() -> Value {
             time: vex.time,
             keystroke_glow: 0.0,
             popup: AtPopupState::default(),
-            known_mentions: Vec::new(),
+            known_mentions: vec![
+                "systemd-ops".to_string(),
+                "net-debug".to_string(),
+                "linux-rescue".to_string(),
+                "sec-audit".to_string(),
+                "data".to_string(),
+                "media".to_string(),
+            ],
             is_followup: false,
+            mode: vexo_protocol::ConfirmMode::Auto,
+            effort: vexo_protocol::EffortLevel::Medium,
+            last_steps: Vec::new(),
+            last_answer: Vec::new(),
+            last_elapsed_ms: None,
+            total_turns: 0,
+            show_details: false,
+            inspector_scroll: None,
+            all_session_steps: Vec::new(),
+            chat_scroll: None,
+            status_notice: None,
+            cwd_label: "~/Projects/vexo".to_string(),
+            provider_label: "OpenRouter".to_string(),
         };
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_input(area, buf, &view, &mut vex, theme);
@@ -172,6 +197,19 @@ fn build_inline_fix_demo() -> Value {
                 popup: AtPopupState::default(),
                 known_mentions: Vec::new(),
                 is_followup: false,
+                mode: vexo_protocol::ConfirmMode::Auto,
+                effort: vexo_protocol::EffortLevel::Medium,
+                last_steps: Vec::new(),
+                last_answer: Vec::new(),
+                last_elapsed_ms: None,
+                total_turns: 0,
+                show_details: false,
+                inspector_scroll: None,
+                all_session_steps: Vec::new(),
+                chat_scroll: None,
+                status_notice: None,
+                cwd_label: "~/Projects/vexo".to_string(),
+                provider_label: "OpenRouter".to_string(),
             };
             let snap = render_into_snapshot(w, h, |area, buf| {
                 render_input(area, buf, &view, &mut vex, theme);
@@ -365,6 +403,19 @@ fn build_inline_fix_demo() -> Value {
             popup: AtPopupState::default(),
             known_mentions: Vec::new(),
             is_followup: true,
+            mode: vexo_protocol::ConfirmMode::Auto,
+            effort: vexo_protocol::EffortLevel::Medium,
+            last_steps: Vec::new(),
+            last_answer: Vec::new(),
+            last_elapsed_ms: Some(7300),
+            total_turns: 1,
+            show_details: false,
+            inspector_scroll: None,
+            all_session_steps: Vec::new(),
+            chat_scroll: None,
+            status_notice: None,
+            cwd_label: "~/Projects/vexo".to_string(),
+            provider_label: "OpenRouter".to_string(),
         };
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_input(area, buf, &view, &mut vex, theme);
@@ -937,9 +988,9 @@ fn build_self_update_demo() -> Value {
     let mut vex = VexEngine::new();
     vex.set_mood(MascotMood::Idle, pal);
     let info = UpdateInfo {
-        current: "1.0.0".to_string(),
-        latest: "1.0.1".to_string(),
-        release_url: "https://github.com/maxy618/vexo/releases/tag/v1.0.1".to_string(),
+        current: "1.1.0".to_string(),
+        latest: "1.1.1".to_string(),
+        release_url: "https://github.com/maxy618/vexo/releases/tag/v1.1.1".to_string(),
         asset_url: None,
         checksums_url: None,
     };
@@ -988,7 +1039,7 @@ fn build_self_update_demo() -> Value {
             update: UpdateView {
                 info: info.clone(),
                 installing: false,
-                result: Some(Ok("1.0.1".to_string())),
+                result: Some(Ok("1.1.1".to_string())),
                 tick: (vex.time / 0.32) as u64,
                 time: vex.time,
             },
@@ -1155,6 +1206,8 @@ fn build_code_mode_demo() -> Value {
         elapsed_ms: 5100,
         trace_id: 0,
         ctx_saved_bytes: 428_032,
+        file_changes: Vec::new(),
+        undo_session_id: None,
     };
 
     json!({
@@ -1198,6 +1251,8 @@ fn parse_summary_card(val: &Value) -> SummaryCard {
         elapsed_ms: val["elapsed_ms"].as_u64().unwrap_or(0),
         trace_id: val["trace_id"].as_i64().unwrap_or(1),
         ctx_saved_bytes: val["ctx_saved_bytes"].as_u64().unwrap_or(0) as usize,
+        file_changes: Vec::new(),
+        undo_session_id: None,
     }
 }
 
@@ -1209,7 +1264,7 @@ fn build_task_trace_demos() -> Vec<Value> {
     let h = 12u16;
     let mut out = Vec::new();
 
-    for tier in 1..=5usize {
+    for tier in 1..=10usize {
         let path = dir.join(format!("live_trace_t{tier}.json"));
         let Ok(raw) = fs::read_to_string(&path) else {
             eprintln!("skipping task {tier}: missing {}", path.display());
@@ -1270,6 +1325,19 @@ fn build_task_trace_demos() -> Vec<Value> {
                 popup: AtPopupState::default(),
                 known_mentions: Vec::new(),
                 is_followup: false,
+                mode: vexo_protocol::ConfirmMode::Auto,
+                effort: vexo_protocol::EffortLevel::Medium,
+                last_steps: Vec::new(),
+                last_answer: Vec::new(),
+                last_elapsed_ms: None,
+                total_turns: 0,
+                show_details: false,
+                inspector_scroll: None,
+                all_session_steps: Vec::new(),
+                chat_scroll: None,
+                status_notice: None,
+                cwd_label: "~/Projects/vexo".to_string(),
+                provider_label: "OpenRouter".to_string(),
             };
             let snap = render_into_snapshot(w, h, |area, buf| {
                 render_input(area, buf, &view, &mut vex, theme);
@@ -1464,12 +1532,12 @@ fn build_skills_autocomplete_demo() -> Value {
     let mut durations = Vec::new();
 
     let popup_items: Vec<vexo_tui::ui::AtCandidate> = [
-        ("@pptx", "Document Studio Slides"),
-        ("@docx", "Document Studio Word"),
-        ("@pdf", "Document Studio PDF"),
-        ("@media", "Media & Audio Processing"),
         ("@systemd-ops", "Systemd Units & Services"),
-        ("@net-debug", "Network & WireGuard Diagnostics"),
+        ("@net-debug", "Network Diagnostics"),
+        ("@linux-rescue", "Linux Rescue"),
+        ("@sec-audit", "Security Audit"),
+        ("@data", "Data Analysis"),
+        ("@media", "Media Processing"),
     ]
     .into_iter()
     .map(|(m, t)| vexo_tui::ui::AtCandidate {
@@ -1487,8 +1555,8 @@ fn build_skills_autocomplete_demo() -> Value {
         for _ in 0..6 {
             vex.step(0.07, pal);
             let view = InputView {
-                text: "build a Q3 deck with @".to_string(),
-                cursor: 23,
+                text: "check worker.service with @".to_string(),
+                cursor: 28,
                 model_label: short_model_name("nvidia/nemotron-3.5-super-vl:free"),
                 tick: (vex.time / 0.32) as u64,
                 time: vex.time,
@@ -1498,8 +1566,25 @@ fn build_skills_autocomplete_demo() -> Value {
                     selected: sel,
                     scroll: 0,
                 },
-                known_mentions: vec!["pptx".to_string(), "docx".to_string(), "pdf".to_string()],
+                known_mentions: vec![
+                    "systemd-ops".to_string(),
+                    "net-debug".to_string(),
+                    "linux-rescue".to_string(),
+                ],
                 is_followup: false,
+                mode: vexo_protocol::ConfirmMode::Auto,
+                effort: vexo_protocol::EffortLevel::Medium,
+                last_steps: Vec::new(),
+                last_answer: Vec::new(),
+                last_elapsed_ms: None,
+                total_turns: 0,
+                show_details: false,
+                inspector_scroll: None,
+                all_session_steps: Vec::new(),
+                chat_scroll: None,
+                status_notice: None,
+                cwd_label: "~/Projects/vexo".to_string(),
+                provider_label: "OpenRouter".to_string(),
             };
             let snap = render_into_snapshot(w, h, |area, buf| {
                 render_input(area, buf, &view, &mut vex, theme);
@@ -1512,7 +1597,7 @@ fn build_skills_autocomplete_demo() -> Value {
     // Phase 2: Accepted inline background pill inside composer
     let mut vex = VexEngine::new();
     vex.set_mood(MascotMood::Idle, pal);
-    let full = "build a Q3 deck with @pptx and save deck.pptx";
+    let full = "check @systemd-ops worker.service and verify exposure";
     for step in 20..=full.len() {
         if !full.is_char_boundary(step) {
             continue;
@@ -1531,8 +1616,25 @@ fn build_skills_autocomplete_demo() -> Value {
             time: vex.time,
             keystroke_glow: vex.keystroke_glow(),
             popup: AtPopupState::default(),
-            known_mentions: vec!["pptx".to_string(), "docx".to_string(), "pdf".to_string()],
+            known_mentions: vec![
+                "systemd-ops".to_string(),
+                "net-debug".to_string(),
+                "linux-rescue".to_string(),
+            ],
             is_followup: false,
+            mode: vexo_protocol::ConfirmMode::Auto,
+            effort: vexo_protocol::EffortLevel::Medium,
+            last_steps: Vec::new(),
+            last_answer: Vec::new(),
+            last_elapsed_ms: None,
+            total_turns: 0,
+            show_details: false,
+            inspector_scroll: None,
+            all_session_steps: Vec::new(),
+            chat_scroll: None,
+            status_notice: None,
+            cwd_label: "~/Projects/vexo".to_string(),
+            provider_label: "OpenRouter".to_string(),
         };
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_input(area, buf, &view, &mut vex, theme);
@@ -1550,8 +1652,25 @@ fn build_skills_autocomplete_demo() -> Value {
             time: vex.time,
             keystroke_glow: vex.keystroke_glow(),
             popup: AtPopupState::default(),
-            known_mentions: vec!["pptx".to_string(), "docx".to_string(), "pdf".to_string()],
+            known_mentions: vec![
+                "systemd-ops".to_string(),
+                "net-debug".to_string(),
+                "linux-rescue".to_string(),
+            ],
             is_followup: false,
+            mode: vexo_protocol::ConfirmMode::Auto,
+            effort: vexo_protocol::EffortLevel::Medium,
+            last_steps: Vec::new(),
+            last_answer: Vec::new(),
+            last_elapsed_ms: None,
+            total_turns: 0,
+            show_details: false,
+            inspector_scroll: None,
+            all_session_steps: Vec::new(),
+            chat_scroll: None,
+            status_notice: None,
+            cwd_label: "~/Projects/vexo".to_string(),
+            provider_label: "OpenRouter".to_string(),
         };
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_input(area, buf, &view, &mut vex, theme);
@@ -1560,24 +1679,24 @@ fn build_skills_autocomplete_demo() -> Value {
         durations.push(95);
     }
 
-    // Phase 3: Loading @pptx skill (Slide Deck Fan animation + minimalist chip)
+    // Phase 3: Loading @systemd-ops skill
     let mut vex = VexEngine::new();
     vex.set_mood(MascotMood::Thinking, pal);
-    vex.trigger_skill_loading("pptx", pal);
+    vex.trigger_skill_loading("systemd-ops", pal);
     let mut working = WorkingView::new(full.to_string());
-    working.active_skill_banner = Some(("pptx".to_string(), false));
-    working.loaded_skills = vec!["pptx".to_string()];
+    working.active_skill_banner = Some(("systemd-ops".to_string(), false));
+    working.loaded_skills = vec!["systemd-ops".to_string()];
     working.thinking_active = true;
-    working.thinking = "Loading @pptx Document Studio helper and layout verifier...".to_string();
+    working.thinking = "Loading @systemd-ops rules and unit baseline...".to_string();
     working.todos = vec![
         TodoItem {
             id: "1".to_string(),
-            title: "Load @pptx skill pack and build 16:9 deck".to_string(),
+            title: "Load @systemd-ops skill pack and inspect unit".to_string(),
             status: TodoStatus::InProgress,
         },
         TodoItem {
             id: "2".to_string(),
-            title: "Run deterministic geometry and overlap verification".to_string(),
+            title: "Run offline systemd-analyze security verification".to_string(),
             status: TodoStatus::Pending,
         },
     ];
@@ -1594,16 +1713,16 @@ fn build_skills_autocomplete_demo() -> Value {
         durations.push(95);
     }
 
-    // Phase 4: Skill loaded + Code Mode building and verifying deck
-    vex.trigger_skill_loaded("pptx", pal);
-    working.active_skill_banner = Some(("pptx".to_string(), true));
+    // Phase 4: Skill loaded + Code Mode hardening and verifying unit
+    vex.trigger_skill_loaded("systemd-ops", pal);
+    working.active_skill_banner = Some(("systemd-ops".to_string(), true));
     working.thinking_active = false;
-    working.thinking = "Building 5 slides via vexo_skill.build_deck + verify_deck...".to_string();
+    working.thinking = "Hardening worker.service and verifying with systemd-analyze...".to_string();
     working.steps.push(StepView {
         id: 1,
-        tool: ToolBadge::Code,
-        intent: "Build and verify 16:9 Q3 deck".to_string(),
-        command: Some("import vexo_skill; build_deck + verify_deck".to_string()),
+        tool: ToolBadge::Bash,
+        intent: "Verify worker.service exposure <= 2.0".to_string(),
+        command: Some("systemd-analyze security --offline=true worker.service".to_string()),
         status: StepStatus::Running,
         completed_age_ms: None,
         completed_at: None,
@@ -1663,14 +1782,12 @@ fn build_skill_fx_showcase_demo() -> Value {
     let panel_w = 32u16;
     let panel_h = 12u16;
     let specs = [
-        ("pptx", "Slide Deck Fan"),
-        ("docx", "GOST Page Stamp"),
-        ("pdf", "Wax Seal Drop"),
         ("systemd-ops", "Unit Ignition Gears"),
         ("net-debug", "Packet Radar Sweep"),
-        ("media", "Audio VU Panner"),
+        ("linux-rescue", "Boot Recovery Arc"),
         ("sec-audit", "Vault Lock Dial"),
         ("data", "Animated Charts"),
+        ("media", "Audio VU Panner"),
     ];
 
     let mut engines: Vec<VexEngine> = specs
@@ -1829,7 +1946,7 @@ fn build_live_steer_inspector_demo() -> Value {
             status: TodoStatus::Pending,
         },
     ];
-    working.known_mentions = vec!["systemd-ops".to_string(), "pptx".to_string()];
+    working.known_mentions = vec!["systemd-ops".to_string(), "net-debug".to_string()];
     working.thinking_active = true;
     working.thinking =
         "Running offline security audit while user queues a follow-up...".to_string();
@@ -1980,8 +2097,100 @@ fn write_json(name: &str, val: &Value) {
     eprintln!("wrote {}", path.display());
 }
 
+fn build_settings_demo() -> Value {
+    let mut cfg = Config {
+        provider: "gemini".to_string(),
+        model: "gemini-3.5-flash".to_string(),
+        effort: EffortLevel::High,
+        confirm_mode: ConfirmMode::Auto,
+        theme: "aurora".to_string(),
+        ..Default::default()
+    };
+    cfg.set_active_api_key(Some("AIzaSyDemoKeyPlaceholderForPreviewOnly".to_string()));
+
+    let w = 104u16;
+    let h = 14u16;
+    let mut st = SettingsState::new(cfg);
+    let pal = st.current_theme().fx_palette();
+    let mut vex = VexEngine::new();
+    vex.set_mood(MascotMood::Idle, pal);
+    vex.force_behavior(MicroBehavior::CuriousTiltLeft, pal);
+
+    let mut frames = Vec::new();
+    let mut durations = Vec::new();
+
+    // Phase 1: Settings list focused on Reasoning Effort (live effort pill)
+    for _ in 0..18 {
+        vex.step(0.07, pal);
+        st.time = vex.time;
+        st.tick = (vex.time / 0.08) as u64;
+        st.list_selected = 3;
+        st.notice = None;
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            st.render_with_vex(area, buf, Some(&mut vex));
+        });
+        frames.push(json!({"phase": "list", "buf": snap}));
+        durations.push(105);
+    }
+
+    // Phase 2: Provider picker showing all 16 providers incl. Google Gemini & Anthropic
+    vex.force_behavior(MicroBehavior::ChinRestPaw, pal);
+    for step in 0..26 {
+        vex.step(0.07, pal);
+        st.time = vex.time;
+        st.tick = (vex.time / 0.08) as u64;
+        st.list_selected = 0;
+        let mut key = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Enter,
+            crossterm::event::KeyModifiers::NONE,
+        );
+        if step == 0 {
+            let _ = st.handle_key(key);
+        }
+        if step > 0 && step < 18 {
+            key = crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Down,
+                crossterm::event::KeyModifiers::NONE,
+            );
+            let _ = st.handle_key(key);
+        }
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            st.render_with_vex(area, buf, Some(&mut vex));
+        });
+        frames.push(json!({"phase": "provider", "buf": snap}));
+        durations.push(98);
+    }
+
+    // Phase 3: Back to list with live saved notice + mode/effort pills
+    let _ = st.handle_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Esc,
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    vex.force_behavior(MicroBehavior::PawWaveHello, pal);
+    for _ in 0..18 {
+        vex.step(0.07, pal);
+        st.time = vex.time;
+        st.tick = (vex.time / 0.08) as u64;
+        st.list_selected = 4; // Safety Mode
+        st.notice = Some(("Saved · provider Google Gemini".to_string(), Instant::now()));
+        let snap = render_into_snapshot(w, h, |area, buf| {
+            st.render_with_vex(area, buf, Some(&mut vex));
+        });
+        frames.push(json!({"phase": "saved", "buf": snap}));
+        durations.push(105);
+    }
+
+    json!({
+        "width": w,
+        "height": h,
+        "frames": frames,
+        "durations": durations,
+    })
+}
+
 fn main() {
     write_json("demo_banner.json", &build_banner_demo());
+    write_json("demo_settings.json", &build_settings_demo());
     write_json("demo_inline_fix.json", &build_inline_fix_demo());
     write_json("demo_vex_showcase.json", &build_vex_showcase_demo());
     write_json("demo_context_fts.json", &build_context_fts_demo());

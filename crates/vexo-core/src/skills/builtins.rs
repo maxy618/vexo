@@ -1,180 +1,16 @@
 use super::{SkillCapabilities, SkillPack, SkillSource};
 
-pub const PPTX_HELPER_PY: &str = include_str!("scripts/pptx_helper.py");
-pub const DOCX_HELPER_PY: &str = include_str!("scripts/docx_helper.py");
-pub const PDF_HELPER_PY: &str = include_str!("scripts/pdf_helper.py");
 pub const OPS_HELPERS_PY: &str = include_str!("scripts/ops_helpers.py");
 
 pub fn builtin_skills() -> Vec<SkillPack> {
     vec![
-        pptx_skill(),
-        docx_skill(),
-        pdf_skill(),
-        media_skill(),
         systemd_ops_skill(),
         net_debug_skill(),
-        data_skill(),
         linux_rescue_skill(),
         sec_audit_skill(),
+        data_skill(),
+        media_skill(),
     ]
-}
-
-fn pptx_skill() -> SkillPack {
-    SkillPack {
-        name: "pptx".to_string(),
-        title: "Document Studio: Slides (.pptx)".to_string(),
-        description: "Builds studio-grade 16:9 OOXML presentations with 6 gradient themes, 13 designer layouts (cards, stats, timeline, process, comparison, chart, quote, table, code, image_split), embedded images, and deterministic verification without Vision.".to_string(),
-        triggers: vec![
-            ".pptx".into(),
-            "pptx".into(),
-            "powerpoint".into(),
-            "presentation".into(),
-            "slides".into(),
-            "slide deck".into(),
-            "deck".into(),
-            "презентац".into(),
-            "слайд".into(),
-            "колоду".into(),
-            "колода".into(),
-        ],
-        capabilities: SkillCapabilities {
-            net: false,
-            fs_scope: "workspace".into(),
-            requires_bins: vec!["python3".into()],
-            py_packages: vec![],
-        },
-        instructions: r#"# @pptx - Studio Slides (.pptx)
-
-Use `vexo_skill.build_deck(spec, out_path)` and `vexo_skill.verify_deck(out_path, render_dir)`.
-Never hand-write raw PresentationML XML or dump plain bullet walls.
-
-## Design Standards (Non-Negotiable)
-- Write all slide copy in the user's language with concrete substance (no generic filler or placeholders).
-- Plan 7-12 slides for real presentations: Title -> Section/Big Idea -> varied body layouts -> Takeaways / Next Steps.
-- NEVER repeat the same layout back-to-back. Mix at least 4 distinct layout types across a deck.
-- Keep slides scannable: max 4-5 concise items per card/column; lead each bullet with `"Bold Lead: concrete detail"` so `build_deck` auto-bolds the lead phrase.
-- Use real numbers in `stats` and `chart` layouts (never dummy values unless explicitly labeled as estimates).
-- Pick a coherent theme: `midnight`, `obsidian`, `slate`, `executive`, `editorial`, or `clean`.
-
-## 13 Visual Layouts
-- `title`: title slide (gradient backdrop, glow orb, kicker pill): `title`, `subtitle`, `section_label`, optional `notes`.
-- `section`: chapter divider with large numeral: `title`, `subtitle`, `section_label`.
-- `cards` / `grid` (3-col for 3 cards, 2x2 for 4 cards): `title`, `cards: [{"title": "Short Head", "text": "Bold Lead: detail..."}]`. Upgraded numbered cards with colored stripes and rounded borders.
-- `bullets`: upgrades automatically to numbered 3- or 4-card grid (`title`, `bullets: ["Lead: detail", ...]`).
-- `two_col`: side-by-side cards (`title`, `columns: [{"heading": "A", "bullets": ["..."]}, {"heading": "B", "bullets": ["..."]}]`).
-- `stats`: bold KPI cards + bottom takeaway bar (`title`, `metrics: [{"value": "42%", "label": "...", "unit": "YoY", "delta": "+8pt"}]`, `takeaway`).
-- `timeline`: connected horizontal milestones (`title`, `steps: [{"phase": "Q1", "title": "...", "text": "..."}]`, 3-5 steps).
-- `process` / `flow`: step cards with top step header (`title`, `steps: [{"title": "...", "text": "..."}]`, 3-4 steps).
-- `comparison`: contrast cards A vs B (`title`, `sides: [{"heading": "Before", "bullets": ["..."]}, {"heading": "After", "bullets": ["..."]}]`).
-- `chart`: rendered antialiased bar/column PNG chart + insights card (`title`, `chart_type: "bar"|"columns"`, `bars: [{"label": "A", "value": 64, "unit": "%"}]`, optional `insights_title`, `insights: ["..."]`).
-- `quote`: large typographic pull-quote (`quote`, `author`).
-- `table`: framed alternating-row table (`title`, `headers`, `rows`).
-- `code`: IDE window panel with titlebar dots (`title`, `filename`, `code`).
-- `image` / `image_split`: embed local PNG/JPG (`title`, `image`, `caption`, optional `bullets`).
-
-## Workflow
-1. Draft structured JSON spec tailored to the user's topic, audience, and requested slide count.
-2. Call `vexo_skill.build_deck(spec, out_pptx)`.
-3. Call `vexo_skill.verify_deck(out_pptx, render_dir=...)` and fix every `errors` entry until `ok: true`.
-4. Report the output path, slide breakdown, theme, and verification status."#.to_string(),
-        helper_py: Some(PPTX_HELPER_PY.to_string()),
-        verify_py: None,
-        source: SkillSource::BuiltIn,
-    }
-}
-
-fn docx_skill() -> SkillPack {
-    SkillPack {
-        name: "docx".to_string(),
-        title: "Document Studio: Word (.docx)".to_string(),
-        description: "Builds polished OOXML Word documents with GOST 30/15/20/20mm or modern/executive presets, inline bold/italic/code runs, running header + PAGE footer, KPI tables, timelines, quotes, embedded images, and LibreOffice layout checks.".to_string(),
-        triggers: vec![
-            ".docx".into(),
-            "docx".into(),
-            "word doc".into(),
-            "word document".into(),
-            "гост".into(),
-            "gost".into(),
-            "реферат".into(),
-            "отчет в ворд".into(),
-            "отчёт в ворд".into(),
-            "документ".into(),
-        ],
-        capabilities: SkillCapabilities {
-            net: false,
-            fs_scope: "workspace".into(),
-            requires_bins: vec!["python3".into()],
-            py_packages: vec![],
-        },
-        instructions: r#"# @docx - Document Studio Word
-
-Use `vexo_skill.build_docx(spec, out_docx)` and `vexo_skill.verify_docx(out_docx, ...)`.
-Never emit raw Markdown inside Word XML; inline `**bold**`, `*italic*`, and `` `code` `` are converted automatically.
-
-## Design Standards
-- Match the user's language and writing style. Preserve structure with crisp headings (`w:keepNext`), readable paragraphs, and structured tables/cards.
-- Presets: `gost` (A4, 30/15/20/20mm, 14pt Liberation Serif, 1.5 spacing, 12.5mm indent), `modern` (11pt sans), `executive` (tight margins, 11pt).
-- Document includes a crisp running header and automatic `Page N` footer; using a `cover` block gives a clean title page without header/footer clutter.
-
-## Blocks Schema
-- `{"type": "cover", "kicker": "REPORT", "title": "...", "subtitle": "...", "meta": ["Author: ...", "Date: ..."]}`
-- `{"type": "heading", "level": 1, "text": "1. Overview"}`
-- `{"type": "paragraph", "text": "Text with **bold**, *italic*, and `code`."}`
-- `{"type": "bullets", "items": ["..."]}` / `{"type": "numbered", "items": ["..."]}`
-- `{"type": "kpi_row", "items": [{"value": "99.9%", "label": "Uptime"}]}` (2-4 KPI cells)
-- `{"type": "table", "headers": ["A", "B"], "rows": [["1", "2"]]}`
-- `{"type": "callout", "title": "Key Note", "text": "..."}`
-- `{"type": "quote", "text": "...", "author": "..."}`
-- `{"type": "code", "text": "..."}` / `{"type": "divider"}`
-- `{"type": "image", "path": "/abs/path.png", "caption": "..."}`
-
-## Workflow
-1. Compose structured spec with rich prose, tables, and KPI/visual blocks.
-2. Call `vexo_skill.build_docx(spec, out_docx)`.
-3. Call `vexo_skill.verify_docx(out_docx, expected_margins_mm=..., render_dir=...)` and fix any `errors` until `ok: true`."#.to_string(),
-        helper_py: Some(DOCX_HELPER_PY.to_string()),
-        verify_py: None,
-        source: SkillSource::BuiltIn,
-    }
-}
-
-fn pdf_skill() -> SkillPack {
-    SkillPack {
-        name: "pdf".to_string(),
-        title: "Document Studio: PDF".to_string(),
-        description: "Builds formatted A4 PDF documents with running headers, page/pages footers, KPI cards, 2-column panels, vector SVG charts, timelines, quotes, images, and automated verification.".to_string(),
-        triggers: vec![
-            ".pdf".into(),
-            "pdf".into(),
-            "отчет pdf".into(),
-            "отчёт pdf".into(),
-            "договор".into(),
-            "report pdf".into(),
-        ],
-        capabilities: SkillCapabilities {
-            net: false,
-            fs_scope: "workspace".into(),
-            requires_bins: vec!["python3".into()],
-            py_packages: vec![],
-        },
-        instructions: r#"# @pdf - Document Studio PDF
-
-Use `vexo_skill.build_pdf(spec, out_pdf)` and `vexo_skill.verify_pdf(out_pdf, required_text=[...], render_dir=...)`.
-Presets: `modern`, `report`, `executive`, `gost` plus custom `margins_mm`.
-
-## Craft & Schema
-- Write in the user's language with clear structure: `cover` -> numbered sections -> supporting tables/charts/callouts -> conclusion.
-- Supports inline `**bold**`, `*italic*`, `` `code` ``.
-- Blocks: `cover`, `heading`, `paragraph`, `bullets`, `numbered`, `kpi_row`, `two_col`, `chart` (inline SVG bar chart with `items: [{"label": "...", "value": 80}]`), `timeline`, `quote`, `divider`, `image` (`path`, `caption`), `table`, `code`, `callout`, `page_break`.
-
-## Workflow
-1. Compose spec with rich, concrete information and visual blocks.
-2. Call `vexo_skill.build_pdf(spec, out_pdf)`.
-3. Call `vexo_skill.verify_pdf(out_pdf, required_text=[...], render_dir=...)` and confirm `ok: true`."#.to_string(),
-        helper_py: Some(PDF_HELPER_PY.to_string()),
-        verify_py: None,
-        source: SkillSource::BuiltIn,
-    }
 }
 
 fn media_skill() -> SkillPack {
@@ -247,8 +83,8 @@ fn systemd_ops_skill() -> SkillPack {
 ## Available Helpers (`vexo_skill.*`)
 - `unit_status_and_logs(unit, lines=40)` - status + recent journal lines.
 - `list_failed_units()` - all currently failed units.
-- `check_systemd_unit(path)` - runs `systemd-analyze verify` and offline `systemd-analyze security --offline=true --no-pager <path>` directly on the unit file (never copy units into `/etc/systemd/system` just to audit).
-- `check_calendar(expr, iterations=6)` - validates `OnCalendar=` triggers.
+- `check_systemd_unit(path)` - runs `systemd-analyze verify` and offline `systemd-analyze security --offline=true --no-pager <path>` directly on the unit file (never copy units into `/etc/systemd/system` just to audit). Returns `{ok, verify_ok, output, security_ok, exposure, failed_checks, security_output}`.
+- `check_calendar(expr, iterations=6)` - validates `OnCalendar=` triggers. Returns `{ok, expr, next_runs, raw}`.
 - `generate_hardened_service(name, exec_start, description="", writable_paths=[...], out_path=...)` - produces a hardened DynamicUser + sandboxed `.service` unit.
 - `boot_blame(lines=12)` - slowest boot services.
 

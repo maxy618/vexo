@@ -8,9 +8,11 @@ pub mod spring;
 pub mod vex;
 
 pub use choreography::{
-    BehaviorSpec, EntryBurst, EyeExpr, HeadMotion, MicroBehavior, MouthExpr, PawChoreo, SkyProp,
-    VisorFx, behavior_spec,
+    BehaviorSpec, EntryBurst, EyeExpr, HeadMotion, MicroBehavior, MouthExpr, PawChoreo, SceneFx,
+    SkyProp, VisorFx, behavior_spec,
 };
 pub use color::{FxPalette, Rgba};
 pub use skill_fx::{SkillKind, SkillPhase, SkillStage};
-pub use vex::{ConfirmBias, MascotMood, MascotTier, VexEngine, stage_layout, tier_for_width};
+pub use vex::{
+    ConfirmBias, MascotMood, MascotTier, VexEngine, stage_layout, tier_for_size, tier_for_width,
+};

@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
-const INGEST_BYTE_THRESHOLD: usize = 3200;
-const INGEST_LINE_THRESHOLD: usize = 80;
+const INGEST_BYTE_THRESHOLD: usize = 4800;
+const INGEST_LINE_THRESHOLD: usize = 110;
 const CHUNK_LINES: usize = 35;
 
 pub struct CtxStore {
@@ -95,31 +95,26 @@ impl CtxStore {
         if !error_hits.is_empty() {
             digest.push_str("Key error/warning lines:\n");
             for (ln, line) in error_hits {
-                digest.push_str(&format!("  L{ln}: {}\n", clip(line.trim(), 140)));
+                digest.push_str(&format!("  L{ln}: {}\n", clip(line.trim(), 110)));
             }
         }
 
         digest.push_str("Head:\n");
-        for (i, line) in lines.iter().take(6).enumerate() {
-            digest.push_str(&format!("  L{}: {}\n", i + 1, clip(line.trim(), 140)));
+        for (i, line) in lines.iter().take(5).enumerate() {
+            digest.push_str(&format!("  L{}: {}\n", i + 1, clip(line.trim(), 100)));
         }
 
-        if total_lines > 12 {
+        if total_lines > 10 {
             digest.push_str("Tail:\n");
             for (offset, line) in lines[total_lines - 6..].iter().enumerate() {
                 let ln = total_lines - 5 + offset;
-                digest.push_str(&format!("  L{ln}: {}\n", clip(line.trim(), 140)));
+                digest.push_str(&format!("  L{ln}: {}\n", clip(line.trim(), 110)));
             }
         }
 
         digest.push_str(&format!(
             "Use ctx_search(query=\"...\", source=\"{source_id}\") to read matching sections."
         ));
-
-        if digest.len() > 1150 {
-            let cut = floor_char_boundary(&digest, 1150);
-            digest.truncate(cut);
-        }
 
         self.total_raw_bytes += raw.len();
         self.total_digest_bytes += digest.len();
@@ -247,6 +242,13 @@ fn is_interesting_line(line: &str) -> bool {
         || lower.contains("err_")
         || lower.contains("migration note")
         || lower.contains("critical")
+        || lower.contains("overall exposure")
+        || lower.contains("score=")
+        || lower.contains("ran ")
+        || lower.contains("pipeline_ok")
+        || lower.contains("failed (")
+        || lower.contains("passed")
+        || lower.contains("traceback")
 }
 
 fn clip(s: &str, max: usize) -> String {
@@ -256,16 +258,6 @@ fn clip(s: &str, max: usize) -> String {
     let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
     out.push('…');
     out
-}
-
-fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
-    if idx > s.len() {
-        idx = s.len();
-    }
-    while idx > 0 && !s.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
 }
 
 #[cfg(test)]
@@ -306,5 +298,33 @@ mod tests {
         assert!(hit.contains("ctx_1"));
         assert!(hit.contains("ERR_VAULT_4192"));
         assert!(hit.contains("redis-cache-03"));
+    }
+
+    #[test]
+    fn digest_always_preserves_tail_exposure_and_ctx_footer() {
+        let mut store = CtxStore::new().unwrap();
+        let mut out = String::new();
+        for i in 1..=190 {
+            out.push_str(&format!(
+                "error line {i} with very long verbose diagnostic description padding text to fill budget {}\n",
+                "x".repeat(80)
+            ));
+        }
+        out.push_str("Overall exposure level for worker.service: 1.5 OK\n");
+        for i in 1..=8 {
+            out.push_str(&format!("tail line {i}\n"));
+        }
+        out.push_str("Overall exposure level for worker.service: 1.5 OK\n");
+        let (digest, indexed) = store.ingest_if_large("security.txt", &out).unwrap();
+        assert!(indexed);
+        assert!(digest.contains("Tail:"), "missing Tail: in {digest}");
+        assert!(
+            digest.contains("Overall exposure level for worker.service: 1.5 OK"),
+            "missing exposure line in {digest}"
+        );
+        assert!(
+            digest.contains("ctx_search(query=\"...\", source=\"ctx_1\")"),
+            "missing ctx footer in {digest}"
+        );
     }
 }

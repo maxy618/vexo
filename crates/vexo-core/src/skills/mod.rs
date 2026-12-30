@@ -331,12 +331,8 @@ impl SkillRegistry {
                 ));
             }
         }
-        if skill.name == "pptx" || skill.name == "docx" || skill.name == "pdf" {
-            if vision_supported {
-                out.push_str("Vision is enabled: pass contact_sheet path to `vexo.inspect_image(path)` for optional visual review.\n");
-            } else {
-                out.push_str("Text-only model: rely on deterministic `verify_*` JSON errors/warnings/metrics without requiring Vision.\n");
-            }
+        if (skill.name == "systemd-ops" || skill.name == "sec-audit") && vision_supported {
+            out.push_str("Vision is enabled: pass screenshots or visual charts to `vexo.inspect_image(path)` for optional visual review.\n");
         }
         out
     }
@@ -500,24 +496,24 @@ mod tests {
     fn extracts_explicit_mentions_and_ignores_emails() {
         let reg = SkillRegistry::load_default();
         let mentions = reg.extract_explicit_mentions(
-            "Сделай @pptx для отчета, напиши на user@docx.org и проверь @data",
+            "Check @systemd-ops for the unit, email user@data.org and inspect @data",
         );
         let names: Vec<String> = mentions.into_iter().map(|m| m.name.clone()).collect();
-        assert_eq!(names, vec!["pptx".to_string(), "data".to_string()]);
+        assert_eq!(names, vec!["systemd-ops".to_string(), "data".to_string()]);
     }
 
     #[test]
-    fn auto_detects_russian_and_english_doc_and_ops_triggers() {
+    fn auto_detects_russian_and_english_linux_ops_triggers() {
         let reg = SkillRegistry::load_default();
 
-        let m1 = reg.detect_relevant_skills("Сделай презентацию про Linux в формате .pptx");
+        let m1 = reg.detect_relevant_skills("Fix systemd unit and check journalctl errors");
         assert!(!m1.is_empty());
-        assert_eq!(m1[0].name, "pptx");
+        assert_eq!(m1[0].name, "systemd-ops");
         assert!(!m1[0].explicit);
 
-        let m2 = reg.detect_relevant_skills("Сделай реферат по ГОСТ в docx");
+        let m2 = reg.detect_relevant_skills("Проверь selinux и btrfs хранилище");
         assert!(!m2.is_empty());
-        assert_eq!(m2[0].name, "docx");
+        assert_eq!(m2[0].name, "linux-rescue");
 
         let m3 = reg.detect_relevant_skills("Fix wireguard tunnel and check ports");
         assert!(!m3.is_empty());
@@ -527,10 +523,13 @@ mod tests {
     #[test]
     fn fts5_search_ranks_matching_skills() {
         let reg = SkillRegistry::load_default();
-        let res = reg.search("gost docx margins", 3).unwrap();
-        assert!(res.contains("@docx"), "got: {res}");
-        let res2 = reg.search("presentation slides", 3).unwrap();
-        assert!(res2.contains("@pptx"), "got: {res2}");
+        let res = reg.search("systemd unit exposure hardening", 3).unwrap();
+        assert!(res.contains("@systemd-ops"), "got: {res}");
+        let res2 = reg.search("wireguard dns ports", 3).unwrap();
+        assert!(res2.contains("@net-debug"), "got: {res2}");
+        assert!(reg.get("pptx").is_none());
+        assert!(reg.get("docx").is_none());
+        assert!(reg.get("pdf").is_none());
     }
 
     #[test]
@@ -560,24 +559,14 @@ mod tests {
     }
 
     #[test]
-    fn document_studio_builds_and_verifies_pptx_docx_pdf() {
-        let dir = std::env::temp_dir().join(format!("vexo-docstudio-test-{}", std::process::id()));
+    fn builtin_linux_ops_helpers_analyze_data_and_systemd_cleanly() {
+        let dir = std::env::temp_dir().join(format!("vexo-ops-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
-        let pptx_py = dir.join("pptx_helper.py");
-        let docx_py = dir.join("docx_helper.py");
-        let pdf_py = dir.join("pdf_helper.py");
         let ops_py = dir.join("ops_helpers.py");
-        fs::write(&pptx_py, builtins::PPTX_HELPER_PY).unwrap();
-        fs::write(&docx_py, builtins::DOCX_HELPER_PY).unwrap();
-        fs::write(&pdf_py, builtins::PDF_HELPER_PY).unwrap();
         fs::write(&ops_py, builtins::OPS_HELPERS_PY).unwrap();
 
-        let out_pptx = dir.join("deck.pptx");
-        let out_docx = dir.join("report.docx");
-        let out_pdf = dir.join("summary.pdf");
-        let render_dir = dir.join("renders");
         let sample_csv = dir.join("sample.csv");
         let sample_db = dir.join("sample.sqlite");
         let unit_out = dir.join("demo.service");
@@ -589,7 +578,7 @@ mod tests {
 
         let py_script = format!(
             r#"
-import importlib.util, json, sqlite3, sys
+import importlib.util, json, sqlite3
 
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -597,126 +586,32 @@ def load(name, path):
     spec.loader.exec_module(mod)
     return mod
 
-pptx_h = load("pptx_helper", {pptx_py:?})
-docx_h = load("docx_helper", {docx_py:?})
-pdf_h = load("pdf_helper", {pdf_py:?})
 ops_h = load("ops_helpers", {ops_py:?})
-
-deck_spec = {{
-    "title": "Linux Agent Systems",
-    "theme": "midnight",
-    "slides": [
-        {{"layout": "title", "title": "Vexo Architecture", "subtitle": "Reliable small-model Linux orchestration", "section_label": "OVERVIEW"}},
-        {{"layout": "cards", "title": "Core Guarantees", "cards": [
-            {{"title": "Deterministic", "text": "Layout verification without Vision"}},
-            {{"title": "Safe Patching", "text": "Format-preserving config_set and syntax gates"}},
-            {{"title": "Sandboxed", "text": "Rootless isolated execution across ext4, tmpfs, and Btrfs"}}
-        ]}},
-        {{"layout": "chart", "title": "Step Efficiency", "chart_type": "bar", "bars": [
-            {{"label": "Vexo", "value": 76, "unit": "%"}},
-            {{"label": "Heavy Agent", "value": 42, "unit": "%"}},
-            {{"label": "Raw Shell", "value": 25, "unit": "%"}}
-        ], "insights": ["Lower tokens per task", "Fewer stalled retries"]}},
-        {{"layout": "timeline", "title": "Run Lifecycle", "steps": [
-            {{"phase": "01", "title": "Plan", "text": "Inspect terminal evidence"}},
-            {{"phase": "02", "title": "Execute", "text": "Code Mode chains over socket"}},
-            {{"phase": "03", "title": "Verify", "text": "Deterministic checks pass"}}
-        ]}},
-        {{"layout": "comparison", "title": "Before vs After", "sides": [
-            {{"heading": "Before", "bullets": ["Manual debugging loops"]}},
-            {{"heading": "After", "bullets": ["Guided reversible fixes"]}}
-        ]}},
-        {{"layout": "stats", "title": "Key Targets", "metrics": [
-            {{"value": "16:9", "label": "Widescreen exact EMU layout"}},
-            {{"value": "0", "label": "Overlapping text boxes"}},
-            {{"value": "100%", "label": "Deterministic verification"}}
-        ], "takeaway": "Every slide checked by geometry and pixel telemetry."}},
-        {{"layout": "table", "title": "Pipeline Stages", "headers": ["Stage", "Check"], "rows": [
-            ["Build", "OOXML compiler + FreeType width guard"],
-            ["Verify", "BBox overlap + margin bounds + LibreOffice render"]
-        ]}}
-    ]
-}}
-b_ppt = pptx_h.build_deck(deck_spec, {out_pptx:?})
-v_ppt = pptx_h.verify_deck({out_pptx:?}, render_dir={render_dir:?})
-
-doc_spec = {{
-    "preset": "gost",
-    "title": "Technical Report",
-    "subtitle": "Verified GOST layout",
-    "blocks": [
-        {{"type": "cover", "kicker": "TECHNICAL REPORT", "title": "Vexo Architecture", "subtitle": "Verified GOST layout", "meta": ["Vexo Document Studio"]}},
-        {{"type": "heading", "level": 1, "text": "1. Overview"}},
-        {{"type": "paragraph", "text": "This report verifies **bold**, *italic*, and `code` inline formatting with exact A4 GOST margins."}},
-        {{"type": "kpi_row", "items": [{{"value": "30mm", "label": "Left margin"}}, {{"value": "15mm", "label": "Right margin"}}]}},
-        {{"type": "numbered", "items": ["First check", "Second check"]}},
-        {{"type": "table", "headers": ["Param", "Value"], "rows": [["Left margin", "30 mm"], ["Right margin", "15 mm"]]}}
-    ]
-}}
-b_doc = docx_h.build_docx(doc_spec, {out_docx:?})
-v_doc = docx_h.verify_docx({out_docx:?}, expected_margins_mm={{"left": 30, "right": 15, "top": 20, "bottom": 20}}, render_dir={render_dir:?})
-
-pdf_spec = {{
-    "preset": "modern",
-    "title": "Vexo Summary",
-    "blocks": [
-        {{"type": "cover", "kicker": "REPORT", "title": "Vexo Summary", "subtitle": "Deterministic PDF generation"}},
-        {{"type": "heading", "level": 1, "text": "Overview"}},
-        {{"type": "paragraph", "text": "Deterministic PDF generation with **bold** text."}},
-        {{"type": "kpi_row", "items": [{{"value": "100%", "label": "Verified"}}]}},
-        {{"type": "chart", "items": [{{"label": "Alpha", "value": 80}}, {{"label": "Beta", "value": 55}}]}}
-    ]
-}}
-b_pdf = pdf_h.build_pdf(pdf_spec, {out_pdf:?})
-v_pdf = pdf_h.verify_pdf({out_pdf:?}, required_text=["Vexo Summary"], render_dir={render_dir:?})
-
 con = sqlite3.connect({sample_db:?})
 con.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT)")
 con.execute("INSERT INTO items(name) VALUES ('alpha'), ('beta')")
 con.commit()
 con.close()
 
-csv_prof = ops_h.profile_csv({sample_csv:?})
-csv_agg = ops_h.aggregate_csv({sample_csv:?}, "region", "amount")
-db_prof = ops_h.profile_sqlite({sample_db:?})
-svc = ops_h.generate_hardened_service("demo", "/usr/bin/sleep infinity", out_path={unit_out:?})
-sysctl = ops_h.audit_sysctl(["kernel.kptr_restrict"])
-sec = ops_h.full_security_report()
-
 print(json.dumps({{
-    "pptx_build": b_ppt,
-    "pptx_verify": v_ppt,
-    "docx_build": b_doc,
-    "docx_verify": v_doc,
-    "pdf_build": b_pdf,
-    "pdf_verify": v_pdf,
-    "csv_prof": csv_prof,
-    "csv_agg": csv_agg,
-    "db_prof": db_prof,
-    "svc": svc,
-    "sysctl": sysctl,
-    "sec_ok": sec.get("ok"),
+    "csv_prof": ops_h.profile_csv({sample_csv:?}),
+    "csv_agg": ops_h.aggregate_csv({sample_csv:?}, "region", "amount"),
+    "db_prof": ops_h.profile_sqlite({sample_db:?}),
+    "svc": ops_h.generate_hardened_service("demo", "/usr/bin/sleep infinity", out_path={unit_out:?}),
+    "sysctl": ops_h.audit_sysctl(["kernel.kptr_restrict"]),
 }}))
 "#,
-            pptx_py = pptx_py.to_str().unwrap(),
-            docx_py = docx_py.to_str().unwrap(),
-            pdf_py = pdf_py.to_str().unwrap(),
             ops_py = ops_py.to_str().unwrap(),
-            out_pptx = out_pptx.to_str().unwrap(),
-            out_docx = out_docx.to_str().unwrap(),
-            out_pdf = out_pdf.to_str().unwrap(),
-            render_dir = render_dir.to_str().unwrap(),
             sample_csv = sample_csv.to_str().unwrap(),
             sample_db = sample_db.to_str().unwrap(),
             unit_out = unit_out.to_str().unwrap(),
         );
-
-        let script_path = dir.join("run_doc_studio.py");
+        let script_path = dir.join("run_ops.py");
         fs::write(&script_path, py_script).unwrap();
         let out = Command::new("python3")
             .arg(&script_path)
             .output()
-            .expect("failed to run python3 document studio test");
+            .expect("failed to run python3 ops test");
         assert!(
             out.status.success(),
             "python failed: stdout={} stderr={}",
@@ -724,41 +619,13 @@ print(json.dumps({{
             String::from_utf8_lossy(&out.stderr)
         );
         let parsed: serde_json::Value =
-            serde_json::from_slice(&out.stdout).expect("valid json from document studio");
-        assert_eq!(parsed["pptx_build"]["ok"], true, "pptx build: {parsed}");
-        assert_eq!(parsed["pptx_verify"]["ok"], true, "pptx verify: {parsed}");
-        assert_eq!(parsed["docx_build"]["ok"], true, "docx build: {parsed}");
-        assert_eq!(parsed["docx_verify"]["ok"], true, "docx verify: {parsed}");
+            serde_json::from_slice(&out.stdout).expect("valid json from ops helpers");
         assert_eq!(parsed["csv_prof"]["ok"], true, "csv_prof: {parsed}");
         assert_eq!(parsed["csv_agg"]["ok"], true, "csv_agg: {parsed}");
         assert_eq!(parsed["db_prof"]["ok"], true, "db_prof: {parsed}");
         assert_eq!(parsed["svc"]["ok"], true, "svc: {parsed}");
         assert_eq!(parsed["sysctl"]["ok"], true, "sysctl: {parsed}");
-        assert_eq!(parsed["sec_ok"], true, "sec_ok: {parsed}");
-        assert!(out_pptx.exists() && out_docx.exists());
-        if parsed["pdf_build"]["ok"] == true {
-            assert_eq!(parsed["pdf_verify"]["ok"], true, "pdf verify: {parsed}");
-            assert!(out_pdf.exists());
-        } else {
-            // Only allow skipping PDF build when neither weasyprint nor LibreOffice is installed.
-            let has_pdf_engine = ["weasyprint", "soffice", "libreoffice"].iter().any(|bin| {
-                Command::new("sh")
-                    .args(["-c", &format!("command -v {bin} >/dev/null 2>&1")])
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false)
-            });
-            assert!(
-                !has_pdf_engine,
-                "PDF engine is installed so pdf_build must succeed: {parsed}"
-            );
-            let err_msg = parsed["pdf_build"]["error"].as_str().unwrap_or("");
-            assert!(
-                err_msg.to_ascii_lowercase().contains("soffice"),
-                "unexpected pdf_build error on headless runner: {parsed}"
-            );
-        }
-
+        assert!(unit_out.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

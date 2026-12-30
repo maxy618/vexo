@@ -163,6 +163,8 @@ mod tests {
                 elapsed_ms: 420,
                 trace_id: 0,
                 ctx_saved_bytes: 0,
+                file_changes: Vec::new(),
+                undo_session_id: None,
             },
             prompt_tokens: Some(450),
             completion_tokens: Some(32),

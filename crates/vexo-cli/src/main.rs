@@ -12,22 +12,25 @@ use vexo_core::store::TraceStore;
 use vexo_core::terminal_ctx;
 use vexo_core::undo::{UndoStore, UndoTarget};
 use vexo_core::updater::{self, CURRENT_VERSION, GITHUB_REPO};
-use vexo_protocol::{ConfirmMode, RunRequest};
+use vexo_protocol::{ConfirmMode, EffortLevel, RunRequest};
 use vexo_tui::app::{TuiOptions, run_inline_tui};
+use vexo_tui::settings::run_settings_tui;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum ConfirmArg {
     Auto,
-    All,
-    None,
+    #[value(alias = "all")]
+    Safe,
+    #[value(alias = "none")]
+    Turbo,
 }
 
 impl From<ConfirmArg> for ConfirmMode {
     fn from(value: ConfirmArg) -> Self {
         match value {
             ConfirmArg::Auto => ConfirmMode::Auto,
-            ConfirmArg::All => ConfirmMode::All,
-            ConfirmArg::None => ConfirmMode::None,
+            ConfirmArg::Safe => ConfirmMode::All,
+            ConfirmArg::Turbo => ConfirmMode::None,
         }
     }
 }
@@ -36,20 +39,28 @@ impl From<ConfirmArg> for ConfirmMode {
 #[command(
     name = "vexo",
     version = CURRENT_VERSION,
-    about = "Minimal inline Linux terminal assistant for small and free LLMs"
+    about = "Minimal Linux terminal assistant for small and frontier LLMs"
 )]
 struct Cli {
     /// Run in inline mode (default)
     #[arg(short = 'i', long = "inline")]
     inline: bool,
 
+    /// Override provider for this run (openrouter, gemini, openai, anthropic, ...)
+    #[arg(long)]
+    provider: Option<String>,
+
     /// Override model for this run
     #[arg(short = 'm', long)]
     model: Option<String>,
 
-    /// Confirmation mode for mutating commands and edits (auto, all, none)
+    /// Confirmation safety mode (auto, safe, turbo)
     #[arg(long, value_enum)]
     confirm: Option<ConfirmArg>,
+
+    /// Override reasoning effort for this run (off, low, medium, high, xhigh)
+    #[arg(long)]
+    effort: Option<String>,
 
     /// Run in an isolated rootless shadow sandbox workspace
     #[arg(long)]
@@ -72,6 +83,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Open the interactive settings UI (provider, model, effort, mode, theme)
+    Settings,
     /// Inspect saved execution traces
     Trace {
         /// Trace id to print (defaults to latest)
@@ -135,7 +148,7 @@ enum Commands {
         #[arg(long)]
         init: bool,
 
-        /// Set key=value (model, api_base, api_key, confirm_mode, search_provider, search_api_key, searxng_url, auto_update_check, escalation_model, vision_mode)
+        /// Set key=value (provider, model, api_base, api_key, api_key_env, confirm_mode, effort, theme, search_provider, search_api_key, searxng_url, auto_update_check, escalation_model, vision_mode, max_steps)
         #[arg(long = "set")]
         set: Option<String>,
     },
@@ -182,8 +195,27 @@ async fn main() -> Result<()> {
     }
 
     let confirm_override = cli.confirm.map(ConfirmMode::from);
+    let effort_override = match cli.effort.as_deref() {
+        Some(raw) => Some(EffortLevel::parse(raw).ok_or_else(|| {
+            anyhow::anyhow!("invalid --effort '{raw}' (use off, low, medium, high, xhigh)")
+        })?),
+        None => None,
+    };
 
     match cli.command {
+        Some(Commands::Settings) => {
+            let config = Config::load()?;
+            if !io::stdout().is_terminal() {
+                println!(
+                    "Interactive settings require a TTY. Use `vexo config --show` or `vexo config --set key=value`."
+                );
+                return Ok(());
+            }
+            let updated = run_settings_tui(config).await?;
+            println!("Settings saved to {}", Config::path()?.display());
+            let _ = updated;
+            Ok(())
+        }
         Some(Commands::Trace { id, list }) => handle_trace(id, list),
         Some(Commands::Undo {
             list,
@@ -202,11 +234,17 @@ async fn main() -> Result<()> {
         }
         Some(Commands::Ring { .. }) | None => {
             let mut config = Config::load()?;
+            if let Some(ref prov) = cli.provider {
+                config.switch_provider(prov)?;
+            }
             if let Some(model) = cli.model.clone() {
                 config.model = model;
             }
             if let Some(mode) = confirm_override {
                 config.confirm_mode = mode;
+            }
+            if let Some(eff) = effort_override {
+                config.effort = eff;
             }
             let prompt = if cli.prompt.is_empty() {
                 None
@@ -227,6 +265,7 @@ async fn main() -> Result<()> {
                     config,
                     cli.model,
                     confirm_override,
+                    effort_override,
                     prompt,
                     cli.no_update_check,
                 )
@@ -264,6 +303,7 @@ async fn main() -> Result<()> {
                     config,
                     cli.model,
                     confirm_override,
+                    effort_override,
                     prompt,
                     cli.no_update_check,
                 )
@@ -277,6 +317,7 @@ async fn run_cli_session(
     config: Config,
     model_override: Option<String>,
     confirm_mode_override: Option<ConfirmMode>,
+    effort_override: Option<EffortLevel>,
     prompt: Option<String>,
     no_update_check: bool,
 ) -> Result<()> {
@@ -299,6 +340,7 @@ async fn run_cli_session(
             initial_prompt: prompt,
             model_override,
             confirm_mode_override,
+            effort_override,
             update_info,
         },
     )
@@ -311,7 +353,8 @@ async fn run_non_interactive(config: Config, prompt: Option<String>) -> Result<(
     };
     if !config.has_required_credentials() {
         anyhow::bail!(
-            "missing API key for {}; run `vexo config --set api_key=...` or set OPENROUTER_API_KEY",
+            "missing API key for provider '{}' ({})",
+            config.provider,
             config.api_base
         );
     }
@@ -322,6 +365,7 @@ async fn run_non_interactive(config: Config, prompt: Option<String>) -> Result<(
             prompt,
             model_override: None,
             confirm_mode_override: None,
+            effort_override: None,
             prior_turns: Vec::new(),
         },
     )

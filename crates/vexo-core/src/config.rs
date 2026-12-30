@@ -1,42 +1,106 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use vexo_protocol::ConfirmMode;
+use vexo_protocol::{ConfirmMode, EffortLevel};
+
+use crate::providers::{ProviderSpec, find_provider, infer_provider_from_base};
 
 pub const DEFAULT_API_BASE: &str = "https://openrouter.ai/api/v1";
 pub const DEFAULT_MODEL: &str = "nvidia/nemotron-3.5-super-vl:free";
 pub const DEFAULT_API_KEY_ENV: &str = "OPENROUTER_API_KEY";
+pub const DEFAULT_PROVIDER: &str = "openrouter";
+pub const DEFAULT_THEME: &str = "aurora";
+
+fn default_provider() -> String {
+    DEFAULT_PROVIDER.to_string()
+}
+
+fn default_api_base() -> String {
+    DEFAULT_API_BASE.to_string()
+}
+
+fn default_model() -> String {
+    DEFAULT_MODEL.to_string()
+}
+
+fn default_api_key_env() -> String {
+    DEFAULT_API_KEY_ENV.to_string()
+}
+
+fn default_auto_update() -> bool {
+    true
+}
+
+fn default_max_steps() -> usize {
+    24
+}
+
+fn default_confirm_mode() -> ConfirmMode {
+    ConfirmMode::Auto
+}
+
+fn default_effort() -> EffortLevel {
+    EffortLevel::Medium
+}
+
+fn default_theme() -> String {
+    DEFAULT_THEME.to_string()
+}
+
+fn default_vision_mode() -> String {
+    "auto".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    #[serde(default = "default_provider")]
+    pub provider: String,
+    #[serde(default = "default_api_base")]
     pub api_base: String,
+    #[serde(default = "default_model")]
     pub model: String,
     pub api_key: Option<String>,
+    #[serde(default = "default_api_key_env")]
     pub api_key_env: String,
+    #[serde(default)]
+    pub provider_keys: BTreeMap<String, String>,
+    #[serde(default = "default_auto_update")]
     pub auto_update_check: bool,
+    #[serde(default = "default_max_steps")]
     pub max_steps: usize,
+    #[serde(default = "default_confirm_mode")]
     pub confirm_mode: ConfirmMode,
+    #[serde(default = "default_effort")]
+    pub effort: EffortLevel,
+    #[serde(default = "default_theme")]
+    pub theme: String,
     pub search_provider: Option<String>,
     pub search_api_key: Option<String>,
     pub searxng_url: Option<String>,
     pub escalation_model: Option<String>,
+    #[serde(default = "default_vision_mode")]
     pub vision_mode: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
+            provider: DEFAULT_PROVIDER.to_string(),
             api_base: DEFAULT_API_BASE.to_string(),
             model: DEFAULT_MODEL.to_string(),
             api_key: None,
             api_key_env: DEFAULT_API_KEY_ENV.to_string(),
+            provider_keys: BTreeMap::new(),
             auto_update_check: true,
             max_steps: 24,
             confirm_mode: ConfirmMode::Auto,
+            effort: EffortLevel::Medium,
+            theme: DEFAULT_THEME.to_string(),
             search_provider: None,
             search_api_key: None,
             searxng_url: None,
@@ -64,7 +128,75 @@ impl Config {
         }
         let raw = fs::read_to_string(path)
             .with_context(|| format!("failed to read {}", path.display()))?;
-        toml::from_str(&raw).with_context(|| format!("failed to parse {}", path.display()))
+        let mut cfg: Self =
+            toml::from_str(&raw).with_context(|| format!("failed to parse {}", path.display()))?;
+        cfg.normalize_provider();
+        Ok(cfg)
+    }
+
+    pub fn normalize_provider(&mut self) {
+        if self.provider.trim().is_empty() {
+            self.provider = infer_provider_from_base(&self.api_base).to_string();
+        }
+        if let Some(spec) = find_provider(&self.provider) {
+            if self.provider == DEFAULT_PROVIDER
+                && self.api_base != DEFAULT_API_BASE
+                && let Some(inferred) = find_provider(infer_provider_from_base(&self.api_base))
+                && inferred.id != DEFAULT_PROVIDER
+            {
+                self.provider = inferred.id.to_string();
+            }
+            let _ = spec;
+        }
+    }
+
+    pub fn active_provider(&self) -> &'static ProviderSpec {
+        find_provider(&self.provider).unwrap_or(&crate::providers::PROVIDERS[0])
+    }
+
+    pub fn switch_provider(&mut self, id: &str) -> Result<()> {
+        let spec = find_provider(id).with_context(|| format!("unknown provider: {id}"))?;
+        let changed = self.provider != spec.id;
+        self.provider = spec.id.to_string();
+        self.api_base = spec.api_base.to_string();
+        self.api_key_env = if spec.api_key_env.is_empty() {
+            "VEXO_API_KEY".to_string()
+        } else {
+            spec.api_key_env.to_string()
+        };
+        if changed {
+            self.model = spec.default_model.to_string();
+        }
+        Ok(())
+    }
+
+    pub fn set_active_api_key(&mut self, key: Option<String>) {
+        let clean = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+        match clean {
+            Some(k) => {
+                self.provider_keys.insert(self.provider.clone(), k);
+            }
+            None => {
+                self.provider_keys.remove(&self.provider);
+            }
+        }
+    }
+
+    pub fn active_api_key_stored(&self) -> Option<&str> {
+        self.provider_keys
+            .get(&self.provider)
+            .map(String::as_str)
+            .filter(|k| !k.trim().is_empty())
+            .or_else(|| {
+                if self.provider == infer_provider_from_base(&self.api_base) {
+                    self.api_key
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|k| !k.is_empty())
+                } else {
+                    None
+                }
+            })
     }
 
     pub fn save(&self) -> Result<()> {
@@ -93,13 +225,41 @@ impl Config {
     }
 
     pub fn resolve_api_key(&self) -> Option<String> {
-        if let Some(key) = self.api_key.as_deref() {
-            let trimmed = key.trim();
+        let spec = self.active_provider();
+        if !spec.requires_key && !self.provider_keys.contains_key(&self.provider) {
+            if let Some(k) = self.provider_keys.get(&self.provider) {
+                let trimmed = k.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+            return None;
+        }
+        if let Some(legacy) = self.active_api_key_stored() {
+            let trimmed = legacy.trim();
             if !trimmed.is_empty() {
                 return Some(trimmed.to_string());
             }
         }
-        for var in [&self.api_key_env, "VEXO_API_KEY", "OPENAI_API_KEY"] {
+        let mut env_vars: Vec<&str> = Vec::new();
+        if !self.api_key_env.is_empty() {
+            env_vars.push(self.api_key_env.as_str());
+        }
+        if !spec.api_key_env.is_empty() && !env_vars.contains(&spec.api_key_env) {
+            env_vars.push(spec.api_key_env);
+        }
+        for f in spec.fallback_envs {
+            if !env_vars.contains(f) {
+                env_vars.push(f);
+            }
+        }
+        if matches!(spec.id, "openai" | "custom") && !env_vars.contains(&"OPENAI_API_KEY") {
+            env_vars.push("OPENAI_API_KEY");
+        }
+        if !env_vars.contains(&"VEXO_API_KEY") {
+            env_vars.push("VEXO_API_KEY");
+        }
+        for var in env_vars {
             if var.is_empty() {
                 continue;
             }
@@ -114,7 +274,9 @@ impl Config {
     }
 
     pub fn has_required_credentials(&self) -> bool {
-        self.is_local_endpoint() || self.resolve_api_key().is_some()
+        self.is_local_endpoint()
+            || !self.active_provider().requires_key
+            || self.resolve_api_key().is_some()
     }
 
     pub fn supports_vision(&self, active_model: &str) -> bool {
@@ -132,12 +294,17 @@ impl Config {
             "gpt-5",
             "claude-3",
             "claude-4",
+            "claude-sonnet",
+            "claude-opus",
+            "claude-haiku",
             "gemini",
             "pixtral",
             "llava",
             "qwen2.5-vl",
             "qwen3-vl",
             "gemma-3",
+            "gemma3",
+            "gemma-4",
             "llama-4",
         ];
         cues.iter().any(|c| lower.contains(c))
@@ -163,27 +330,29 @@ impl Config {
 
     pub fn redacted_display(&self) -> String {
         let mut copy = self.clone();
-        copy.api_key = self.api_key.as_deref().map(mask_secret);
-        copy.search_api_key = self.search_api_key.as_deref().map(mask_secret);
+        copy.api_key = copy.api_key.as_deref().map(mask_secret);
+        copy.search_api_key = copy.search_api_key.as_deref().map(mask_secret);
+        for val in copy.provider_keys.values_mut() {
+            *val = mask_secret(val);
+        }
         toml::to_string_pretty(&copy).unwrap_or_default()
     }
 
     pub fn apply_kv(&mut self, pair: &str) -> Result<()> {
         let (key, value) = pair.split_once('=').context(
-            "expected key=value (model, api_base, api_key, api_key_env, auto_update_check, max_steps, confirm_mode, search_provider, search_api_key, searxng_url)",
+            "expected key=value (provider, model, api_base, api_key, api_key_env, auto_update_check, max_steps, confirm_mode, effort, theme, search_provider, search_api_key, searxng_url)",
         )?;
         let key = key.trim();
         let value = value.trim();
         match key {
+            "provider" => self.switch_provider(value)?,
             "model" => self.model = value.to_string(),
             "api_base" => self.api_base = value.to_string(),
-            "api_key" => {
-                self.api_key = if value.is_empty() {
-                    None
-                } else {
-                    Some(value.to_string())
-                };
-            }
+            "api_key" => self.set_active_api_key(if value.is_empty() {
+                None
+            } else {
+                Some(value.to_string())
+            }),
             "api_key_env" => self.api_key_env = value.to_string(),
             "auto_update_check" => {
                 self.auto_update_check = match value.to_ascii_lowercase().as_str() {
@@ -197,7 +366,23 @@ impl Config {
             }
             "confirm_mode" => {
                 self.confirm_mode = ConfirmMode::parse(value)
-                    .with_context(|| "confirm_mode must be auto, all, or none")?;
+                    .with_context(|| "confirm_mode must be auto, safe/all, or turbo/none")?;
+            }
+            "effort" => {
+                self.effort = EffortLevel::parse(value)
+                    .with_context(|| "effort must be off, low, medium, high, or xhigh")?;
+            }
+            "theme" => {
+                let norm = value.to_ascii_lowercase();
+                if !matches!(
+                    norm.as_str(),
+                    "aurora" | "nord" | "tokyo-night" | "catppuccin" | "gruvbox" | "monochrome"
+                ) {
+                    anyhow::bail!(
+                        "theme must be aurora, nord, tokyo-night, catppuccin, gruvbox, or monochrome"
+                    );
+                }
+                self.theme = norm;
             }
             "search_provider" => {
                 self.search_provider = if value.is_empty() {
@@ -267,16 +452,20 @@ mod tests {
 
     #[test]
     fn redacted_display_hides_raw_keys() {
-        let cfg = Config {
+        let mut cfg = Config {
             api_key: Some("sk-or-v1-supersecret9999".to_string()),
             search_api_key: Some("tvly-secretkey8888".to_string()),
             ..Default::default()
         };
+        cfg.provider_keys
+            .insert("gemini".to_string(), "AIzaSySuperSecretKey999".to_string());
         let shown = cfg.redacted_display();
         assert!(!shown.contains("supersecret"));
         assert!(shown.contains("sk-...9999"));
         assert!(!shown.contains("secretkey"));
         assert!(shown.contains("tvl...8888"));
+        assert!(!shown.contains("SuperSecretKey999"));
+        assert!(shown.contains("AIz...y999"));
     }
 
     #[test]
@@ -284,19 +473,40 @@ mod tests {
         let mut cfg = Config::default();
         cfg.apply_kv("model=qwen2.5:7b").unwrap();
         cfg.apply_kv("max_steps=6").unwrap();
-        cfg.apply_kv("confirm_mode=all").unwrap();
+        cfg.apply_kv("confirm_mode=safe").unwrap();
+        cfg.apply_kv("effort=high").unwrap();
+        cfg.apply_kv("theme=nord").unwrap();
         cfg.apply_kv("search_provider=tavily").unwrap();
         assert_eq!(cfg.model, "qwen2.5:7b");
         assert_eq!(cfg.max_steps, 6);
         assert_eq!(cfg.confirm_mode, ConfirmMode::All);
+        assert_eq!(cfg.effort, EffortLevel::High);
+        assert_eq!(cfg.theme, "nord");
         assert_eq!(cfg.search_provider.as_deref(), Some("tavily"));
         assert!(cfg.apply_kv("bogus=1").is_err());
         assert!(cfg.apply_kv("confirm_mode=invalid").is_err());
     }
 
     #[test]
+    fn switching_providers_keeps_separate_keys() {
+        let mut cfg = Config::default();
+        cfg.switch_provider("gemini").unwrap();
+        assert_eq!(cfg.provider, "gemini");
+        assert_eq!(
+            cfg.api_base,
+            "https://generativelanguage.googleapis.com/v1beta/openai"
+        );
+        cfg.set_active_api_key(Some("gem-key".into()));
+        cfg.switch_provider("openai").unwrap();
+        cfg.set_active_api_key(Some("oai-key".into()));
+        cfg.switch_provider("gemini").unwrap();
+        assert_eq!(cfg.resolve_api_key().as_deref(), Some("gem-key"));
+    }
+
+    #[test]
     fn local_endpoint_needs_no_key() {
         let cfg = Config {
+            provider: "ollama".to_string(),
             api_base: "http://127.0.0.1:11434/v1".to_string(),
             api_key: None,
             ..Default::default()
