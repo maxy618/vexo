@@ -9,8 +9,98 @@ pub fn builtin_skills() -> Vec<SkillPack> {
         linux_rescue_skill(),
         sec_audit_skill(),
         data_skill(),
+        sql_skill(),
+        containers_skill(),
         media_skill(),
     ]
+}
+
+fn sql_skill() -> SkillPack {
+    SkillPack {
+        name: "sql".to_string(),
+        title: "SQL & Database Operations".to_string(),
+        description: "Inspects PostgreSQL/MySQL/SQLite schemas, runs guarded read-only queries, checks SQLite integrity and query plans, and guides safe backups, migrations, and restores.".to_string(),
+        triggers: vec![
+            "sql".into(),
+            "postgres".into(),
+            "postgresql".into(),
+            "psql".into(),
+            "mysql".into(),
+            "mariadb".into(),
+            "sqlite".into(),
+            "database".into(),
+            "база данных".into(),
+            "бд".into(),
+            "таблиц".into(),
+            "миграц".into(),
+        ],
+        capabilities: SkillCapabilities {
+            net: true,
+            fs_scope: "workspace".into(),
+            requires_bins: vec!["psql".into(), "mysql".into()],
+            py_packages: vec![],
+        },
+        instructions: r#"# @sql - SQL & Database Operations
+
+## Available Helpers (`vexo_skill.*`)
+- `sql_engines()` - reports available `psql`, `mysql`/`mariadb`, `sqlite3` clients.
+- `postgres_query(sql, limit=100)` - guarded read-only query; runs in a read-only transaction with a 5s timeout.
+- `postgres_schema(limit=200)` - lists user tables and views from `information_schema`.
+- `mysql_query(sql, limit=100)` - guarded read-only query via `mysql --batch`.
+- `mysql_schema(limit=200)` - lists non-system tables and views.
+- `sqlite_integrity_check(path)` - read-only `PRAGMA integrity_check` plus foreign key violations.
+- `sqlite_query_plan(path, sql)` - read-only `EXPLAIN QUERY PLAN` for SELECT/WITH.
+
+## Workflow
+1. Identify the engine and connection environment first (`DATABASE_URL`, `PGHOST`/`PGUSER`/`PGDATABASE`, `MYSQL_HOST`/`MYSQL_USER`/`MYSQL_DATABASE`, or a local SQLite file). Never print passwords or full connection URLs.
+2. Run schema inspection before composing queries. Use the read-only helpers for diagnostics and data checks; keep result sets bounded.
+3. For writes, migrations, or restores: take a backup first (`pg_dump -Fc`, `mysqldump --single-transaction`, or `sqlite3 file ".backup backup.db"`), wrap changes in a transaction where supported, and explain the exact target before executing. `DROP`, `TRUNCATE`, `DELETE` without WHERE, and production restores need explicit confirmation.
+4. Verify after changes with schema checks, constraints/integrity helpers, and a targeted SELECT that proves the expected state."#.to_string(),
+        helper_py: Some(OPS_HELPERS_PY.to_string()),
+        verify_py: None,
+        source: SkillSource::BuiltIn,
+    }
+}
+
+fn containers_skill() -> SkillPack {
+    SkillPack {
+        name: "containers".to_string(),
+        title: "Docker & Podman Diagnostics".to_string(),
+        description: "Inspects compose services, container health, ports, mounts, and logs, validates compose files, and avoids destructive prune/down-volume operations without confirmation.".to_string(),
+        triggers: vec![
+            "docker".into(),
+            "podman".into(),
+            "container".into(),
+            "compose".into(),
+            "dockerfile".into(),
+            "образ".into(),
+            "контейнер".into(),
+            "контейнеры".into(),
+        ],
+        capabilities: SkillCapabilities {
+            net: true,
+            fs_scope: "system".into(),
+            requires_bins: vec!["docker".into(), "podman".into()],
+            py_packages: vec![],
+        },
+        instructions: r#"# @containers - Docker & Podman Diagnostics
+
+## Available Helpers (`vexo_skill.*`)
+- `containers_overview(limit=40)` - running and stopped containers with image, state, status, ports.
+- `container_inspect_summary(name)` - state, health, restart count, ports, mounts, image.
+- `container_logs(name, tail=120, timestamps=False)` - bounded container logs.
+- `compose_status(project_dir=".")` - compose services, state, health, ports.
+- `compose_validate(project_dir=".")` - validates the compose file without starting anything.
+
+## Workflow
+1. Inspect first: `containers_overview()` or `compose_status(project_dir)` and `container_inspect_summary(name)`.
+2. Confirm the failing service and check bounded logs, health, restart count, mounts, and published ports before changing anything.
+3. Use `compose_validate` after editing a compose file, then recreate only the affected service when appropriate.
+4. Do not run `system prune`, `volume prune`, `rm`, `down -v`, or volume deletion without explicit confirmation. Never mount the host root or docker socket into an untrusted container."#.to_string(),
+        helper_py: Some(OPS_HELPERS_PY.to_string()),
+        verify_py: None,
+        source: SkillSource::BuiltIn,
+    }
 }
 
 fn media_skill() -> SkillPack {

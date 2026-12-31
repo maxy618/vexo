@@ -11,7 +11,7 @@ use tokio::net::UnixListener;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use vexo_protocol::{AgentEvent, CancelFlag, RiskLevel, TodoItem};
+use vexo_protocol::{AgentEvent, CancelFlag, TodoItem};
 
 use crate::agent::extract_todo_items;
 use crate::config::Config;
@@ -23,7 +23,6 @@ use crate::files;
 use crate::llm;
 use crate::local_docs;
 use crate::os_telemetry;
-use crate::safety;
 use crate::skills::SkillRegistry;
 use crate::sys_search;
 use crate::terminal_ctx;
@@ -186,6 +185,7 @@ pub struct CodeModeContext<'a> {
     pub pending_images: &'a mut Vec<String>,
     pub undo: Option<(&'a UndoStore, i64, usize)>,
     pub step_id: usize,
+    pub guard_approved: bool,
 }
 
 pub async fn run_code_mode(
@@ -466,6 +466,17 @@ async fn dispatch_bridge_call(
             stats.total_calls += 1;
             stats.file_calls += 1;
             let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+            if !ctx.guard_approved {
+                let guard_ctx = crate::guard::GuardContext::from_env();
+                let candidate =
+                    crate::guard::policy::expand_path(path, &guard_ctx.cwd, &guard_ctx.home);
+                let resolved = crate::guard::policy::resolve_symlinks_best_effort(&candidate);
+                if crate::guard::policy::is_secret_path(&crate::guard::policy::path_to_string(
+                    &resolved,
+                )) {
+                    return json!({"ok": false, "error": "read_file blocked: confirmation required for secret path"});
+                }
+            }
             let start_line = params
                 .get("start_line")
                 .and_then(Value::as_u64)
@@ -527,6 +538,16 @@ async fn dispatch_bridge_call(
             if path.is_empty() {
                 return json!({"ok": false, "error": "edit_file error: path is empty"});
             }
+            if !ctx.guard_approved {
+                let guard_ctx = crate::guard::GuardContext::from_env();
+                if crate::guard::policy::path_requires_confirmation(
+                    path,
+                    &guard_ctx.cwd,
+                    &guard_ctx.home,
+                ) {
+                    return json!({"ok": false, "error": format!("edit_file blocked: confirmation required for {path}")});
+                }
+            }
             let req = files::EditRequest {
                 path,
                 target,
@@ -585,6 +606,16 @@ async fn dispatch_bridge_call(
             stats.total_calls += 1;
             stats.file_calls += 1;
             let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+            if !path.is_empty() && !ctx.guard_approved {
+                let guard_ctx = crate::guard::GuardContext::from_env();
+                if crate::guard::policy::path_requires_confirmation(
+                    path,
+                    &guard_ctx.cwd,
+                    &guard_ctx.home,
+                ) {
+                    return json!({"ok": false, "error": format!("patch_config blocked: confirmation required for {path}")});
+                }
+            }
             let format = params.get("format").and_then(Value::as_str);
             let ops_arr = params
                 .get("ops")
@@ -735,13 +766,22 @@ async fn dispatch_bridge_call(
                 .get("timeout_secs")
                 .and_then(Value::as_u64)
                 .unwrap_or(30);
-            let risk = safety::classify_command(command);
-            if risk == RiskLevel::Blocked {
+            let guard_ctx = crate::guard::GuardContext::from_env();
+            let decision = crate::guard::classify_command(command, &guard_ctx);
+            if decision.verdict == crate::guard::Verdict::Block {
                 return json!({
                     "ok": false,
                     "exit_code": Value::Null,
                     "timed_out": false,
                     "error": "blocked: dangerous command rejected by safety policy"
+                });
+            }
+            if decision.verdict == crate::guard::Verdict::Confirm && !ctx.guard_approved {
+                return json!({
+                    "ok": false,
+                    "exit_code": Value::Null,
+                    "timed_out": false,
+                    "error": "blocked: command requires explicit confirmation"
                 });
             }
             match tools::run_shell_command(command, timeout.clamp(2, 120)).await {
@@ -1334,6 +1374,7 @@ print("SHELL:", res["ok"], res["result"].strip())
             pending_images: &mut pending_images,
             undo: None,
             step_id: 1,
+            guard_approved: false,
         };
         let res = run_code_mode(CodeLanguage::Python, &code, 15, &mut mode_ctx)
             .await
@@ -1408,6 +1449,7 @@ print("FOUND:", "buried_token_xyz_999" in hits)
             pending_images: &mut pending_images,
             undo: None,
             step_id: 1,
+            guard_approved: false,
         };
         let res = run_code_mode(CodeLanguage::Python, &code, 20, &mut mode_ctx)
             .await
@@ -1482,6 +1524,7 @@ echo "BASH_CHAIN_OK"
             pending_images: &mut pending_images,
             undo: None,
             step_id: 1,
+            guard_approved: false,
         };
         let res = run_code_mode(CodeLanguage::Bash, &code, 15, &mut mode_ctx)
             .await
@@ -1530,6 +1573,7 @@ print("EDIT_BLOCKED:", edit_blocked)
             pending_images: &mut pending_images,
             undo: None,
             step_id: 1,
+            guard_approved: false,
         };
         let res = run_code_mode(CodeLanguage::Python, code, 15, &mut mode_ctx)
             .await
@@ -1575,6 +1619,7 @@ print("EDIT_BLOCKED:", edit_blocked)
             pending_images: &mut pending_images,
             undo: None,
             step_id: 1,
+            guard_approved: false,
         };
         let started = Instant::now();
         let res = run_code_mode(CodeLanguage::Python, code, 5, &mut mode_ctx)
@@ -1636,6 +1681,7 @@ print("AFTER_2:", after2.strip())
             pending_images: &mut pending_images,
             undo: None,
             step_id: 1,
+            guard_approved: false,
         };
         let res = run_code_mode(CodeLanguage::Python, &code, 15, &mut mode_ctx)
             .await
@@ -1694,6 +1740,7 @@ print("HAS_GEN:", hasattr(vexo_skill, "generate_hardened_service"))
             pending_images: &mut pending_images,
             undo: None,
             step_id: 1,
+            guard_approved: false,
         };
         let res = run_code_mode(CodeLanguage::Python, code, 15, &mut mode_ctx)
             .await
@@ -1752,6 +1799,7 @@ print("HAS_GEN:", hasattr(vexo_skill, "generate_hardened_service"))
             pending_images: &mut pending_images,
             undo: Some((&store, sid, 1)),
             step_id: 1,
+            guard_approved: false,
         };
         let res = run_code_mode(CodeLanguage::Python, &code, 15, &mut mode_ctx)
             .await
@@ -1822,6 +1870,7 @@ print("HAS_GEN:", hasattr(vexo_skill, "generate_hardened_service"))
             pending_images: &mut pending_images,
             undo: None,
             step_id: 1,
+            guard_approved: false,
         };
         let started = Instant::now();
         let res = run_code_mode(CodeLanguage::Bash, code, 2, &mut mode_ctx)

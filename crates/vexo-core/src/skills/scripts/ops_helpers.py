@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vexo built-in operational skill helpers (media, data, systemd, net, rescue, audit).
+"""Vexo built-in operational skill helpers (media, data, sql, containers, systemd, net, rescue, audit).
 
 Every helper is safe, bounded, returns structured JSON-serializable dicts, and degrades
 gracefully when optional binaries (ffmpeg, sqlite3, systemd-analyze, wg, etc.) are missing.
@@ -20,9 +20,11 @@ import tempfile
 from urllib.parse import urlparse
 
 
-def run_capture(cmd: list[str], timeout: int = 20, max_stdout: int = 8000) -> dict:
+def run_capture(
+    cmd: list[str], timeout: int = 20, max_stdout: int = 8000, cwd: str | None = None
+) -> dict:
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd)
         return {
             "ok": proc.returncode == 0,
             "exit_code": proc.returncode,
@@ -731,6 +733,301 @@ def full_security_report() -> dict:
     }
 
 
+# ── @sql ──────────────────────────────────────────────────────────────────────
+
+_SQL_READ_PREFIXES = (
+    "select",
+    "with",
+    "explain",
+    "show",
+    "describe",
+    "desc",
+    "table",
+    "values",
+    "pragma",
+)
+
+
+def _sql_readonly_check(sql: str) -> tuple[bool, str]:
+    text = (sql or "").strip()
+    if not text:
+        return False, "empty SQL"
+    body = text[:-1] if text.endswith(";") else text
+    if ";" in body:
+        return False, "multiple SQL statements are not allowed"
+    low = body.lstrip("(").lower()
+    if not low.startswith(_SQL_READ_PREFIXES):
+        return False, "only read-only SELECT/WITH/EXPLAIN/SHOW/DESCRIBE/PRAGMA queries are allowed"
+    return True, ""
+
+
+def sql_engines() -> dict:
+    return {
+        "ok": True,
+        "postgres": shutil.which("psql") or shutil.which("pg_isready"),
+        "mysql": shutil.which("mysql") or shutil.which("mariadb"),
+        "sqlite_cli": shutil.which("sqlite3"),
+        "sqlite_python": True,
+    }
+
+
+def postgres_query(sql: str, limit: int = 100) -> dict:
+    ok, err = _sql_readonly_check(sql)
+    if not ok:
+        return {"ok": False, "error": err}
+    psql = shutil.which("psql")
+    if not psql:
+        return {"ok": False, "error": "psql not installed or not on PATH"}
+    wrapped = (
+        "SET statement_timeout='5s'; SET default_transaction_read_only=on; "
+        + sql.strip().rstrip(";")
+        + ";"
+    )
+    res = run_capture(
+        [psql, "-X", "-q", "-v", "ON_ERROR_STOP=1", "--csv", "-c", wrapped],
+        timeout=15,
+    )
+    if not res["ok"]:
+        return {"ok": False, "error": (res["stderr"] or res["stdout"]).strip()[:1200]}
+    import csv
+    import io
+
+    parsed = list(csv.reader(io.StringIO(res["stdout"])))
+    if not parsed:
+        return {"ok": True, "columns": [], "rows": [], "row_count": 0, "truncated": False}
+    columns = parsed[0]
+    data = parsed[1:]
+    lim = max(1, min(1000, int(limit)))
+    return {
+        "ok": True,
+        "columns": columns,
+        "rows": data[:lim],
+        "row_count": min(len(data), lim),
+        "truncated": len(data) > lim,
+    }
+
+
+def postgres_schema(limit: int = 200) -> dict:
+    return postgres_query(
+        "SELECT table_schema, table_name, table_type FROM information_schema.tables "
+        "WHERE table_schema NOT IN ('pg_catalog','information_schema') "
+        "ORDER BY table_schema, table_name",
+        limit=limit,
+    )
+
+
+def mysql_query(sql: str, limit: int = 100) -> dict:
+    ok, err = _sql_readonly_check(sql)
+    if not ok:
+        return {"ok": False, "error": err}
+    mysql = shutil.which("mysql") or shutil.which("mariadb")
+    if not mysql:
+        return {"ok": False, "error": "mysql client not installed or not on PATH"}
+    res = run_capture(
+        [mysql, "--batch", "--raw", "--connect-timeout=5", "-e", sql.strip().rstrip(";")],
+        timeout=15,
+    )
+    if not res["ok"]:
+        return {"ok": False, "error": (res["stderr"] or res["stdout"]).strip()[:1200]}
+    lines = res["stdout"].splitlines()
+    if not lines:
+        return {"ok": True, "columns": [], "rows": [], "row_count": 0, "truncated": False}
+    columns = lines[0].split("\t")
+    rows = [ln.split("\t") for ln in lines[1:]]
+    lim = max(1, min(1000, int(limit)))
+    return {
+        "ok": True,
+        "columns": columns,
+        "rows": rows[:lim],
+        "row_count": min(len(rows), lim),
+        "truncated": len(rows) > lim,
+    }
+
+
+def mysql_schema(limit: int = 200) -> dict:
+    return mysql_query(
+        "SELECT table_schema, table_name, table_type FROM information_schema.tables "
+        "WHERE table_schema NOT IN ('mysql','information_schema','performance_schema','sys') "
+        "ORDER BY table_schema, table_name",
+        limit=limit,
+    )
+
+
+def sqlite_integrity_check(path: str) -> dict:
+    if not os.path.exists(path):
+        return {"ok": False, "error": f"file not found: {path}"}
+    try:
+        con = sqlite3.connect(f"file:{os.path.abspath(path)}?mode=ro", uri=True)
+        cur = con.cursor()
+        integrity = [r[0] for r in cur.execute("PRAGMA integrity_check").fetchall()]
+        fk = [list(r) for r in cur.execute("PRAGMA foreign_key_check").fetchall()]
+        con.close()
+        return {"ok": True, "integrity": integrity[:20], "foreign_key_violations": fk[:50], "fk_count": len(fk)}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def sqlite_query_plan(path: str, sql: str) -> dict:
+    if not os.path.exists(path):
+        return {"ok": False, "error": f"file not found: {path}"}
+    text = (sql or "").strip()
+    if not text.lower().startswith(("select", "with")):
+        return {"ok": False, "error": "EXPLAIN helper accepts SELECT/WITH only"}
+    try:
+        con = sqlite3.connect(f"file:{os.path.abspath(path)}?mode=ro", uri=True)
+        cur = con.execute("EXPLAIN QUERY PLAN " + text)
+        cols = [d[0] for d in cur.description or []]
+        rows = [list(r) for r in cur.fetchmany(200)]
+        con.close()
+        return {"ok": True, "columns": cols, "rows": rows}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+# ── @containers ───────────────────────────────────────────────────────────────
+
+def _container_cli() -> tuple[str | None, str | None]:
+    for name in ("docker", "podman"):
+        path = shutil.which(name)
+        if path:
+            return path, name
+    return None, None
+
+
+def _parse_json_lines(text: str) -> list[dict]:
+    out = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            value = json.loads(line)
+            if isinstance(value, dict):
+                out.append(value)
+        except Exception:
+            continue
+    return out
+
+
+def containers_overview(limit: int = 40) -> dict:
+    cli, runtime = _container_cli()
+    if not cli:
+        return {"ok": False, "error": "docker/podman not installed or not on PATH"}
+    res = run_capture([cli, "ps", "-a", "--format", "json"], timeout=15)
+    if not res["ok"]:
+        return {"ok": False, "error": (res["stderr"] or res["stdout"]).strip()[:1200]}
+    rows = _parse_json_lines(res["stdout"])
+    if rows:
+        keep = []
+        for row in rows[: max(1, min(500, int(limit)))]:
+            keep.append(
+                {
+                    "name": row.get("Names") or row.get("Name"),
+                    "image": row.get("Image"),
+                    "state": row.get("State"),
+                    "status": row.get("Status"),
+                    "ports": row.get("Ports"),
+                }
+            )
+        return {"ok": True, "runtime": runtime, "containers": keep, "count": len(rows)}
+    fallback = run_capture([cli, "ps", "-a", "--no-trunc"], timeout=15)
+    return {"ok": fallback["ok"], "runtime": runtime, "raw": fallback["stdout"][:6000], "error": fallback["stderr"][:800]}
+
+
+def container_inspect_summary(name: str) -> dict:
+    cli, runtime = _container_cli()
+    if not cli:
+        return {"ok": False, "error": "docker/podman not installed or not on PATH"}
+    if not name.strip():
+        return {"ok": False, "error": "container name is empty"}
+    res = run_capture([cli, "inspect", name], timeout=15)
+    if not res["ok"]:
+        return {"ok": False, "error": (res["stderr"] or res["stdout"]).strip()[:1200]}
+    try:
+        data = json.loads(res["stdout"])
+        item = data[0] if isinstance(data, list) and data else data
+        state = item.get("State") or {}
+        health = state.get("Health") or {}
+        mounts = [
+            {
+                "source": m.get("Source"),
+                "destination": m.get("Destination"),
+                "rw": m.get("RW"),
+            }
+            for m in (item.get("Mounts") or [])[:12]
+        ]
+        return {
+            "ok": True,
+            "runtime": runtime,
+            "name": (item.get("Name") or name).lstrip("/"),
+            "image": (item.get("Config") or {}).get("Image"),
+            "status": state.get("Status"),
+            "health": health.get("Status"),
+            "restart_count": item.get("RestartCount"),
+            "ports": item.get("NetworkSettings", {}).get("Ports"),
+            "mounts": mounts,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": f"inspect parse failed: {exc}"}
+
+
+def container_logs(name: str, tail: int = 120, timestamps: bool = False) -> dict:
+    cli, runtime = _container_cli()
+    if not cli:
+        return {"ok": False, "error": "docker/podman not installed or not on PATH"}
+    if not name.strip():
+        return {"ok": False, "error": "container name is empty"}
+    cmd = [cli, "logs", "--tail", str(max(1, min(2000, int(tail))))]
+    if timestamps:
+        cmd.append("--timestamps")
+    cmd.append(name)
+    res = run_capture(cmd, timeout=15, max_stdout=12000)
+    return {
+        "ok": res["ok"],
+        "runtime": runtime,
+        "name": name,
+        "stdout": res["stdout"][:10000],
+        "stderr": res["stderr"][:2000],
+    }
+
+
+def compose_status(project_dir: str = ".") -> dict:
+    cli, runtime = _container_cli()
+    if not cli:
+        return {"ok": False, "error": "docker/podman not installed or not on PATH"}
+    if not os.path.isdir(project_dir):
+        return {"ok": False, "error": f"directory not found: {project_dir}"}
+    res = run_capture([cli, "compose", "ps", "--format", "json"], timeout=15, cwd=project_dir)
+    if not res["ok"]:
+        return {"ok": False, "error": (res["stderr"] or res["stdout"]).strip()[:1200]}
+    rows = _parse_json_lines(res["stdout"])
+    services = [
+        {
+            "service": row.get("Service"),
+            "name": row.get("Name"),
+            "state": row.get("State"),
+            "health": row.get("Health"),
+            "ports": row.get("Ports"),
+        }
+        for row in rows[:80]
+    ]
+    return {"ok": True, "runtime": runtime, "services": services, "count": len(rows)}
+
+
+def compose_validate(project_dir: str = ".") -> dict:
+    cli, runtime = _container_cli()
+    if not cli:
+        return {"ok": False, "error": "docker/podman not installed or not on PATH"}
+    if not os.path.isdir(project_dir):
+        return {"ok": False, "error": f"directory not found: {project_dir}"}
+    res = run_capture([cli, "compose", "config", "--quiet"], timeout=15, cwd=project_dir)
+    return {
+        "ok": res["ok"],
+        "runtime": runtime,
+        "error": (res["stderr"] or res["stdout"]).strip()[:1200] if not res["ok"] else "",
+    }
+
+
 if __name__ == "__main__":
     print(
         json.dumps(
@@ -774,6 +1071,18 @@ if __name__ == "__main__":
                     "audit_suid",
                     "audit_permissions",
                     "full_security_report",
+                    "sql_engines",
+                    "postgres_query",
+                    "postgres_schema",
+                    "mysql_query",
+                    "mysql_schema",
+                    "sqlite_integrity_check",
+                    "sqlite_query_plan",
+                    "containers_overview",
+                    "container_inspect_summary",
+                    "container_logs",
+                    "compose_status",
+                    "compose_validate",
                 ],
             },
             indent=2,

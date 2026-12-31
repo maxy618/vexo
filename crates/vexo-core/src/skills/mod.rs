@@ -533,6 +533,42 @@ mod tests {
     }
 
     #[test]
+    fn detects_sql_and_container_skills_with_helpers() {
+        let reg = SkillRegistry::load_default();
+        let sql = reg.get("@sql").expect("sql skill");
+        assert!(
+            sql.helper_py
+                .as_deref()
+                .unwrap()
+                .contains("def postgres_query")
+        );
+        assert!(
+            sql.helper_py
+                .as_deref()
+                .unwrap()
+                .contains("def sqlite_query_plan")
+        );
+        let containers = reg.get("@containers").expect("containers skill");
+        assert!(
+            containers
+                .helper_py
+                .as_deref()
+                .unwrap()
+                .contains("def compose_validate")
+        );
+        let matches = reg.detect_relevant_skills("Проверь postgres схему и выполни select запрос");
+        assert!(
+            matches.iter().any(|m| m.name == "sql"),
+            "got matches: {matches:?}"
+        );
+        let c = reg.detect_relevant_skills("docker compose service unhealthy, show logs");
+        assert!(
+            c.iter().any(|m| m.name == "containers"),
+            "got matches: {c:?}"
+        );
+    }
+
+    #[test]
     fn user_skill_dir_overrides_and_loads_toml_and_helper() {
         let dir = std::env::temp_dir().join(format!("vexo-skill-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);

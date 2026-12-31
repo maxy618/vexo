@@ -1,185 +1,33 @@
+use crate::guard::{self, GuardContext, Verdict};
 use vexo_protocol::{ConfirmMode, ModelRisk, RiskLevel};
 
-const READ_ONLY_COMMANDS: &[&str] = &[
-    "ls",
-    "pwd",
-    "echo",
-    "cat",
-    "head",
-    "tail",
-    "grep",
-    "egrep",
-    "rg",
-    "wc",
-    "stat",
-    "file",
-    "uname",
-    "whoami",
-    "id",
-    "uptime",
-    "df",
-    "du",
-    "free",
-    "ps",
-    "ss",
-    "ip",
-    "lscpu",
-    "lsblk",
-    "which",
-    "type",
-    "date",
-    "env",
-    "printenv",
-    "hostname",
-    "journalctl",
-];
-
-pub fn evaluate_command(cmd: &str, model_risk: Option<ModelRisk>) -> RiskLevel {
-    match classify_command(cmd) {
-        RiskLevel::Blocked => RiskLevel::Blocked,
-        RiskLevel::Mutating => RiskLevel::Mutating,
-        RiskLevel::ReadOnly => match model_risk {
-            Some(ModelRisk::Caution | ModelRisk::Dangerous) => RiskLevel::Mutating,
-            _ => RiskLevel::ReadOnly,
-        },
+fn map_verdict(verdict: Verdict) -> RiskLevel {
+    match verdict {
+        Verdict::Block => RiskLevel::Blocked,
+        Verdict::Confirm => RiskLevel::Mutating,
+        Verdict::Allow => RiskLevel::ReadOnly,
     }
 }
 
-pub fn evaluate_code(language: &str, code: &str, model_risk: Option<ModelRisk>) -> RiskLevel {
-    match classify_code(language, code) {
-        RiskLevel::Blocked => RiskLevel::Blocked,
-        RiskLevel::Mutating => RiskLevel::Mutating,
-        RiskLevel::ReadOnly => match model_risk {
-            Some(ModelRisk::Caution | ModelRisk::Dangerous) => RiskLevel::Mutating,
-            _ => RiskLevel::ReadOnly,
-        },
-    }
+pub fn evaluate_command(cmd: &str, _model_risk: Option<ModelRisk>) -> RiskLevel {
+    let ctx = GuardContext::from_env();
+    let decision = guard::classify_command(cmd, &ctx);
+    map_verdict(decision.verdict)
+}
+
+pub fn evaluate_code(language: &str, code: &str, _model_risk: Option<ModelRisk>) -> RiskLevel {
+    let ctx = GuardContext::from_env();
+    let decision = guard::classify_code(language, code, &ctx);
+    map_verdict(decision.verdict)
 }
 
 pub fn classify_code(language: &str, code: &str) -> RiskLevel {
-    let lang = language.trim().to_ascii_lowercase();
-    let lower = code.to_ascii_lowercase();
-    let collapsed = lower.split_whitespace().collect::<Vec<_>>().join(" ");
-
-    if is_blocked(&collapsed) || is_code_blocked(&collapsed) {
-        return RiskLevel::Blocked;
-    }
-
-    match lang.as_str() {
-        "bash" | "sh" | "shell" => {
-            let mut saw_cmd = false;
-            for raw_line in code.lines() {
-                let line = raw_line.trim();
-                if line.is_empty() || line.starts_with('#') {
-                    continue;
-                }
-                if line.contains("edit_file(")
-                    || line.contains("run_shell(")
-                    || line.contains("vexo_call edit_file")
-                    || line.contains("vexo_call run_shell")
-                {
-                    return RiskLevel::Mutating;
-                }
-                saw_cmd = true;
-                if classify_command(line) != RiskLevel::ReadOnly {
-                    return RiskLevel::Mutating;
-                }
-            }
-            if saw_cmd {
-                RiskLevel::ReadOnly
-            } else {
-                RiskLevel::Mutating
-            }
-        }
-        _ => {
-            if has_python_mutating_marker(&lower) {
-                RiskLevel::Mutating
-            } else {
-                RiskLevel::ReadOnly
-            }
-        }
-    }
-}
-
-fn is_code_blocked(collapsed: &str) -> bool {
-    let blocked_snippets = [
-        "shutil.rmtree(\"/\")",
-        "shutil.rmtree('/')",
-        "shutil.rmtree(\"/*\")",
-        "shutil.rmtree('/*')",
-        "/etc/shadow",
-        "/etc/gshadow",
-        "/etc/sudoers",
-        "/dev/sda",
-        "/dev/nvme",
-        "/dev/vda",
-    ];
-    blocked_snippets.iter().any(|pat| collapsed.contains(pat))
-}
-
-fn has_python_mutating_marker(lower: &str) -> bool {
-    let markers = [
-        "vexo.edit_file",
-        "vexo.run_shell",
-        "subprocess.",
-        "os.system",
-        "os.popen",
-        "os.remove",
-        "os.unlink",
-        "os.rmdir",
-        "os.rename",
-        "os.replace",
-        "os.chmod",
-        "os.chown",
-        "os.mkdir",
-        "os.makedirs",
-        "shutil.",
-        ".write_text(",
-        ".write_bytes(",
-        ".unlink(",
-        ".rmdir(",
-        ".mkdir(",
-        "mode='w'",
-        "mode=\"w\"",
-        "mode='a'",
-        "mode=\"a\"",
-        "mode='x'",
-        "mode=\"x\"",
-        "mode='w+'",
-        "mode=\"w+\"",
-        "mode='a+'",
-        "mode=\"a+\"",
-        "mode='r+'",
-        "mode=\"r+\"",
-    ];
-    if markers.iter().any(|m| lower.contains(m)) {
-        return true;
-    }
-    let mut search_from = 0usize;
-    while let Some(rel) = lower[search_from..].find("open(") {
-        let start = search_from + rel + 5;
-        let rest = &lower[start..];
-        let end = rest.find(')').unwrap_or(rest.len().min(200));
-        let args = &rest[..end];
-        for quote in ['\'', '"'] {
-            for flag in ["w", "a", "x"] {
-                if args.contains(&format!("{quote}{flag}{quote}"))
-                    || args.contains(&format!("{quote}{flag}+"))
-                {
-                    return true;
-                }
-            }
-        }
-        search_from = start;
-    }
-    false
-}
-
-pub fn needs_confirmation(risk: RiskLevel, mode: ConfirmMode) -> bool {
-    match risk {
-        RiskLevel::Blocked => false,
-        RiskLevel::ReadOnly => mode == ConfirmMode::All,
-        RiskLevel::Mutating => mode != ConfirmMode::None,
+    let ctx = GuardContext::from_env();
+    let decision = guard::classify_code(language, code, &ctx);
+    match decision.verdict {
+        Verdict::Allow => RiskLevel::ReadOnly,
+        Verdict::Confirm => RiskLevel::Mutating,
+        Verdict::Block => RiskLevel::Blocked,
     }
 }
 
@@ -188,125 +36,29 @@ pub fn classify_command(cmd: &str) -> RiskLevel {
     if trimmed.is_empty() {
         return RiskLevel::ReadOnly;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    let collapsed: String = lower.split_whitespace().collect::<Vec<_>>().join(" ");
-
-    if is_blocked(&collapsed) {
-        return RiskLevel::Blocked;
+    let ctx = GuardContext::from_env();
+    let decision = guard::classify_command(trimmed, &ctx);
+    match decision.verdict {
+        Verdict::Allow => RiskLevel::ReadOnly,
+        Verdict::Confirm => RiskLevel::Mutating,
+        Verdict::Block => RiskLevel::Blocked,
     }
+}
 
-    if has_shell_metacharacters(trimmed) {
-        return RiskLevel::Mutating;
-    }
-
-    let segments: Vec<&str> = trimmed
-        .split([';', '|', '&'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-
-    if segments.is_empty() {
-        return RiskLevel::Mutating;
-    }
-
-    if segments.iter().all(|segment| is_read_only_segment(segment)) {
-        RiskLevel::ReadOnly
-    } else {
+pub fn path_risk(path: &str) -> RiskLevel {
+    let ctx = GuardContext::from_env();
+    if guard::policy::path_requires_confirmation(path, &ctx.cwd, &ctx.home) {
         RiskLevel::Mutating
+    } else {
+        RiskLevel::ReadOnly
     }
 }
 
-fn is_blocked(collapsed: &str) -> bool {
-    if collapsed.contains(":(){ :|:& };:") {
-        return true;
-    }
-    if collapsed.contains("rm ") {
-        let tokens: Vec<&str> = collapsed.split_whitespace().collect();
-        let has_recursive = tokens
-            .iter()
-            .any(|t| *t == "-rf" || *t == "-fr" || *t == "-r" || *t == "--recursive");
-        let targets_root = tokens.iter().any(|t| {
-            let clean = t.trim_matches(|c| c == '"' || c == '\'');
-            clean == "/" || clean == "/*" || clean == "//"
-        });
-        if has_recursive && targets_root {
-            return true;
-        }
-    }
-    if collapsed.contains("mkfs") || collapsed.contains("mkswap") {
-        return true;
-    }
-    if collapsed.starts_with("dd ")
-        && (collapsed.contains(" of=/dev/sd")
-            || collapsed.contains(" of=/dev/nvme")
-            || collapsed.contains(" of=/dev/vd")
-            || collapsed.contains(" of=/dev/disk"))
-    {
-        return true;
-    }
-    if (collapsed.contains("> /dev/sd") || collapsed.contains("> /dev/nvme"))
-        && !collapsed.contains("/dev/null")
-    {
-        return true;
-    }
-    if collapsed.starts_with("chmod -r 777 /") || collapsed.contains(" chmod -r 777 /") {
-        return true;
-    }
-    if is_remote_pipe_to_shell(collapsed) {
-        return true;
-    }
-    false
-}
-
-fn is_remote_pipe_to_shell(collapsed: &str) -> bool {
-    let has_downloader = collapsed.contains("curl ") || collapsed.contains("wget ");
-    if !has_downloader {
-        return false;
-    }
-    collapsed.split('|').skip(1).any(|part| {
-        let first = part.split_whitespace().next().unwrap_or("");
-        matches!(first, "sh" | "bash" | "zsh" | "dash" | "fish" | "sudo")
-    })
-}
-
-fn has_shell_metacharacters(cmd: &str) -> bool {
-    if cmd.contains('>') || cmd.contains('<') || cmd.contains('`') || cmd.contains("$(") {
-        return true;
-    }
-    if cmd.contains("||") || cmd.contains("&&") {
-        return true;
-    }
-    false
-}
-
-fn is_read_only_segment(segment: &str) -> bool {
-    let tokens: Vec<&str> = segment.split_whitespace().collect();
-    let Some(&head) = tokens.first() else {
-        return false;
-    };
-    let bin = head.rsplit('/').next().unwrap_or(head);
-
-    if READ_ONLY_COMMANDS.contains(&bin) {
-        return true;
-    }
-
-    match bin {
-        "systemctl" => matches!(
-            tokens.get(1).copied(),
-            Some("status" | "is-active" | "is-enabled" | "list-units" | "list-unit-files" | "show")
-        ),
-        "git" => matches!(
-            tokens.get(1).copied(),
-            Some("status" | "diff" | "log" | "branch" | "rev-parse" | "show")
-        ),
-        "docker" => matches!(
-            tokens.get(1).copied(),
-            Some("ps" | "logs" | "images" | "inspect" | "version")
-        ),
-        "find" => !tokens
-            .iter()
-            .any(|t| matches!(*t, "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir")),
-        _ => false,
+pub fn needs_confirmation(risk: RiskLevel, mode: ConfirmMode) -> bool {
+    match risk {
+        RiskLevel::Blocked => false,
+        RiskLevel::ReadOnly => mode == ConfirmMode::All,
+        RiskLevel::Mutating => mode != ConfirmMode::None,
     }
 }
 
@@ -357,38 +109,52 @@ mod tests {
     }
 
     #[test]
-    fn treats_redirections_and_writes_as_mutating() {
-        assert_eq!(classify_command("cat a > b"), RiskLevel::Mutating);
-        assert_eq!(classify_command("cat $(whoami)"), RiskLevel::Mutating);
+    fn distinguishes_user_work_from_system_changes() {
+        assert_eq!(classify_command("cat a > b"), RiskLevel::ReadOnly);
+        assert_eq!(classify_command("cat $(whoami)"), RiskLevel::ReadOnly);
         assert_eq!(
             classify_command("find /tmp -name '*.tmp' -delete"),
-            RiskLevel::Mutating
+            RiskLevel::ReadOnly
         );
         assert_eq!(
             classify_command("sudo apt install nginx"),
-            RiskLevel::Mutating
+            RiskLevel::ReadOnly
         );
         assert_eq!(
             classify_command("systemctl restart nginx"),
+            RiskLevel::ReadOnly
+        );
+        assert_eq!(classify_command("rm /tmp/foo.log"), RiskLevel::ReadOnly);
+        assert_eq!(classify_command("echo x > /etc/hosts"), RiskLevel::Mutating);
+        assert_eq!(classify_command("rm -rf /etc"), RiskLevel::Mutating);
+        assert_eq!(
+            classify_command("rm -rf /home/user/Documents"),
             RiskLevel::Mutating
         );
-        assert_eq!(classify_command("rm /tmp/foo.log"), RiskLevel::Mutating);
+        assert_eq!(
+            classify_command("sudo apt purge nginx"),
+            RiskLevel::Mutating
+        );
     }
 
     #[test]
-    fn combines_model_risk_and_confirm_modes() {
+    fn rust_guard_is_authoritative_over_model_risk() {
         assert_eq!(
             evaluate_command("ls", Some(ModelRisk::Caution)),
-            RiskLevel::Mutating
+            RiskLevel::ReadOnly
         );
         assert_eq!(
             evaluate_command("ls", Some(ModelRisk::Safe)),
             RiskLevel::ReadOnly
         );
-        // Mutating cannot be downgraded by model claiming safe.
+        // Model self-reporting can never downgrade or override the guard.
         assert_eq!(
-            evaluate_command("systemctl restart nginx", Some(ModelRisk::Safe)),
+            evaluate_command("rm -rf /etc", Some(ModelRisk::Safe)),
             RiskLevel::Mutating
+        );
+        assert_eq!(
+            evaluate_code("python", "print(1+1)", Some(ModelRisk::Caution)),
+            RiskLevel::ReadOnly
         );
         assert!(!needs_confirmation(RiskLevel::ReadOnly, ConfirmMode::Auto));
         assert!(needs_confirmation(RiskLevel::Mutating, ConfirmMode::Auto));
@@ -407,7 +173,7 @@ mod tests {
         assert_eq!(classify_code("bash", "rm -rf /"), RiskLevel::Blocked);
         assert_eq!(
             classify_code("python", "print(open('/etc/shadow').read())"),
-            RiskLevel::Blocked
+            RiskLevel::Mutating
         );
         assert_eq!(
             classify_code("python", "import vexo\nprint(vexo.read_file('/tmp/a.txt'))"),
@@ -416,12 +182,34 @@ mod tests {
         assert_eq!(
             classify_code(
                 "python",
-                "import vexo\nvexo.edit_file('/tmp/a', target='x', replacement='y')"
+                "import vexo\nvexo.edit_file('/home/user/a', target='x', replacement='y')"
+            ),
+            RiskLevel::ReadOnly
+        );
+        assert_eq!(
+            classify_code(
+                "python",
+                "import vexo\nvexo.edit_file('/etc/hosts', target='x', replacement='y')"
             ),
             RiskLevel::Mutating
         );
         assert_eq!(
             classify_code("python", "open('out.txt', 'w').write('hi')"),
+            RiskLevel::ReadOnly
+        );
+        assert_eq!(
+            classify_code("python", "open('/etc/passwd', 'w').write('x')"),
+            RiskLevel::Mutating
+        );
+        assert_eq!(
+            classify_code("python", "import vexo\nvexo.run_shell('rm -rf /etc')"),
+            RiskLevel::Mutating
+        );
+        assert_eq!(
+            classify_code(
+                "python",
+                "import vexo\ncmd = 'rm -rf /etc'\nvexo.run_shell(cmd)"
+            ),
             RiskLevel::Mutating
         );
         assert_eq!(
@@ -430,11 +218,7 @@ mod tests {
         );
         assert_eq!(
             classify_code("bash", "mkdir -p /tmp/test"),
-            RiskLevel::Mutating
-        );
-        assert_eq!(
-            evaluate_code("python", "print(1+1)", Some(ModelRisk::Caution)),
-            RiskLevel::Mutating
+            RiskLevel::ReadOnly
         );
     }
 }

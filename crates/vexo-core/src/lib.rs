@@ -7,6 +7,7 @@ pub mod ctx_store;
 pub mod desktop;
 pub mod distill;
 pub mod files;
+pub mod guard;
 pub mod host_memory;
 pub mod llm;
 pub mod local_docs;

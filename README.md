@@ -56,17 +56,29 @@ Vex sits right beside the output column at adaptive dense, balanced, or mini tie
 
 ![Vex behavior and SceneFx showcase](assets/demo-vex-showcase.gif)
 
+## Local Rust command guard
+
+Before a shell command or `execute` script runs, `vexo` parses it with a pure-Rust POSIX/bash lexer and AST analyzer (`crates/vexo-core/src/guard/`). There are no model files, ONNX runtimes, Python dependencies, GPU use, or network calls in the guard.
+
+The guard normalizes quotes, backslashes, ANSI-C escapes, `${IFS}`, variables, command substitutions, `eval`, shell `-c`, `env`, and `base64`/`xxd` pipelines; tracks `cwd`; resolves `..`, globs, and symlinks; evaluates file writes, deletes, permissions, packages, services, firewall rules, databases, containers, cloud calls, git operations, and secrets; and inspects heredocs and referenced script files recursively.
+
+Auto mode only asks for confirmation on real risk: edits under `/home`, `/srv`, `/var/www`, and `/tmp`, builds, tests, installs, routine service restarts, and read-only diagnostics pass directly. Writes to protected system paths (`/etc`, `/boot`, `/usr`, `/var/lib`, `/var/log`, `/lib`, `/bin`, `/sbin`, `/root`, `/opt`, `/proc`, `/sys`, `/dev`), destructive deletes, package removal, security/account changes, database/container destruction, secret reads or transfers, remote code, unsafe scripts, and ambiguous generated code require confirmation. Catastrophic actions such as root deletion, disk formatting, fork bombs, and downloaded code piped into a shell stay hard-blocked in every mode.
+
+The guard is authoritative even when Code Mode uses `vexo.run_shell`, `vexo.edit_file`, or `vexo_call`; if the model writes a script and then runs it, the script content is inspected before execution. `ModelRisk` hints from an LLM can no longer downgrade or override the Rust verdict.
+
 ## Linux skills, `@` autocomplete, and per-skill FX
 
 Type `@` anywhere in the composer to open the autocomplete menu. Navigate with `Up`/`Down`, insert with `Enter`/`Tab`, and dismiss with `Esc`. Valid `@skill`, `@screen`, and `@window` tokens render as inline pills; emails stay plain text. Each skill plays distinct multi-phase loading and ready animations for Vex before activating.
 
-`vexo` ships 6 built-in Linux skills (`vexo skills`):
+`vexo` ships 8 built-in Linux skills (`vexo skills`):
 
 - `@systemd-ops`: unit status and logs, failed units, offline `systemd-analyze verify` and security exposure scoring, calendar validation, hardened `DynamicUser` unit generation, and boot blame.
 - `@net-debug`: network snapshots, listening sockets, DNS/HTTP/TLS checks, nftables/iptables snapshots, and WireGuard audits.
 - `@linux-rescue`: boot/kernel/unit triage, PipeWire/PulseAudio/ALSA diagnostics, storage/Btrfs health, SELinux AVC checks, Wayland session diagnostics, and recent package history.
 - `@sec-audit`: consolidated security reports, listening ports, SSH daemon checks, sysctl flags, SUID search, file permissions, and unit exposure scoring.
 - `@data`: CSV profiling, grouped aggregations, z-score anomaly detection, read-only SQLite schema inspection, safe queries, and PNG bar charts.
+- `@sql`: PostgreSQL/MySQL/SQLite schema and query helpers, guarded read-only queries, SQLite integrity and query-plan checks, and backup/migration/restore workflow guidance.
+- `@containers`: Docker/Podman container overview, health/restart/port/mount inspection, bounded logs, compose status/validation, and safe recreate guidance.
 - `@media`: media probe, trim, transcode, audio/frame extraction, 2-pass palette GIF creation, and stream concatenation.
 
 Omit `@skill` and triggers in English or Russian auto-match the right pack. Run `vexo distill --name <slug>` to promote a verified trace into a reusable skill under `~/.config/vexo/skills/`.
@@ -77,7 +89,7 @@ Omit `@skill` and triggers in English or Russian auto-match the right pack. Run 
 
 ## Code Mode (`execute`) and SQLite FTS5 Context Mode
 
-`vexo` exposes `execute` for Python (`import vexo`) and Bash (`vexo_call <method> <json>`) over an authenticated per-call Unix socket in an isolated process group. Inside one script, chain `read_file`, `edit_file`, `patch_config`, `set_contract`, `search_system`, `run_shell`, `web_search`, `web_fetch`, `ctx_ingest`, `ctx_search`, `todo`, `load_skill`, `inspect_os`, `docs_local`, `inspect_image`, `desktop_map`, `desktop_act`, and `desktop_screenshot`. Loaded skills mount automatically as `import vexo_skill`.
+`vexo` exposes `execute` for Python (`import vexo`) and Bash (`vexo_call <method> <json>`) over an authenticated per-call Unix socket in an isolated process group. Inside one script, chain `read_file`, `edit_file`, `patch_config`, `set_contract`, `search_system`, `run_shell`, `web_search`, `web_fetch`, `ctx_ingest`, `ctx_search`, `todo`, `load_skill`, `inspect_os`, `docs_local`, `inspect_image`, `desktop_map`, `desktop_act`, and `desktop_screenshot`. Loaded skills mount automatically as `import vexo_skill`. The Rust guard inspects the script before execution and re-checks bridge calls; files written by the model are analyzed before they can be executed.
 
 ```python
 import vexo
@@ -104,7 +116,7 @@ vexo.todo([
 print("VERIFY:", res["ok"], res["exit_code"])
 ```
 
-Large outputs over `4800` bytes or `110` lines from shell commands, files, web pages, search results, and `execute` scripts index into an in-memory SQLite FTS5 database (`crates/vexo-core/src/ctx_store.rs`). `vexo` returns a compact digest with error lines, head, lossless tail, and a `ctx_N` handle. Baseline instructions and tool schemas stay at `2,839` prompt tokens.
+Large outputs over `4800` bytes or `110` lines from shell commands, files, web pages, search results, and `execute` scripts index into an in-memory SQLite FTS5 database (`crates/vexo-core/src/ctx_store.rs`). `vexo` returns a compact digest with error lines, head, lossless tail, and a `ctx_N` handle. Baseline instructions and tool schemas stay under `2,900` prompt tokens.
 
 ![vexo Code Mode chain](assets/demo-code-mode.gif)
 
@@ -117,7 +129,7 @@ Large outputs over `4800` bytes or `110` lines from shell commands, files, web p
 - **Safe edits and structured configs**: `edit_file` supports exact targets, symbol lookup, line ranges, and full-file rewrites, runs pre-write syntax validation, keeps `.bak` backups, and blocks protected system paths. `config_set` updates TOML, JSON, systemd/INI, `.env`, and sysctl files while preserving comments.
 - **Rootless shadow sandbox**: pass `--shadow` to work inside a reflink (`FICLONE`), `fuse-overlayfs`, or copy sandbox. Commit changes with `--commit-shadow` or discard cleanly.
 - **Transactional `vexo undo`**: `edit_file`, `config_set`, `run_shell`, and `execute` snapshot modified files in a SQLite + SHA-256 store. `vexo undo --list` inspects sessions and steps; `vexo undo --step <id>` or `--session <id>` restores atomically.
-- **Persistent confirmation modes**: every shell command and `execute` script combines deterministic classification with model risk assessment. Destructive patterns stay blocked across all modes. Use `Ctrl+T` in the TUI or `--confirm auto|safe|turbo`.
+- **Persistent confirmation modes**: every shell command, `edit_file`/`config_set`, and `execute` script is classified by the pure-Rust guard. Auto confirms only dangerous system-changing actions, safe confirms every non-blocked action, and turbo skips prompts while hard blocks stay active. Use `Ctrl+T` in the TUI or `--confirm auto|safe|turbo`.
 - **Offline `docs_local` and live runtime introspection**: `search_system(mode="docs_local")` searches installed man pages, optional SQLite FTS5 packs (`vexo docs install systemd|linux-man|python-stdlib|all`), and the running Python stdlib via live runtime introspection (`inspect.signature`, enums, C-extension attributes, and class constants). When a Python traceback hits an unknown module or `__annotate__` error, `vexo` auto-loads matching offline runtime docs and retains them in context.
 - **Adaptive host telemetry, desktop control, and watchdog**: `os_delta` correlates failed units, journal errors, config edits, and package changes across windows (`15m`, `1h`, `boot`, `last_boot`). `@screen`/`@window` pulls an AT-SPI2 UI map capped at 50 elements and drives click, focus, type, launch, and move. Verification contracts validate completion off-context before `finish()`, and `AgentWatchdog` scales step budgets and interrupts probe loops.
 - **2-choice self-updater**: on startup `vexo` checks `maxy618/vexo` releases (cached 4 hours) and prompts with two choices: `Update now` or `Skip`.

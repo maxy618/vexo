@@ -1060,17 +1060,16 @@ async fn run_agent_loop(
                                 Some(format!("edit_file error: {err}"))
                             }
                             Ok(plan) => {
-                                let must_confirm = safety::needs_confirmation(
-                                    RiskLevel::Mutating,
-                                    active_confirm_mode,
-                                );
+                                let edit_risk = safety::path_risk(&plan.path.to_string_lossy());
+                                let must_confirm =
+                                    safety::needs_confirmation(edit_risk, active_confirm_mode);
                                 let mut decision = ConfirmDecision::Allow;
                                 if must_confirm {
                                     let _ = event_tx.send(AgentEvent::ConfirmRequired {
                                         id: step_seq,
                                         intent: intent.to_string(),
                                         command: format!("edit_file {}", plan.path.display()),
-                                        risk: RiskLevel::Mutating,
+                                        risk: edit_risk,
                                         diff_preview: Some(plan.diff_preview.clone()),
                                     });
                                     decision = wait_confirm(&mut confirm_rx, &cancel)
@@ -1231,10 +1230,9 @@ async fn run_agent_loop(
                                 Some(format!("config_set error: {err}"))
                             }
                             Ok(plan) => {
-                                let must_confirm = safety::needs_confirmation(
-                                    RiskLevel::Mutating,
-                                    active_confirm_mode,
-                                );
+                                let config_risk = safety::path_risk(&plan.path.to_string_lossy());
+                                let must_confirm =
+                                    safety::needs_confirmation(config_risk, active_confirm_mode);
                                 let mut decision = ConfirmDecision::Allow;
                                 if must_confirm {
                                     let _ = event_tx.send(AgentEvent::ConfirmRequired {
@@ -1244,7 +1242,7 @@ async fn run_agent_loop(
                                             "config_set {} [{key}]",
                                             plan.path.display()
                                         ),
-                                        risk: RiskLevel::Mutating,
+                                        risk: config_risk,
                                         diff_preview: Some(plan.diff_preview.clone()),
                                     });
                                     decision = wait_confirm(&mut confirm_rx, &cancel)
@@ -1553,6 +1551,7 @@ async fn run_agent_loop(
                                                 .zip(undo_session_id)
                                                 .map(|(s, sid)| (s, sid, step_seq)),
                                             step_seq,
+                                            true,
                                             &mut step_file_changes,
                                         )
                                         .await
@@ -1607,6 +1606,7 @@ async fn run_agent_loop(
                                         .zip(undo_session_id)
                                         .map(|(s, sid)| (s, sid, step_seq)),
                                     step_seq,
+                                    risk == RiskLevel::Mutating,
                                     &mut step_file_changes,
                                 )
                                 .await
@@ -2427,6 +2427,7 @@ async fn execute_code_mode_step(
     pending_images: &mut Vec<String>,
     undo_ctx: Option<(&UndoStore, i64, usize)>,
     step_id: usize,
+    guard_approved: bool,
     out_file_changes: &mut Vec<FileChange>,
 ) -> Option<String> {
     let _ = event_tx.send(AgentEvent::StepStarted {
@@ -2450,6 +2451,7 @@ async fn execute_code_mode_step(
         pending_images,
         undo: undo_ctx,
         step_id,
+        guard_approved,
     };
     let res = match code_mode::run_code_mode(language, code, timeout_secs, &mut mode_ctx).await {
         Ok(r) => r,

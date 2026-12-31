@@ -179,10 +179,9 @@ pub fn tool_definitions() -> Value {
                         "intent": { "type": "string" },
                         "language": { "type": "string", "enum": ["python", "bash"] },
                         "code": { "type": "string" },
-                        "risk": { "type": "string", "enum": ["safe", "caution", "dangerous"] },
                         "timeout_secs": { "type": "integer" }
                     },
-                    "required": ["intent", "language", "code", "risk"]
+                    "required": ["intent", "language", "code"]
                 }
             }
         },
@@ -196,9 +195,8 @@ pub fn tool_definitions() -> Value {
                     "properties": {
                         "intent": { "type": "string" },
                         "command": { "type": "string" },
-                        "risk": { "type": "string", "enum": ["safe", "caution", "dangerous"] }
                     },
-                    "required": ["intent", "command", "risk"]
+                    "required": ["intent", "command"]
                 }
             }
         },
