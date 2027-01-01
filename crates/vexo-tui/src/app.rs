@@ -243,7 +243,7 @@ fn active_notice_text(notice: &Option<(String, Instant)>) -> Option<String> {
 }
 
 pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<()> {
-    let mut theme = Theme::by_name(&config.theme).with_motion(config.motion);
+    let mut theme = Theme::by_name(&config.theme);
     let mut pal = theme.fx_palette();
     let model_label = short_model_name(options.model_override.as_deref().unwrap_or(&config.model));
     let (all_candidates, known_mentions) = build_at_candidates();
@@ -349,10 +349,10 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
         })?;
 
         let Some(ev) = poll_event_coalesced(&mut term, Duration::from_millis(TICK_MS))? else {
-            vex.step(dt * config.motion.speed(), pal);
+            vex.step(dt, pal);
             continue;
         };
-        vex.step(dt * config.motion.speed(), pal);
+        vex.step(dt, pal);
         let mut saved = false;
         match ev {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
@@ -361,7 +361,7 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
                         run_settings_overlay(&mut term, &config, &mut vex).await?
                     {
                         config = new_cfg;
-                        theme = Theme::by_name(&config.theme).with_motion(config.motion);
+                        theme = Theme::by_name(&config.theme);
                         pal = theme.fx_palette();
                         if config.has_required_credentials() {
                             api_key_view = None;
@@ -466,7 +466,7 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
             loop {
                 let dt = last_frame.elapsed().as_secs_f32().clamp(0.001, 0.05);
                 last_frame = Instant::now();
-                vex.step(dt * config.motion.speed(), pal);
+                vex.step(dt, pal);
                 input.status_notice = active_notice_text(&notice);
 
                 let (term_w, term_h) = InlineTerminal::terminal_size();
@@ -517,7 +517,7 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
                                 run_settings_overlay(&mut term, &config, &mut vex).await?
                             {
                                 config = new_cfg;
-                                theme = Theme::by_name(&config.theme).with_motion(config.motion);
+                                theme = Theme::by_name(&config.theme);
                                 pal = theme.fx_palette();
                                 agent_cfg = agent_config_for_turn(&config, &options);
                                 agent = InProcessAgent::new(agent_cfg.clone());
@@ -835,10 +835,7 @@ async fn run_settings_overlay(
         last_frame = Instant::now();
         state.tick = (started.elapsed().as_millis() / 40) as u64;
         state.time = vex.time;
-        vex.step(
-            dt * state.config.motion.speed(),
-            StateTheme::palette(&state.config),
-        );
+        vex.step(dt, StateTheme::palette(&state.config));
 
         let (term_w, term_h) = InlineTerminal::terminal_size();
         let h = settings_panel_height(term_w, term_h);
@@ -928,7 +925,7 @@ async fn run_update_prompt(
     loop {
         let dt = last_frame.elapsed().as_secs_f32().clamp(0.001, 0.05);
         last_frame = Instant::now();
-        vex.step(dt * theme.motion.speed(), pal);
+        vex.step(dt, pal);
 
         let mood = match &uv.result {
             Some(Ok(_)) => MascotMood::Celebrate,
@@ -1003,7 +1000,7 @@ async fn run_update_prompt(
                             _ = tokio::time::sleep(Duration::from_millis(TICK_MS)) => {
                                 let dt = last_frame.elapsed().as_secs_f32().clamp(0.001, 0.05);
                                 last_frame = Instant::now();
-                                vex.step(dt * theme.motion.speed(), pal);
+                                vex.step(dt, pal);
                                 uv.tick = (vex.time / SPINNER_DIV) as u64;
                                 uv.time = vex.time;
                                 let snap = uv.clone();
@@ -1242,7 +1239,7 @@ async fn drive_working_phase(
             let next_mood = vex.compute_working_mood(running_tool);
             vex.steer_mood(next_mood, *pal);
         }
-        vex.step(dt * config.motion.speed(), *pal);
+        vex.step(dt, *pal);
         view.tick = (vex.time / SPINNER_DIV) as u64;
         view.time = vex.time;
         view.mascot_mood = vex.mood;
@@ -1453,7 +1450,7 @@ async fn drive_working_phase(
                     if matches_action(&k, Action::OpenSettings) {
                         if let Some(new_cfg) = run_settings_overlay(term, config, vex).await? {
                             *config = new_cfg;
-                            *theme = Theme::by_name(&config.theme).with_motion(config.motion);
+                            *theme = Theme::by_name(&config.theme);
                             *pal = theme.fx_palette();
                             view.model_label = short_model_name(
                                 options.model_override.as_deref().unwrap_or(&config.model),
@@ -1715,7 +1712,7 @@ async fn animate_ending(
         let dt = last_step.elapsed().as_secs_f32().clamp(0.001, 0.05);
         last_step = Instant::now();
         vex.steer_mood(mood, pal);
-        vex.step(dt * theme.motion.speed(), pal);
+        vex.step(dt, pal);
         view.tick = (vex.time / SPINNER_DIV) as u64;
         view.time = vex.time;
         view.elapsed_ms = base_ms.saturating_add(started.elapsed().as_millis() as u64);

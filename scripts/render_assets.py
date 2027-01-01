@@ -7,6 +7,11 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
+VERSION = next(
+    line.split('"')[1]
+    for line in (ROOT / "Cargo.toml").read_text().splitlines()
+    if line.startswith("version = ")
+)
 ASSETS = ROOT / "assets"
 ASSETS.mkdir(parents=True, exist_ok=True)
 SCRATCH = Path(os.environ.get("VEXO_DEMO_DIR", str(Path("/tmp/vexo-demo"))))
@@ -273,8 +278,9 @@ def build_banner_gif():
     f_sub, _ = load_fonts(17)
 
     bd.rounded_rectangle([514, 72, 600, 100], radius=14, fill=(18, 48, 46), outline=ACCENT, width=1)
-    bw = bd.textlength("v1.1.0", font=f_badge_b)
-    bd.text((514 + (86 - bw) / 2, 79), "v1.1.0", font=f_badge_b, fill=ACCENT)
+    version_tag = f"v{VERSION}"
+    bw = bd.textlength(version_tag, font=f_badge_b)
+    bd.text((514 + (86 - bw) / 2, 79), version_tag, font=f_badge_b, fill=ACCENT)
 
     bd.text((286, 132), "Minimal inline Linux terminal assistant in Rust", font=f_sub, fill=(196, 208, 224))
 
@@ -1442,7 +1448,7 @@ def main():
     render_task_gifs(use_stubs=use_stubs)
     build_comparison_svgs(use_stubs=use_stubs)
     print(
-        f"Rendered v1.1.0 banner, GIFs, and 4 comparison SVGs (stubs={use_stubs})"
+        f"Rendered v{VERSION} banner, GIFs, and 4 comparison SVGs (stubs={use_stubs})"
     )
 
 

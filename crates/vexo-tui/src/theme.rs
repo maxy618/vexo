@@ -1,5 +1,4 @@
 use ratatui::style::{Color, Modifier, Style};
-use vexo_core::config::MotionMode;
 use vexo_protocol::{ConfirmMode, EffortLevel, ToolBadge};
 
 pub const THEME_NAMES: &[&str] = &[
@@ -53,7 +52,6 @@ pub struct Theme {
     pub confirm_cancel_fg: Color,
     pub confirm_cancel_bg: Color,
     pub popup_selected_bg: Color,
-    pub motion: MotionMode,
 }
 
 impl Theme {
@@ -101,7 +99,6 @@ impl Theme {
             confirm_cancel_fg: Color::Rgb(255, 236, 240),
             confirm_cancel_bg: Color::Rgb(122, 32, 48),
             popup_selected_bg: Color::Rgb(22, 46, 72),
-            motion: MotionMode::Full,
         }
     }
 
@@ -145,7 +142,6 @@ impl Theme {
             confirm_cancel_fg: Color::Rgb(255, 236, 239),
             confirm_cancel_bg: Color::Rgb(98, 46, 54),
             popup_selected_bg: Color::Rgb(52, 64, 88),
-            motion: MotionMode::Full,
         }
     }
 
@@ -189,7 +185,6 @@ impl Theme {
             confirm_cancel_fg: Color::Rgb(255, 235, 242),
             confirm_cancel_bg: Color::Rgb(110, 36, 54),
             popup_selected_bg: Color::Rgb(48, 56, 86),
-            motion: MotionMode::Full,
         }
     }
 
@@ -233,7 +228,6 @@ impl Theme {
             confirm_cancel_fg: Color::Rgb(255, 238, 244),
             confirm_cancel_bg: Color::Rgb(110, 44, 64),
             popup_selected_bg: Color::Rgb(58, 60, 82),
-            motion: MotionMode::Full,
         }
     }
 
@@ -277,7 +271,6 @@ impl Theme {
             confirm_cancel_fg: Color::Rgb(255, 238, 228),
             confirm_cancel_bg: Color::Rgb(116, 42, 34),
             popup_selected_bg: Color::Rgb(60, 56, 54),
-            motion: MotionMode::Full,
         }
     }
 
@@ -321,7 +314,6 @@ impl Theme {
             confirm_cancel_fg: Color::Rgb(255, 255, 255),
             confirm_cancel_bg: Color::Rgb(88, 88, 88),
             popup_selected_bg: Color::Rgb(52, 52, 52),
-            motion: MotionMode::Full,
         }
     }
 
@@ -334,17 +326,6 @@ impl Theme {
             "monochrome" | "mono" => Self::monochrome(),
             _ => Self::aurora(),
         }
-    }
-
-    pub const fn with_motion(mut self, motion: MotionMode) -> Self {
-        self.motion = motion;
-        self
-    }
-
-    /// Effective animation clock for UI effects. `Calm` runs at reduced
-    /// speed and `Off` freezes all motion at time zero.
-    pub fn clock(self, time: f32) -> f32 {
-        time * self.motion.speed()
     }
 
     pub fn name(self) -> &'static str {
@@ -625,20 +606,5 @@ mod tests {
         }
         assert_eq!(accents.len(), 6, "each theme should have a distinct accent");
         assert_eq!(Theme::by_name("unknown").name(), "aurora");
-    }
-
-    #[test]
-    fn with_motion_preserves_palette() {
-        let full = Theme::by_name("nord");
-        let calm = full.with_motion(vexo_core::config::MotionMode::Off);
-        assert_eq!(full.motion, vexo_core::config::MotionMode::Full);
-        assert_eq!(calm.motion, vexo_core::config::MotionMode::Off);
-        assert_eq!(calm.name(), full.name());
-        assert_eq!(calm.accent, full.accent);
-        assert_eq!(calm.input_bg, full.input_bg);
-        assert_eq!(calm.clock(4.0), 0.0);
-        let calm = full.with_motion(vexo_core::config::MotionMode::Calm);
-        assert!(calm.clock(4.0) < 4.0);
-        assert!(calm.clock(4.0) > 0.0);
     }
 }

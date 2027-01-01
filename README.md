@@ -6,7 +6,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/maxy618/vexo/ci.yml?branch=main&label=ci)](https://github.com/maxy618/vexo/actions)
 [![License](https://img.shields.io/badge/license-PolyForm_Noncommercial_1.0.0-8b949e)](LICENSE)
 
-Minimal inline Linux terminal assistant in Rust for small, local, and frontier models. `vexo` runs Code Mode (`execute`) over a per-call Unix socket, indexes large outputs in SQLite FTS5 Context Mode, queries live local Python runtimes and man pages offline, and ships as an `8.0 MiB` static binary.
+Minimal inline Linux terminal assistant in Rust for small, local, and frontier models. `vexo` runs Code Mode (`execute`) over a per-call Unix socket, indexes large outputs in SQLite FTS5 Context Mode, queries live local Python runtimes and man pages offline, and ships as an `8.2 MiB` static binary.
 
 ## Install
 
@@ -29,7 +29,7 @@ export OPENROUTER_API_KEY="sk-or-v1-..."
 vexo
 ```
 
-Run `vexo settings` (or press `Ctrl+P` in the TUI) to switch providers, models, reasoning effort, safety mode, theme, motion level, vision, search provider, and step budget. On first launch `vexo` writes `~/.config/vexo/config.toml` with `0600` permissions.
+Run `vexo settings` (or press `Ctrl+P` in the TUI) to switch providers, models, reasoning effort, safety mode, theme, vision, search provider, and step budget. On first launch `vexo` writes `~/.config/vexo/config.toml` with `0600` permissions.
 
 `vexo` supports 16 providers out of the box: OpenRouter, Google Gemini, Anthropic, OpenAI, DeepSeek, Groq, xAI, Mistral, Together AI, Fireworks AI, DeepInfra, Cerebras, Ollama, LM Studio, vLLM, and custom OpenAI-compatible endpoints. Local endpoints skip API key entry.
 
@@ -46,7 +46,7 @@ vexo --provider ollama -m qwen3:8b
 
 When a run finishes, `vexo` emits a structured summary card with changed files, diff preview stats, `vexo undo` session ID, and trace ID, then opens an in-place scrollable follow-up chat that keeps multi-turn context until you press `Esc` or `Ctrl+C` on an empty prompt. Press `Enter` once during a run to queue a message, or twice on an empty input to interrupt and steer. Press `Ctrl+O` for the bounded, scrollable X-Ray inspector.
 
-Motion is part of the theme system: focus rails breathe, composer wells carry a subtle aurora wash, separators flow, confirmation diffs get tinted `+`/`-` surfaces, and completed steps ripple into place. Set `Motion` in `vexo settings` (`Ctrl+P`) to `full`, `calm`, or `off`; `off` freezes every animated surface and Vex itself while keeping static focus accents readable.
+Focus rails breathe, composer wells carry a subtle aurora wash, separators flow, confirmation diffs get tinted `+`/`-` surfaces, and completed steps ripple into place. The living shell stays lightweight and blends into the transparent terminal canvas across every theme. The idle composer stays clean: skills live behind the `@` autocomplete instead of a permanent chip strip.
 
 Confirmation cards render below the last chronological steps with `Left`/`Right` selection across `✓ Yes`, `◆ Guide`, and `✗ Cancel`. `Guide` opens an inline input for instructions before retrying. All 6 themes (`aurora`, `nord`, `tokyo-night`, `catppuccin`, `gruvbox`, `monochrome`) style the TUI and match Vex live.
 
@@ -148,9 +148,23 @@ Large outputs over `4800` bytes or `110` lines from shell commands, files, web p
 
 ![vexo vs OpenCode architecture](assets/compare-architecture.svg)
 
-## Live Benchmarks: vexo v1.1.0 vs OpenCode v2.6.7
+## Local benchmarks (v1.3.0, release build)
 
-Measured live on `nvidia/nemotron-3.5-super-vl:free` via OpenRouter across identical sandboxes, natural user prompts, and strict deterministic verifiers.
+Measured on an x86_64 Linux workstation with `--release` builds:
+
+| Path | Latency |
+| --- | --- |
+| Pure-Rust command guard, simple shell command | `5.3 µs/command` |
+| Pure-Rust command guard, obfuscated compound shell | `10.6 µs/command` |
+| Pure-Rust command guard, Python Code Mode check | `13.0 µs/check` |
+| Inline TUI render, idle composer (`100×12`) | `61.9 µs/frame` |
+| Inline TUI render, working steps (`100×12`) | `50.1 µs/frame` |
+
+Release binary: `8.2 MiB` static x86_64 build.
+
+## Live Benchmarks: vexo v1.1.0 vs OpenCode v2.6.7 (historical baseline)
+
+This 10-task head-to-head run was measured live on `nvidia/nemotron-3.5-super-vl:free` via OpenRouter across identical sandboxes, natural user prompts, and strict deterministic verifiers. It is kept as the measured baseline; v1.3.0 keeps the same agent core, context mode, guard, and skills while upgrading the inline TUI.
 
 ![vexo v1.1.0 vs OpenCode v2.6.7 head-to-head](assets/compare-head-to-head.svg)
 

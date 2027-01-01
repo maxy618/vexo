@@ -1,13 +1,11 @@
 //! Small, dependency-free motion primitives for the inline TUI.
 //!
 //! Every helper is a pure function of the view time/theme and writes only
-//! inside the supplied buffer bounds. `MotionMode::Off` always degrades to a
-//! static, readable style.
+//! inside the supplied buffer bounds.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
-use vexo_core::config::MotionMode;
 use vexo_fx::{FxPalette, MascotMood, Rgba, shaders::rail_style_on};
 
 use crate::text::truncate_width;
@@ -15,15 +13,7 @@ use crate::theme::Theme;
 
 const WHITE: Color = Color::Rgb(255, 255, 255);
 
-pub fn scale(theme: Theme) -> f32 {
-    match theme.motion {
-        MotionMode::Full => 1.0,
-        MotionMode::Calm => 0.55,
-        MotionMode::Off => 0.0,
-    }
-}
-
-/// 0..1 breathing wave; returns a neutral 0.5 when motion is off.
+/// 0..1 breathing wave.
 pub fn pulse(time: f32, speed: f32, phase: f32) -> f32 {
     let v = 0.5 + 0.5 * (time * speed + phase).sin();
     v.clamp(0.0, 1.0)
@@ -49,7 +39,8 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
     }
 }
 
-/// Brighten `base` toward `glow` with a breathing wave. Off returns `base`.
+/// Brighten `base` toward `glow` with a breathing wave.
+#[allow(clippy::too_many_arguments)]
 pub fn pulse_color(
     base: Color,
     glow: Color,
@@ -57,29 +48,29 @@ pub fn pulse_color(
     speed: f32,
     phase: f32,
     strength: f32,
-    theme: Theme,
+    _theme: Theme,
 ) -> Color {
-    let s = scale(theme);
-    if s <= 0.0 {
-        return base;
-    }
     let wave = pulse(time, speed, phase);
-    mix(base, glow, (0.18 + 0.4 * wave) * strength * s)
+    mix(base, glow, (0.18 + 0.4 * wave) * strength)
 }
 
 /// Background used for selected rows/cards: the base token with a subtle
 /// moving accent tint.
-pub fn selection_glow_bg(base: Color, accent: Color, time: f32, phase: f32, theme: Theme) -> Color {
-    let s = scale(theme);
-    if s <= 0.0 || base == Color::Reset {
+pub fn selection_glow_bg(
+    base: Color,
+    accent: Color,
+    time: f32,
+    phase: f32,
+    _theme: Theme,
+) -> Color {
+    if base == Color::Reset {
         return base;
     }
     let wave = pulse(time, 2.1, phase);
-    mix(base, accent, (0.055 + 0.085 * wave) * s)
+    mix(base, accent, 0.055 + 0.085 * wave)
 }
 
-/// Hairline separator with a moving highlight. Uses the plain border color
-/// when motion is off.
+/// Hairline separator with a moving highlight.
 pub fn paint_aurora_hairline(
     buf: &mut Buffer,
     x0: u16,
@@ -93,34 +84,21 @@ pub fn paint_aurora_hairline(
         return;
     }
     let area = buf.area;
-    let s = scale(theme);
     let width_f = width as f32;
-    let head = if s > 0.0 {
-        ((time * 0.42) % 1.0) * (width_f + 8.0) - 4.0
-    } else {
-        -100.0
-    };
-    let head2 = if s > 0.0 {
-        (((time * 0.27) + 0.48) % 1.0) * (width_f + 8.0) - 4.0
-    } else {
-        -100.0
-    };
+    let head = ((time * 0.42) % 1.0) * (width_f + 8.0) - 4.0;
+    let head2 = (((time * 0.27) + 0.48) % 1.0) * (width_f + 8.0) - 4.0;
     for dx in 0..width {
         let x = x0.saturating_add(dx);
         if x < area.x || x >= area.x + area.width {
             continue;
         }
-        let fg = if s <= 0.0 {
-            theme.border_dim
-        } else {
-            let t = dx as f32 / width_f.max(1.0);
-            let base = theme.border_dim;
-            let wave1 = (-((dx as f32 - head).powi(2)) / 10.0).exp();
-            let wave2 = (-((dx as f32 - head2).powi(2)) / 18.0).exp();
-            let tint = pal.accent.lerp(pal.find, t);
-            let amount = (0.12 + 0.64 * wave1 + 0.3 * wave2) * s;
-            mix(base, tint.to_color(), amount.clamp(0.0, 0.85))
-        };
+        let t = dx as f32 / width_f.max(1.0);
+        let base = theme.border_dim;
+        let wave1 = (-((dx as f32 - head).powi(2)) / 10.0).exp();
+        let wave2 = (-((dx as f32 - head2).powi(2)) / 18.0).exp();
+        let tint = pal.accent.lerp(pal.find, t);
+        let amount = 0.12 + 0.64 * wave1 + 0.3 * wave2;
+        let fg = mix(base, tint.to_color(), amount.clamp(0.0, 0.85));
         buf[(x, y)]
             .set_symbol("─")
             .set_style(Style::default().fg(fg).bg(theme.bg));
@@ -131,8 +109,7 @@ pub fn paint_aurora_hairline(
 /// whose current background is exactly `theme.input_bg` are tinted, so
 /// pills, text colors and transparency stay untouched.
 pub fn apply_surface_wash(buf: &mut Buffer, rect: Rect, time: f32, pal: FxPalette, theme: Theme) {
-    let s = scale(theme);
-    if s <= 0.0 || theme.input_bg == Color::Reset {
+    if theme.input_bg == Color::Reset {
         return;
     }
     let area = buf.area;
@@ -151,7 +128,7 @@ pub fn apply_surface_wash(buf: &mut Buffer, rect: Rect, time: f32, pal: FxPalett
             let band = (phase.sin() * 0.5 + 0.5).powi(2);
             let hue_mix = (x as f32 * 0.08 + time * 0.55).sin() * 0.5 + 0.5;
             let tint = pal.accent.lerp(pal.web, hue_mix.clamp(0.0, 1.0)).to_color();
-            let amount = (0.04 + 0.12 * band) * s;
+            let amount = 0.04 + 0.12 * band;
             cell.set_bg(mix(theme.input_bg, tint, amount));
         }
     }
@@ -162,7 +139,7 @@ pub fn rail_glyph(active: bool) -> &'static str {
 }
 
 /// Style for an inline rail cell. Active rows get a brighter breathing
-/// accent; off mode stays frozen on a static accent tint.
+/// accent.
 pub fn rail_style(
     row: u16,
     total: u16,
@@ -172,18 +149,6 @@ pub fn rail_style(
     pal: FxPalette,
     theme: Theme,
 ) -> Style {
-    if scale(theme) <= 0.0 {
-        let fg = if active {
-            mix(theme.accent, theme.rail_dim, 0.25)
-        } else {
-            theme.rail_dim
-        };
-        let mut st = Style::default().fg(fg).bg(theme.bg);
-        if active {
-            st = st.add_modifier(Modifier::BOLD);
-        }
-        return st;
-    }
     let base = rail_style_on(row, total, time, mood, pal, theme.bg);
     if !active {
         return base;
@@ -243,7 +208,6 @@ pub fn paint_diff_row(
         return;
     }
     let area = buf.area;
-    let s = scale(theme);
     let base_bg = if add {
         theme.diff_add_bg
     } else {
@@ -255,8 +219,8 @@ pub fn paint_diff_row(
     } else {
         pal.error.to_color()
     };
-    let wave = if s > 0.0 { pulse(time, 2.4, 0.0) } else { 0.5 };
-    let bright_fg = mix(base_fg, pal_fg, (0.35 + 0.2 * wave) * s);
+    let wave = pulse(time, 2.4, 0.0);
+    let bright_fg = mix(base_fg, pal_fg, 0.35 + 0.2 * wave);
     let rail_fg = pulse_color(pal_fg, WHITE, time, 2.4, 0.0, 0.6, theme);
 
     let end = x0.saturating_add(width);
@@ -306,7 +270,6 @@ mod tests {
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
     use ratatui::style::{Color, Modifier, Style};
-    use vexo_core::config::MotionMode;
     use vexo_fx::MascotMood;
 
     use super::*;
@@ -343,18 +306,17 @@ mod tests {
     }
 
     #[test]
-    fn off_mode_helpers_are_static() {
-        let theme = Theme::dark().with_motion(MotionMode::Off);
+    fn motion_helpers_are_always_live() {
+        let theme = Theme::dark();
         let pal = theme.fx_palette();
         let base = theme.popup_selected_bg;
         let a = selection_glow_bg(base, theme.accent, 0.0, 0.0, theme);
         let b = selection_glow_bg(base, theme.accent, 8.0, 0.0, theme);
-        assert_eq!(a, base);
-        assert_eq!(b, base);
+        assert_ne!(a, base);
+        assert_ne!(a, b);
         let p0 = pulse_color(theme.accent, WHITE, 0.0, 2.0, 0.0, 1.0, theme);
         let p1 = pulse_color(theme.accent, WHITE, 4.0, 2.0, 0.0, 1.0, theme);
-        assert_eq!(p0, theme.accent);
-        assert_eq!(p1, theme.accent);
+        assert_ne!(p0, p1);
 
         let mut buf = Buffer::empty(Rect::new(0, 0, 20, 1));
         paint_aurora_hairline(&mut buf, 0, 0, 20, 0.0, pal, theme);
@@ -362,8 +324,8 @@ mod tests {
         let mut buf2 = Buffer::empty(Rect::new(0, 0, 20, 1));
         paint_aurora_hairline(&mut buf2, 0, 0, 20, 5.0, pal, theme);
         let second: Vec<_> = (0..20).map(|x| buf2[(x, 0)].fg).collect();
-        assert_eq!(first, second);
-        assert!(first.iter().all(|c| *c == theme.border_dim));
+        assert_ne!(first, second);
+        assert!(first.iter().all(|c| *c != theme.border_dim));
         assert!(text_of(&buf).chars().all(|c| c == '─'));
 
         let mut wash = Buffer::empty(Rect::new(0, 0, 8, 1));
@@ -371,7 +333,7 @@ mod tests {
             wash[(x, 0)].set_bg(theme.input_bg);
         }
         apply_surface_wash(&mut wash, Rect::new(0, 0, 8, 1), 2.0, pal, theme);
-        assert!((0..8).all(|x| wash[(x, 0)].bg == theme.input_bg));
+        assert!((0..8).any(|x| wash[(x, 0)].bg != theme.input_bg));
     }
 
     #[test]
@@ -426,14 +388,12 @@ mod tests {
     }
 
     #[test]
-    fn active_rail_uses_focus_glyph_and_off_mode_has_no_glow() {
+    fn active_rail_uses_focus_glyph_and_breathing_glow() {
         let full = Theme::dark();
-        let off = Theme::dark().with_motion(MotionMode::Off);
         let pal = full.fx_palette();
         assert_eq!(rail_glyph(true), "┃▎");
         assert_eq!(rail_glyph(false), "┃ ");
         let mut a = Buffer::empty(Rect::new(0, 0, 4, 1));
-        let mut b = Buffer::empty(Rect::new(0, 0, 4, 1));
         paint_rail(
             &mut a,
             0,
@@ -446,25 +406,12 @@ mod tests {
             pal,
             full,
         );
-        paint_rail(
-            &mut b,
-            0,
-            0,
-            0,
-            4,
-            0.6,
-            true,
-            MascotMood::Thinking,
-            pal,
-            off,
-        );
         assert_eq!(a[(0, 0)].symbol(), "┃");
         assert_eq!(a[(1, 0)].symbol(), "▎");
         assert!(a[(0, 0)].style().add_modifier.contains(Modifier::BOLD));
-        let off_t0 = rail_style(0, 4, 0.0, true, MascotMood::Thinking, pal, off);
-        let off_t9 = rail_style(0, 4, 9.0, true, MascotMood::Thinking, pal, off);
-        assert_eq!(off_t0.fg, off_t9.fg);
-        assert_eq!(off_t0.fg, Some(mix(off.accent, off.rail_dim, 0.25)));
+        let t0 = rail_style(0, 4, 0.0, true, MascotMood::Thinking, pal, full);
+        let t9 = rail_style(0, 4, 9.0, true, MascotMood::Thinking, pal, full);
+        assert_ne!(t0.fg, t9.fg);
     }
 
     #[test]

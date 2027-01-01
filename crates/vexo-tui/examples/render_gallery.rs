@@ -14,7 +14,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 use ratatui::widgets::{Paragraph, Widget};
 use serde_json::{Map, Value, json};
-use vexo_core::config::{Config, MotionMode};
+use vexo_core::config::Config;
 use vexo_fx::{ConfirmBias, MascotMood, MicroBehavior, VexEngine};
 use vexo_protocol::{
     ConfirmMode, EffortLevel, FileChange, RiskLevel, SummaryCard, TodoItem, TodoStatus, ToolBadge,
@@ -226,6 +226,15 @@ fn narrow_snapshot(theme: Theme) -> Value {
     let layout = compute_input_layout(w, h, "", 0);
     let view = base_input(w, h, theme);
     let mut vex = make_vex(theme, MascotMood::Idle, Some(MicroBehavior::WinkGreetRight));
+    render_snapshot(w, layout.height, |area, buf| {
+        render_input(area, buf, &view, &mut vex, theme);
+    })
+}
+
+fn tier_idle_snapshot(theme: Theme, w: u16, h: u16, behavior: MicroBehavior) -> Value {
+    let layout = compute_input_layout(w, h, "", 0);
+    let view = base_input(w, h, theme);
+    let mut vex = make_vex(theme, MascotMood::Idle, Some(behavior));
     render_snapshot(w, layout.height, |area, buf| {
         render_input(area, buf, &view, &mut vex, theme);
     })
@@ -450,12 +459,11 @@ fn settings_snapshot(theme: Theme) -> Value {
         effort: EffortLevel::Medium,
         confirm_mode: ConfirmMode::Auto,
         theme: theme.name().to_string(),
-        motion: theme.motion,
         ..Default::default()
     };
     cfg.set_active_api_key(Some("sk-or-v1-demo-key-for-preview".to_string()));
     let mut state = SettingsState::new(cfg);
-    state.list_selected = 6; // Motion row, right below Theme
+    state.list_selected = 5; // Theme row
     state.time = 1.6;
     state.tick = 12;
     let mut vex = make_vex(
@@ -712,7 +720,6 @@ fn settings_provider_snapshot(theme: Theme) -> Value {
         provider: "openrouter".to_string(),
         model: "nemotron-3.5-super-vl".to_string(),
         theme: theme.name().to_string(),
-        motion: theme.motion,
         ..Default::default()
     };
     let mut state = SettingsState::new(cfg);
@@ -737,7 +744,6 @@ fn settings_edit_snapshot(theme: Theme) -> Value {
         provider: "openrouter".to_string(),
         model: "nemotron-3.5-super-vl".to_string(),
         theme: theme.name().to_string(),
-        motion: theme.motion,
         ..Default::default()
     };
     cfg.set_active_api_key(Some("sk-or-v1-demo-key-for-preview".to_string()));
@@ -765,8 +771,8 @@ fn update_state_snapshot(
     let (w, h) = (100u16, 16u16);
     let uv = UpdateView {
         info: UpdateInfo {
-            current: "1.2.0".to_string(),
-            latest: "1.3.0".to_string(),
+            current: "1.3.0".to_string(),
+            latest: "1.4.0".to_string(),
             release_url: "https://github.com/maxy618/vexo/releases/tag/v1.3.0".to_string(),
             asset_url: None,
             checksums_url: None,
@@ -820,11 +826,22 @@ fn main() {
         snapshots.insert(name.to_string(), value);
     };
     let theme = Theme::dark();
-    let off = theme.with_motion(MotionMode::Off);
 
     add("idle_input", idle_snapshot(theme));
     add("at_popup", popup_snapshot(theme));
     add("narrow_idle", narrow_snapshot(theme));
+    add(
+        "mascot_compact",
+        tier_idle_snapshot(theme, 76, 16, MicroBehavior::CuriousTiltLeft),
+    );
+    add(
+        "mascot_mini",
+        tier_idle_snapshot(theme, 56, 12, MicroBehavior::WinkGreetRight),
+    );
+    add(
+        "mascot_hidden",
+        tier_idle_snapshot(theme, 40, 10, MicroBehavior::DoubleBlinkCalm),
+    );
     add("thinking", thinking_snapshot(theme));
     add("working_steps", working_snapshot(theme));
     add(
@@ -860,7 +877,6 @@ fn main() {
     add("summary_done", done_summary_snapshot(theme));
     add("summary_session", session_summary_snapshot(theme));
     add("summary_error", error_summary_snapshot());
-    add("motion_off_working", working_snapshot(off));
 
     for name in [
         "aurora",

@@ -96,7 +96,6 @@ def main():
                 "working_steps",
                 "working_composer_popup",
                 "inspector",
-                "motion_off_working",
                 "narrow_working",
                 "confirm",
                 "confirm_guide",
@@ -135,6 +134,20 @@ def main():
             (name, images[f"theme_{name}"])
             for name in ["aurora", "nord", "tokyo-night", "catppuccin", "gruvbox", "monochrome"]
             if f"theme_{name}" in images
+        ],
+        2,
+    )
+    make_sheet(
+        "mascots",
+        [
+            (label, images[key])
+            for label, key in [
+                ("Full · 100x24", "idle_input"),
+                ("Compact · 76x16", "mascot_compact"),
+                ("Mini · 56x12", "mascot_mini"),
+                ("Hidden · 40x10", "mascot_hidden"),
+            ]
+            if key in images
         ],
         2,
     )

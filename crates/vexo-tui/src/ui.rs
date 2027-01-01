@@ -925,57 +925,6 @@ fn draw_idle_context_row(
     }
 }
 
-fn draw_idle_skills_row(
-    buf: &mut Buffer,
-    x0: u16,
-    y: u16,
-    width: u16,
-    known_mentions: &[String],
-    theme: Theme,
-) {
-    if known_mentions.is_empty() || width < 12 {
-        return;
-    }
-    let max_x = x0.saturating_add(width);
-    let mut cx = x0;
-    let lbl = "skills";
-    let lw = str_width(lbl) as u16;
-    if lw + 12 > width {
-        return;
-    }
-    buf.set_stringn(
-        cx,
-        y,
-        lbl,
-        lw as usize,
-        Style::default()
-            .fg(theme.dim)
-            .bg(theme.bg)
-            .add_modifier(Modifier::ITALIC),
-    );
-    cx += lw;
-    // Only show real built-in skills (skip desktop attach pseudo-mentions like @screen/@window).
-    for mention in known_mentions {
-        let slug = mention.trim_start_matches('@');
-        if matches!(slug, "screen" | "window" | "add") {
-            continue;
-        }
-        let chip = format!(" @{slug} ");
-        let cw = str_width(&chip) as u16;
-        if cx + 1 + cw > max_x {
-            break;
-        }
-        buf.set_stringn(
-            cx + 1,
-            y,
-            &chip,
-            cw as usize,
-            theme.mention_pill_style(slug),
-        );
-        cx += 1 + cw;
-    }
-}
-
 #[derive(Debug, Clone)]
 enum ChatRow {
     Step {
@@ -1008,7 +957,7 @@ fn compute_input_geometry_with_max_h(
             MascotTier::Mini => 7,
             MascotTier::Hidden => 7,
         };
-        let height = desired.clamp(6, max_h);
+        let height = desired.min(max_h).max(1);
         let input_row = height.saturating_sub(2);
         let chat_rows = input_row.saturating_sub(2);
         let inner_w = content_w.saturating_sub(7).max(8) as usize;
@@ -1245,14 +1194,17 @@ pub fn render_input(
     vex: &mut VexEngine,
     theme: Theme,
 ) -> u16 {
+    if area.width == 0 || area.height == 0 {
+        return 0;
+    }
     let pal = theme.fx_palette();
-    let time = theme.clock(view.time);
+    let time = view.time;
     let has_body = view.is_followup
         || view.total_turns > 0
         || !view.last_steps.is_empty()
         || !view.last_answer.is_empty();
     let popup_items = view.popup.items.len().min(4) as u16;
-    let alloc_h = area.height.max(3);
+    let alloc_h = area.height.max(1);
     let g = compute_input_geometry_with_max_h(
         area.width,
         alloc_h,
@@ -1515,7 +1467,7 @@ pub fn render_input(
             theme,
         );
     } else {
-        // Fresh start (0 turns): structured grounded composer strip + context/skills + optional @ popup.
+        // Fresh start (0 turns): structured grounded composer strip + context + optional @ popup.
         let inner_w = cw.saturating_sub(6).max(8) as usize;
         let wrapped = wrap_with_cursor(&view.text, view.cursor, inner_w);
         let popup_take = g.popup_rows;
@@ -1683,11 +1635,11 @@ pub fn render_input(
                 theme,
             );
         } else {
-            // Grounded idle context and real Linux skill chips below the composer strip when height allows.
+            // Grounded idle context below the composer strip when height allows.
             let after_strip = input_row + strip_rows;
             if h >= 12 {
                 let sep_y = area.y + after_strip;
-                if sep_y + 3 < area.y + h {
+                if sep_y + 1 < area.y + h {
                     paint_hairline(buf, cx0, sep_y, cw, time, theme);
                 }
                 let footer_sep_y = area.y + h.saturating_sub(2);
@@ -1695,12 +1647,8 @@ pub fn render_input(
                     paint_hairline(buf, cx0, footer_sep_y, cw, time, theme);
                 }
                 let ctx_y = sep_y + 2;
-                let skills_y = sep_y + 4;
                 if ctx_y < footer_sep_y {
                     draw_idle_context_row(buf, cx0, ctx_y, cw, view, theme);
-                }
-                if skills_y < footer_sep_y {
-                    draw_idle_skills_row(buf, cx0, skills_y, cw, &view.known_mentions, theme);
                 }
             } else if h >= 8 {
                 let sep1 = after_strip;
@@ -1713,10 +1661,7 @@ pub fn render_input(
                 }
                 let row_a = area.y + sep1 + 1;
                 if row_a < footer_sep_y {
-                    draw_idle_skills_row(buf, cx0, row_a, cw, &view.known_mentions, theme);
-                }
-                if row_a + 1 < footer_sep_y {
-                    draw_idle_context_row(buf, cx0, row_a + 1, cw, view, theme);
+                    draw_idle_context_row(buf, cx0, row_a, cw, view, theme);
                 }
             } else if h >= 5 {
                 paint_hairline(buf, cx0, area.y + h - 2, cw, time, theme);
@@ -1752,6 +1697,9 @@ pub fn render_update(
     theme: Theme,
 ) -> u16 {
     let pal = theme.fx_palette();
+    if area.width == 0 || area.height == 0 {
+        return 0;
+    }
     let (left, right, tier) = stage_layout(area);
     let u = &view.update;
     let base_h: u16 = if u.installing || u.result.is_some() {
@@ -1759,16 +1707,17 @@ pub fn render_update(
     } else {
         3
     };
-    let h = match tier {
-        MascotTier::Full => 12.min(area.height.max(base_h)),
-        MascotTier::Compact => 8.min(area.height.max(base_h)),
-        MascotTier::Mini => 5.min(area.height.max(base_h)),
-        MascotTier::Hidden => base_h.min(area.height.max(3)),
+    let desired_h = match tier {
+        MascotTier::Full => 12,
+        MascotTier::Compact => 8,
+        MascotTier::Mini => 5,
+        MascotTier::Hidden => base_h,
     };
+    let h = desired_h.min(area.height.max(1));
     let cw = left.width as usize;
 
     let stops = brand_stops(pal);
-    let time = theme.clock(u.time);
+    let time = u.time;
     aurora_text(buf, (area.x, area.y), "◆ vexo", 6, stops, time, true);
     buf.set_stringn(
         area.x + 8,
@@ -1783,6 +1732,10 @@ pub fn render_update(
             .bg(theme.bg)
             .add_modifier(Modifier::BOLD),
     );
+
+    if h <= 1 {
+        return h;
+    }
 
     if let Some(res) = &u.result {
         let (icon, msg, color) = match res {
@@ -1902,9 +1855,12 @@ pub fn render_api_key(
     theme: Theme,
 ) -> u16 {
     let pal = theme.fx_palette();
-    let time = theme.clock(view.time);
+    if area.width == 0 || area.height == 0 {
+        return 0;
+    }
+    let time = view.time;
     let (left, right, tier) = stage_layout(area);
-    let h = api_key_height(area.width, area.height.saturating_add(1)).min(area.height.max(4));
+    let h = api_key_height(area.width, area.height.saturating_add(1)).min(area.height.max(1));
     let cx0 = area.x + left.x;
     let cw = (left.width as usize).min(area.width.saturating_sub(left.x) as usize);
 
@@ -1925,6 +1881,10 @@ pub fn render_api_key(
             .bg(theme.bg)
             .add_modifier(Modifier::BOLD),
     );
+
+    if h <= 1 {
+        return h;
+    }
 
     let well_y = area.y + 1;
     if cw > 2 {
@@ -2000,23 +1960,25 @@ pub fn render_api_key(
         theme,
     );
 
-    if let Some(err) = &view.error {
-        buf.set_stringn(
-            cx0 + 2,
-            area.y + 2,
-            truncate_width(err, cw.saturating_sub(4)),
-            cw.saturating_sub(4),
-            Style::default().fg(theme.error).bg(theme.bg),
-        );
-    } else {
-        draw_footer_hints(
-            buf,
-            cx0 + 2,
-            area.y + 2,
-            API_KEY_FOOTER,
-            cw.saturating_sub(4),
-            theme,
-        );
+    if h >= 3 {
+        if let Some(err) = &view.error {
+            buf.set_stringn(
+                cx0 + 2,
+                area.y + 2,
+                truncate_width(err, cw.saturating_sub(4)),
+                cw.saturating_sub(4),
+                Style::default().fg(theme.error).bg(theme.bg),
+            );
+        } else {
+            draw_footer_hints(
+                buf,
+                cx0 + 2,
+                area.y + 2,
+                API_KEY_FOOTER,
+                cw.saturating_sub(4),
+                theme,
+            );
+        }
     }
 
     if let Some(mut stage_rect) = right {
@@ -2270,7 +2232,7 @@ fn draw_confirm_inline(
     if max_rows == 0 || width < 12 {
         return 0;
     }
-    let time = theme.clock(confirm.time);
+    let time = confirm.time;
     let inner_w = width.saturating_sub(4) as usize;
     let accent_raw = match confirm.selected {
         ConfirmChoice::Yes => pal.success,
@@ -2576,8 +2538,11 @@ pub fn render_working(
     vex: &mut VexEngine,
     theme: Theme,
 ) -> u16 {
+    if area.width == 0 || area.height == 0 {
+        return 0;
+    }
     let pal = theme.fx_palette();
-    let time = theme.clock(view.time);
+    let time = view.time;
     let max_h = area.height.max(1);
     let (left, right, tier) = stage_layout(area);
     let cx0 = area.x + left.x;
@@ -3262,8 +3227,11 @@ pub fn render_confirm(
     vex: &mut VexEngine,
     theme: Theme,
 ) -> u16 {
+    if area.width == 0 || area.height == 0 {
+        return 0;
+    }
     let pal = theme.fx_palette();
-    let time = theme.clock(view.time);
+    let time = view.time;
     let max_h = area.height.max(1);
     let (left, right, tier) = stage_layout(area);
     let h = max_h.min(match tier {
@@ -3740,6 +3708,46 @@ mod tests {
         }
     }
 
+    fn render_into(
+        term: &mut Terminal<TestBackend>,
+        w: u16,
+        h: u16,
+        f: impl FnOnce(Rect, &mut Buffer),
+    ) {
+        term.draw(|fr| {
+            let area = Rect::new(0, 0, w, h);
+            f(area, fr.buffer_mut());
+        })
+        .unwrap();
+    }
+
+    fn done_step(id: usize, tool: ToolBadge, intent: &str, age_ms: Option<u64>) -> StepView {
+        StepView {
+            id,
+            tool,
+            intent: intent.to_string(),
+            command: None,
+            status: StepStatus::Done {
+                ok: true,
+                preview: String::new(),
+            },
+            completed_age_ms: age_ms,
+            completed_at: None,
+        }
+    }
+
+    fn running_step(id: usize, tool: ToolBadge, intent: &str, command: Option<&str>) -> StepView {
+        StepView {
+            id,
+            tool,
+            intent: intent.to_string(),
+            command: command.map(String::from),
+            status: StepStatus::Running,
+            completed_age_ms: None,
+            completed_at: None,
+        }
+    }
+
     #[test]
     fn cursor_always_lands_on_inline_input_row_and_transparent_canvas_across_sizes() {
         let theme = Theme::dark();
@@ -4079,7 +4087,7 @@ mod tests {
     }
 
     #[test]
-    fn motion_off_renders_frozen_frames_and_full_animates() {
+    fn full_motion_animates_composer_frames() {
         let mut view = sample_input(100, 24);
         view.text = "check the service".to_string();
         view.cursor = view.text.chars().count();
@@ -4100,13 +4108,7 @@ mod tests {
         assert_ne!(
             render(full, 0.4),
             render(full, 2.2),
-            "full motion should visibly animate the composer"
-        );
-        let off = Theme::dark().with_motion(vexo_core::config::MotionMode::Off);
-        assert_eq!(
-            render(off, 0.4),
-            render(off, 2.2),
-            "motion=off must freeze rendering"
+            "the composer should visibly animate"
         );
     }
 
@@ -4311,6 +4313,240 @@ mod tests {
                 );
             }
             other => panic!("unexpected non-rgb color for vexo 'o': {other:?}"),
+        }
+    }
+
+    #[test]
+    fn all_surfaces_render_across_edge_sizes_without_panicking() {
+        let sizes = [
+            (20u16, 1u16),
+            (24, 2),
+            (30, 3),
+            (20, 4),
+            (24, 6),
+            (30, 6),
+            (34, 9),
+            (40, 10),
+            (48, 14),
+            (56, 16),
+            (72, 12),
+            (80, 24),
+            (100, 30),
+            (160, 45),
+        ];
+        for &(w, h) in &sizes {
+            for theme in [
+                Theme::dark(),
+                Theme::by_name("nord"),
+                Theme::by_name("tokyo-night"),
+                Theme::by_name("catppuccin"),
+                Theme::by_name("gruvbox"),
+                Theme::by_name("monochrome"),
+            ] {
+                let mut vex = VexEngine::new();
+                let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+                let input = sample_input(w, h);
+                render_into(&mut term, w, h, |area, buf| {
+                    render_input(area, buf, &input, &mut vex, theme);
+                });
+
+                let mut filled = sample_input(w, h);
+                filled.text = "проверить nginx @net-debug и показать длинный вывод ".repeat(4);
+                filled.cursor = filled.text.chars().count();
+                filled.keystroke_glow = 1.0;
+                filled.popup = AtPopupState {
+                    items: vec![
+                        AtCandidate {
+                            mention: "@net-debug".into(),
+                            title: "Network diagnostics".into(),
+                            kind: "skill",
+                        },
+                        AtCandidate {
+                            mention: "@screen".into(),
+                            title: "Attach screen".into(),
+                            kind: "desktop",
+                        },
+                        AtCandidate {
+                            mention: "@sql".into(),
+                            title: "SQL helpers".into(),
+                            kind: "skill",
+                        },
+                        AtCandidate {
+                            mention: "@containers".into(),
+                            title: "Containers".into(),
+                            kind: "skill",
+                        },
+                    ],
+                    selected: 2,
+                    scroll: 1,
+                };
+                render_into(&mut term, w, h, |area, buf| {
+                    render_input(area, buf, &filled, &mut vex, theme);
+                });
+
+                let mut follow = sample_input(w, h);
+                follow.is_followup = true;
+                follow.total_turns = 2;
+                follow.last_elapsed_ms = Some(12345);
+                follow.last_steps = vec![
+                    done_step(1, ToolBadge::Logs, "Read logs", Some(80)),
+                    running_step(
+                        2,
+                        ToolBadge::Bash,
+                        "Verify service",
+                        Some("systemctl status"),
+                    ),
+                ];
+                follow.last_answer = vec![
+                    "A **long** answer with `inline` code and много текста".repeat(3),
+                    "Second paragraph with a very long unbroken token abcdefghijklmnopqrstuvwxyz0123456789".repeat(2),
+                ];
+                follow.all_session_steps = follow.last_steps.clone();
+                render_into(&mut term, w, h, |area, buf| {
+                    render_input(area, buf, &follow, &mut vex, theme);
+                });
+                follow.show_details = true;
+                render_into(&mut term, w, h, |area, buf| {
+                    render_input(area, buf, &follow, &mut vex, theme);
+                });
+
+                let mut working = WorkingView::new("test".into());
+                working.model_label = "very-long-model-name-that-keeps-going".into();
+                working.elapsed_ms = 98765;
+                working.time = 4.2;
+                working.todos = vec![
+                    TodoItem {
+                        id: "1".into(),
+                        title: "A very long todo title that may need truncation in narrow layouts"
+                            .into(),
+                        status: TodoStatus::Done,
+                    },
+                    TodoItem {
+                        id: "2".into(),
+                        title: "Second".into(),
+                        status: TodoStatus::InProgress,
+                    },
+                ];
+                working.active_skill_banner = Some(("systemd-ops".into(), false));
+                working.steps = vec![
+                    done_step(
+                        1,
+                        ToolBadge::Logs,
+                        "Read logs with a very long description that must be truncated cleanly",
+                        Some(120),
+                    ),
+                    running_step(
+                        2,
+                        ToolBadge::Bash,
+                        "Run a long verification command",
+                        Some(
+                            "sudo systemctl restart worker.service && journalctl -u worker.service -n 50 --no-pager",
+                        ),
+                    ),
+                ];
+                working.composer = "Additional steering text with @net-debug mention".into();
+                working.composer_cursor = working.composer.chars().count();
+                working.composer_popup = filled.popup.clone();
+                render_into(&mut term, w, h, |area, buf| {
+                    render_working(area, buf, &working, &mut vex, theme);
+                });
+                working.show_details = true;
+                working.contract_criteria = vec!["criterion one".into(), "criterion two".into()];
+                working.loaded_skills = vec!["sql".into(), "containers".into()];
+                render_into(&mut term, w, h, |area, buf| {
+                    render_working(area, buf, &working, &mut vex, theme);
+                });
+                working.show_details = false;
+                for (risk, diff, selected, guiding) in [
+                    (RiskLevel::ReadOnly, None, ConfirmChoice::Yes, false),
+                    (
+                        RiskLevel::Mutating,
+                        Some("- old line\n+ new line".to_string()),
+                        ConfirmChoice::Guide,
+                        true,
+                    ),
+                    (
+                        RiskLevel::Blocked,
+                        Some("- a\n- b\n+ c\n+ d".to_string()),
+                        ConfirmChoice::Cancel,
+                        false,
+                    ),
+                ] {
+                    let mut cf = ConfirmView::new(
+                        "Intent with a very long description for narrow terminals".into(),
+                        "edit_file /etc/nginx/nginx.conf --with-a-long-argument value".into(),
+                        risk,
+                        diff,
+                    );
+                    cf.selected = selected;
+                    cf.guiding = guiding;
+                    cf.guide_input = "use another approach please".into();
+                    cf.guide_cursor = cf.guide_input.chars().count();
+                    cf.time = 1.3;
+                    working.pending_confirm = Some(cf);
+                    render_into(&mut term, w, h, |area, buf| {
+                        render_working(area, buf, &working, &mut vex, theme);
+                    });
+                }
+
+                let mut standalone_confirm = ConfirmView::new(
+                    "Confirm standalone layout".into(),
+                    "rm -rf /tmp/example-cache".into(),
+                    RiskLevel::Mutating,
+                    Some("- old\n+ new".into()),
+                );
+                standalone_confirm.time = 1.3;
+                render_into(&mut term, w, h, |area, buf| {
+                    render_confirm(area, buf, &standalone_confirm, &mut vex, theme);
+                });
+
+                let uv = UpdateView {
+                    info: UpdateInfo {
+                        current: "1.2.0".into(),
+                        latest: "1.3.0".into(),
+                        release_url: "https://example.invalid".into(),
+                        asset_url: None,
+                        checksums_url: None,
+                    },
+                    installing: false,
+                    result: None,
+                    tick: 4,
+                    time: 1.2,
+                };
+                let up = UpdatePromptView { update: uv.clone() };
+                render_into(&mut term, w, h, |area, buf| {
+                    render_update(area, buf, &up, &mut vex, theme);
+                });
+                let up_installing = UpdatePromptView {
+                    update: UpdateView {
+                        installing: true,
+                        ..uv
+                    },
+                };
+                render_into(&mut term, w, h, |area, buf| {
+                    render_update(area, buf, &up_installing, &mut vex, theme);
+                });
+
+                let ak = ApiKeyView {
+                    input: "sk-test-abcdef".into(),
+                    cursor: 13,
+                    error: None,
+                    tick: 3,
+                    time: 1.1,
+                    keystroke_glow: 0.8,
+                    provider_name: "OpenRouter".into(),
+                };
+                render_into(&mut term, w, h, |area, buf| {
+                    render_api_key(area, buf, &ak, &mut vex, theme);
+                });
+                let ak_err = ApiKeyView {
+                    error: Some("bad key with a long message that wraps or clips".into()),
+                    ..ak
+                };
+                render_into(&mut term, w, h, |area, buf| {
+                    render_api_key(area, buf, &ak_err, &mut vex, theme);
+                });
+            }
         }
     }
 }

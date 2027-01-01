@@ -16,7 +16,7 @@ use crate::theme::{THEME_NAMES, Theme};
 use crate::ui::draw_footer_hints;
 
 fn edit_cursor_pos(area: Rect, input: &str, cursor: usize, masked: bool) -> (u16, u16) {
-    let h = area.height.max(6);
+    let h = area.height.max(1);
     let (left, _, _) = stage_layout(Rect::new(area.x, area.y, area.width, h));
     let field_w = (left.width as usize).saturating_sub(6).max(6);
     let shown_chars = if masked {
@@ -28,7 +28,8 @@ fn edit_cursor_pos(area: Rect, input: &str, cursor: usize, masked: bool) -> (u16
     let col_off = shown_chars.saturating_sub(start_char);
     let cx = (area.x + left.x + 4 + col_off.min(field_w) as u16)
         .min(area.x + left.x + left.width.saturating_sub(2));
-    (cx, area.y + 3)
+    let cy = area.y + 3.min(h.saturating_sub(1));
+    (cx, cy)
 }
 
 const TICK_MS: u64 = 40;
@@ -41,7 +42,6 @@ enum SettingsItem {
     Effort,
     SafetyMode,
     Theme,
-    Motion,
     Vision,
     WebSearch,
     MaxSteps,
@@ -56,7 +56,6 @@ impl SettingsItem {
         SettingsItem::Effort,
         SettingsItem::SafetyMode,
         SettingsItem::Theme,
-        SettingsItem::Motion,
         SettingsItem::Vision,
         SettingsItem::WebSearch,
         SettingsItem::MaxSteps,
@@ -71,7 +70,6 @@ impl SettingsItem {
             Self::Effort => "Reasoning Effort",
             Self::SafetyMode => "Safety Mode",
             Self::Theme => "Theme",
-            Self::Motion => "Motion",
             Self::Vision => "Vision",
             Self::WebSearch => "Web Search",
             Self::MaxSteps => "Max Steps",
@@ -143,7 +141,7 @@ impl SettingsState {
     }
 
     pub fn current_theme(&self) -> Theme {
-        Theme::by_name(&self.config.theme).with_motion(self.config.motion)
+        Theme::by_name(&self.config.theme)
     }
 
     pub fn sync_from(&mut self, other: &SettingsState) {
@@ -205,7 +203,6 @@ impl SettingsState {
             SettingsItem::Effort => self.config.effort.short_label().to_string(),
             SettingsItem::SafetyMode => self.config.confirm_mode.display_name().to_string(),
             SettingsItem::Theme => self.config.theme.clone(),
-            SettingsItem::Motion => self.config.motion.label().to_string(),
             SettingsItem::Vision => self.config.vision_mode.clone(),
             SettingsItem::WebSearch => self
                 .config
@@ -376,11 +373,6 @@ impl SettingsState {
                     selected: idx,
                     original: self.config.theme.clone(),
                 };
-            }
-            SettingsItem::Motion => {
-                self.config.motion = self.config.motion.next();
-                let label = self.config.motion.label();
-                self.save_with_notice(&format!("Saved · motion {label}"));
             }
             SettingsItem::Vision => {
                 self.config.vision_mode = match self.config.vision_mode.as_str() {
@@ -661,13 +653,16 @@ impl SettingsState {
         buf: &mut Buffer,
         vex: Option<&mut VexEngine>,
     ) -> u16 {
+        if area.width == 0 || area.height == 0 {
+            return 0;
+        }
         let theme = self.current_theme();
-        let h = area.height.max(6);
+        let h = area.height.max(1);
         let (left, right, tier) = stage_layout(Rect::new(area.x, area.y, area.width, h));
         let cx0 = area.x + left.x;
         let lw = left.width as usize;
         let pal = theme.fx_palette();
-        let time = theme.clock(self.time);
+        let time = self.time;
         let focus_bg =
             crate::motion::selection_glow_bg(theme.focus_bg, theme.accent, time, 0.0, theme);
 
@@ -810,7 +805,6 @@ impl SettingsState {
                         SettingsItem::Effort
                             | SettingsItem::SafetyMode
                             | SettingsItem::Theme
-                            | SettingsItem::Motion
                             | SettingsItem::Vision
                             | SettingsItem::WebSearch
                             | SettingsItem::MaxSteps
@@ -1130,41 +1124,48 @@ impl SettingsState {
                 masked,
                 ..
             } => {
-                buf.set_stringn(
-                    cx0,
-                    area.y + 1,
-                    crate::motion::rail_glyph(true),
-                    2,
-                    Style::default()
-                        .fg(crate::motion::pulse_color(
-                            theme.accent,
-                            ratatui::style::Color::Rgb(255, 255, 255),
-                            time,
-                            2.8,
-                            0.0,
-                            0.5,
-                            theme,
-                        ))
-                        .bg(theme.bg)
-                        .add_modifier(Modifier::BOLD),
-                );
-                buf.set_stringn(
-                    cx0 + 2,
-                    area.y + 1,
-                    truncate_width(&title, lw.saturating_sub(4)),
-                    lw.saturating_sub(4),
-                    Style::default()
-                        .fg(theme.accent)
-                        .bg(theme.bg)
-                        .add_modifier(Modifier::BOLD),
-                );
-                buf.set_stringn(
-                    cx0 + 2,
-                    area.y + 2,
-                    truncate_width(&hint, lw.saturating_sub(4)),
-                    lw.saturating_sub(4),
-                    Style::default().fg(theme.muted).bg(theme.bg),
-                );
+                if h >= 2 {
+                    buf.set_stringn(
+                        cx0,
+                        area.y + 1,
+                        crate::motion::rail_glyph(true),
+                        2,
+                        Style::default()
+                            .fg(crate::motion::pulse_color(
+                                theme.accent,
+                                ratatui::style::Color::Rgb(255, 255, 255),
+                                time,
+                                2.8,
+                                0.0,
+                                0.5,
+                                theme,
+                            ))
+                            .bg(theme.bg)
+                            .add_modifier(Modifier::BOLD),
+                    );
+                    buf.set_stringn(
+                        cx0 + 2,
+                        area.y + 1,
+                        truncate_width(&title, lw.saturating_sub(4)),
+                        lw.saturating_sub(4),
+                        Style::default()
+                            .fg(theme.accent)
+                            .bg(theme.bg)
+                            .add_modifier(Modifier::BOLD),
+                    );
+                }
+                if h >= 3 {
+                    buf.set_stringn(
+                        cx0 + 2,
+                        area.y + 2,
+                        truncate_width(&hint, lw.saturating_sub(4)),
+                        lw.saturating_sub(4),
+                        Style::default().fg(theme.muted).bg(theme.bg),
+                    );
+                }
+                if h < 4 {
+                    return h;
+                }
                 let iy = area.y + 3;
                 if left.width > 2 {
                     for cx in (cx0 + 2)..(cx0 + left.width) {
@@ -1325,7 +1326,7 @@ pub async fn run_settings_tui(mut config: Config) -> Result<Config> {
 }
 
 pub fn settings_panel_height(term_w: u16, term_h: u16) -> u16 {
-    let max_h = term_h.saturating_sub(1).max(8);
+    let max_h = term_h.saturating_sub(1).max(1);
     let tier = tier_for_size(term_w, max_h);
     let desired = match tier {
         MascotTier::Full => 14,
@@ -1445,21 +1446,37 @@ mod tests {
     }
 
     #[test]
-    fn motion_row_cycles_full_calm_off_and_updates_theme() {
-        let mut st = SettingsState::new_ephemeral(Config::default());
-        st.list_selected = 6; // Motion (after Theme)
-        assert_eq!(
-            st.current_theme().motion,
-            vexo_core::config::MotionMode::Full
-        );
-        for expected in [
-            vexo_core::config::MotionMode::Calm,
-            vexo_core::config::MotionMode::Off,
-            vexo_core::config::MotionMode::Full,
-        ] {
-            st.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
-            assert_eq!(st.config.motion, expected);
-            assert_eq!(st.current_theme().motion, expected);
+    fn settings_render_never_panics_in_tiny_terminals() {
+        for &(w, h) in &[(20u16, 4u16), (24, 5), (30, 6), (34, 9), (48, 14)] {
+            let mut st = SettingsState::new_ephemeral(Config::default());
+            let ph = settings_panel_height(w, h).min(h);
+            let mut vex = VexEngine::new();
+            let modes = [
+                SettingsMode::List,
+                SettingsMode::PickProvider { selected: 15 },
+                SettingsMode::PickModel { selected: 50 },
+                SettingsMode::PickTheme {
+                    selected: 5,
+                    original: "aurora".into(),
+                },
+                SettingsMode::EditText {
+                    title: "API Key".into(),
+                    hint: "Paste a key".into(),
+                    input: "sk-secret".into(),
+                    cursor: 9,
+                    masked: true,
+                    target: TextTarget::ApiKey,
+                },
+            ];
+            for mode in modes {
+                st.mode = mode;
+                let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+                term.draw(|f| {
+                    let area = Rect::new(0, 0, w, ph);
+                    st.render_with_vex(area, f.buffer_mut(), Some(&mut vex));
+                })
+                .unwrap();
+            }
         }
     }
 
@@ -1517,6 +1534,10 @@ mod tests {
                 all_text.push('\n');
             }
             assert!(all_text.contains("Provider"), "size {w}x{h}: list missing");
+            assert!(
+                !all_text.contains("Motion"),
+                "size {w}x{h}: motion mode should not be a settings row"
+            );
             assert!(
                 !all_text.contains("Back"),
                 "size {w}x{h}: redundant Back row"
