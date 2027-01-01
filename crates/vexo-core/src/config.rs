@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use vexo_protocol::{ConfirmMode, EffortLevel};
+use vexo_protocol::{ConfirmMode, EffortLevel, canonical_theme_name};
 
 use crate::providers::{ProviderSpec, find_provider, infer_provider_from_base};
 
@@ -36,7 +36,7 @@ fn default_auto_update() -> bool {
 }
 
 fn default_max_steps() -> usize {
-    24
+    64
 }
 
 fn default_confirm_mode() -> ConfirmMode {
@@ -55,7 +55,7 @@ fn default_vision_mode() -> String {
     "auto".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
     #[serde(default = "default_provider")]
@@ -97,7 +97,7 @@ impl Default for Config {
             api_key_env: DEFAULT_API_KEY_ENV.to_string(),
             provider_keys: BTreeMap::new(),
             auto_update_check: true,
-            max_steps: 24,
+            max_steps: 64,
             confirm_mode: ConfirmMode::Auto,
             effort: EffortLevel::Medium,
             theme: DEFAULT_THEME.to_string(),
@@ -138,6 +138,13 @@ impl Config {
         if self.provider.trim().is_empty() {
             self.provider = infer_provider_from_base(&self.api_base).to_string();
         }
+        if let Some(legacy) = self.api_key.take() {
+            let trimmed = legacy.trim();
+            if !trimmed.is_empty() && !self.provider_keys.contains_key(&self.provider) {
+                self.provider_keys
+                    .insert(self.provider.clone(), trimmed.to_string());
+            }
+        }
         if let Some(spec) = find_provider(&self.provider) {
             if self.provider == DEFAULT_PROVIDER
                 && self.api_base != DEFAULT_API_BASE
@@ -156,6 +163,13 @@ impl Config {
 
     pub fn switch_provider(&mut self, id: &str) -> Result<()> {
         let spec = find_provider(id).with_context(|| format!("unknown provider: {id}"))?;
+        if let Some(legacy) = self.api_key.take() {
+            let trimmed = legacy.trim();
+            if !trimmed.is_empty() && !self.provider_keys.contains_key(&self.provider) {
+                self.provider_keys
+                    .insert(self.provider.clone(), trimmed.to_string());
+            }
+        }
         let changed = self.provider != spec.id;
         self.provider = spec.id.to_string();
         self.api_base = spec.api_base.to_string();
@@ -204,15 +218,35 @@ impl Config {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .with_context(|| format!("failed to create {}", parent.display()))?;
         }
         let content = toml::to_string_pretty(self)?;
-        fs::write(path, content).with_context(|| format!("failed to write {}", path.display()))?;
-        let mut perms = fs::metadata(path)?.permissions();
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let tmp = parent.join(format!(
+            ".config-vexo-{}-{}.tmp",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .with_context(|| format!("failed to create {}", tmp.display()))?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()?;
+        let mut perms = f.metadata()?.permissions();
         perms.set_mode(0o600);
-        fs::set_permissions(path, perms)?;
+        fs::set_permissions(&tmp, perms)?;
+        drop(f);
+        if let Err(err) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err).with_context(|| format!("failed to write {}", path.display()));
+        }
         Ok(())
     }
 
@@ -373,16 +407,13 @@ impl Config {
                     .with_context(|| "effort must be off, low, medium, high, or xhigh")?;
             }
             "theme" => {
-                let norm = value.to_ascii_lowercase();
-                if !matches!(
-                    norm.as_str(),
-                    "aurora" | "nord" | "tokyo-night" | "catppuccin" | "gruvbox" | "monochrome"
-                ) {
+                let Some(canonical) = canonical_theme_name(value) else {
                     anyhow::bail!(
-                        "theme must be aurora, nord, tokyo-night, catppuccin, gruvbox, or monochrome"
+                        "theme must be one of: {}",
+                        vexo_protocol::THEME_NAMES.join(", ")
                     );
-                }
-                self.theme = norm;
+                };
+                self.theme = canonical.to_string();
             }
             "search_provider" => {
                 self.search_provider = if value.is_empty() {
@@ -474,6 +505,11 @@ mod tests {
         cfg.apply_kv("model=qwen2.5:7b").unwrap();
         cfg.apply_kv("max_steps=6").unwrap();
         cfg.apply_kv("confirm_mode=safe").unwrap();
+        cfg.apply_kv("theme=rose-pine").unwrap();
+        assert_eq!(cfg.theme, "rose-pine");
+        cfg.apply_kv("theme=mono").unwrap();
+        assert_eq!(cfg.theme, "monochrome");
+        assert!(cfg.apply_kv("theme=definitely-not-a-theme").is_err());
         cfg.apply_kv("effort=high").unwrap();
         cfg.apply_kv("theme=nord").unwrap();
         cfg.apply_kv("search_provider=tavily").unwrap();
@@ -545,6 +581,29 @@ mod tests {
         );
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_api_key_is_migrated_and_not_reused_after_provider_switch() {
+        let dir = std::env::temp_dir().join(format!("vexo-cfg-key-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            "provider = \"openrouter\"\napi_base = \"https://openrouter.ai/api/v1\"\napi_key = \"sk-legacy-test\"\n",
+        )
+        .unwrap();
+        let mut cfg = Config::load_from(&path).unwrap();
+        assert!(cfg.api_key.is_none());
+        assert_eq!(
+            cfg.provider_keys.get("openrouter").map(String::as_str),
+            Some("sk-legacy-test")
+        );
+        cfg.switch_provider("gemini").unwrap();
+        assert_eq!(cfg.active_api_key_stored(), None);
+        cfg.switch_provider("ollama").unwrap();
+        assert_eq!(cfg.active_api_key_stored(), None);
         let _ = fs::remove_dir_all(&dir);
     }
 }

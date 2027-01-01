@@ -136,6 +136,8 @@ fn base_input(_w: u16, _h: u16, _theme: Theme) -> InputView {
         effort: EffortLevel::Medium,
         last_steps: Vec::new(),
         last_answer: Vec::new(),
+        chat_history: Vec::new(),
+        chat_cache: std::cell::RefCell::new(None),
         last_elapsed_ms: None,
         total_turns: 0,
         show_details: false,

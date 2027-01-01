@@ -12,6 +12,53 @@ pub(crate) const MAX_EDIT_BYTES: usize = 256 * 1024;
 const FORBIDDEN_PREFIXES: &[&str] = &["/boot/", "/dev/", "/proc/", "/sys/"];
 const FORBIDDEN_EXACT: &[&str] = &["/etc/shadow", "/etc/gshadow", "/etc/sudoers"];
 
+pub(crate) fn expand_user_path(path: &str) -> PathBuf {
+    expand_user_path_with_home(path, dirs::home_dir().as_deref())
+}
+
+fn expand_user_path_with_home(path: &str, home: Option<&Path>) -> PathBuf {
+    let raw = path.trim();
+    if raw == "~" {
+        return home
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("~"));
+    }
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(home) = home
+    {
+        return home.join(rest);
+    }
+    PathBuf::from(raw)
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn resolve_existing_target(p: &Path) -> PathBuf {
+    let is_symlink = fs::symlink_metadata(p)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    if is_symlink {
+        fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    } else {
+        p.to_path_buf()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct EditPlan {
     pub path: PathBuf,
@@ -44,7 +91,8 @@ fn read_file_impl(
     end_line: Option<usize>,
     numbered: bool,
 ) -> Result<String> {
-    let p = Path::new(path);
+    let expanded = expand_user_path(path);
+    let p = expanded.as_path();
     if !p.exists() {
         anyhow::bail!("file not found: {path}");
     }
@@ -69,16 +117,31 @@ fn read_file_impl(
         return Ok(format!("(empty file, 0 lines): {path}"));
     }
 
-    let s = start_line.unwrap_or(1).max(1);
+    let s = start_line.unwrap_or(1);
+    if s == 0 {
+        anyhow::bail!("read_file error: start_line must be >= 1 (file has {total} lines)");
+    }
+    if s > total {
+        anyhow::bail!(
+            "read_file error: start_line {s} is beyond end of file (file has {total} lines)"
+        );
+    }
+    if let Some(end) = end_line
+        && end < s
+    {
+        anyhow::bail!(
+            "read_file error: end_line {end} is before start_line {s} (file has {total} lines)"
+        );
+    }
     let explicit_range = start_line.is_some() || end_line.is_some();
     let e = if explicit_range {
         end_line
             .unwrap_or_else(|| s.saturating_add(1999))
+            .max(s)
             .min(total)
     } else {
         total
     };
-    let s = s.min(total);
     if !numbered {
         let mut out = all[s - 1..e].join("\n");
         if !out.is_empty() {
@@ -193,8 +256,9 @@ pub fn plan_edit(
 pub fn plan_edit_smart(req: &EditRequest<'_>) -> Result<EditPlan> {
     let path = req.path;
     let replacement = req.replacement;
-    let p = PathBuf::from(path);
-    let canonical_guard = lexical_abs(&p);
+    let expanded = expand_user_path(path);
+    let p = resolve_existing_target(&expanded);
+    let canonical_guard = normalize_lexical(&lexical_abs(&p));
 
     if is_forbidden_path(&canonical_guard) {
         anyhow::bail!("refusing to modify protected system path: {path}");
@@ -210,10 +274,13 @@ pub fn plan_edit_smart(req: &EditRequest<'_>) -> Result<EditPlan> {
         }
         let original =
             fs::read_to_string(&p).with_context(|| format!("cannot read text file {path}"))?;
+        let original_valid = validate_syntax(&p, &original).is_ok();
 
-        let (updated, changes_count, preview_limit) = if let Some(sym) =
-            req.symbol.map(str::trim).filter(|s| !s.is_empty())
-        {
+        // Explicit create/overwrite is a whole-file write and takes precedence
+        // over any stale target/symbol/range fields left in the tool call.
+        let (updated, changes_count, preview_limit) = if req.create {
+            (replacement.to_string(), 1, 14)
+        } else if let Some(sym) = req.symbol.map(str::trim).filter(|s| !s.is_empty()) {
             let (updated, changes) = replace_symbol_block(&p, &original, sym, replacement)?;
             (updated, changes, 12)
         } else if let Some(start) = req.start_line
@@ -234,15 +301,15 @@ pub fn plan_edit_smart(req: &EditRequest<'_>) -> Result<EditPlan> {
                 }
                 anyhow::bail!("target text not found in {path}. Nearby lines:\n{hint}");
             }
-        } else if req.create {
-            (replacement.to_string(), 1, 14)
         } else {
             anyhow::bail!(
                 "edit_file on an existing file requires 'target', 'symbol', 'start_line', or create=true to overwrite"
             );
         };
 
-        validate_syntax(&p, &updated)?;
+        if original_valid {
+            validate_syntax(&p, &updated)?;
+        }
         let diff_preview = build_diff_preview(&original, &updated, preview_limit);
         Ok(EditPlan {
             path: p,
@@ -698,20 +765,22 @@ pub fn validate_syntax(path: &Path, content: &str) -> Result<()> {
                 );
             }
         }
-        "rs" | "js" | "ts" | "jsx" | "tsx" | "c" | "cpp" | "h" | "hpp" | "go" | "java" => {
-            validate_delimiters(content)?;
+        "rs" => validate_delimiters(content, true)?,
+        "js" | "ts" | "jsx" | "tsx" | "c" | "cpp" | "h" | "hpp" | "go" | "java" => {
+            validate_delimiters(content, false)?;
         }
         _ => {}
     }
     Ok(())
 }
 
-fn validate_delimiters(content: &str) -> Result<()> {
+fn validate_delimiters(content: &str, rust_mode: bool) -> Result<()> {
     let mut stack = Vec::new();
     let mut chars = content.chars().peekable();
     let mut in_line_comment = false;
     let mut block_comment_depth = 0usize;
     let mut in_dquote = false;
+    let mut in_squote = false;
     let mut in_backtick = false;
     let mut escaped = false;
 
@@ -732,22 +801,17 @@ fn validate_delimiters(content: &str) -> Result<()> {
             }
             continue;
         }
-        if in_dquote {
+        if in_dquote || in_squote || in_backtick {
             if escaped {
                 escaped = false;
             } else if c == '\\' {
                 escaped = true;
-            } else if c == '"' {
+            } else if (in_dquote && c == '"')
+                || (in_squote && c == '\'')
+                || (in_backtick && c == '`')
+            {
                 in_dquote = false;
-            }
-            continue;
-        }
-        if in_backtick {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '`' {
+                in_squote = false;
                 in_backtick = false;
             }
             continue;
@@ -770,6 +834,21 @@ fn validate_delimiters(content: &str) -> Result<()> {
             in_backtick = true;
             continue;
         }
+        if c == '\'' {
+            if rust_mode {
+                // Rust: only treat as a char literal when it closes after one
+                // character or escape; otherwise it is a lifetime.
+                let mut look = chars.clone();
+                let next = look.next();
+                let next2 = look.next();
+                let char_literal = matches!((next, next2), (Some('\\'), _) | (Some(_), Some('\'')));
+                if !char_literal {
+                    continue;
+                }
+            }
+            in_squote = true;
+            continue;
+        }
         match c {
             '(' | '[' | '{' => stack.push(c),
             ')' | ']' | '}' => {
@@ -784,6 +863,9 @@ fn validate_delimiters(content: &str) -> Result<()> {
             }
             _ => {}
         }
+    }
+    if in_dquote || in_squote || in_backtick {
+        anyhow::bail!("pre-write syntax check failed: unclosed string literal");
     }
     if let Some(open) = stack.last() {
         anyhow::bail!("pre-write syntax check failed: unclosed '{open}'");
@@ -1121,6 +1203,28 @@ mod tests {
     }
 
     #[test]
+    fn create_overwrite_ignores_stale_target_fields() {
+        let dir = std::env::temp_dir().join(format!("vexo-create-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("codec.py");
+        fs::write(&file, "old line one\nold line two\n").unwrap();
+        let req = EditRequest {
+            path: file.to_str().unwrap(),
+            target: Some("old line one"),
+            replacement: "brand new content\n",
+            replace_all: false,
+            create: true,
+            symbol: None,
+            start_line: None,
+            end_line: None,
+        };
+        let plan = plan_edit_smart(&req).unwrap();
+        assert_eq!(plan.updated, "brand new content\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn plan_edit_allows_full_file_rewrite_when_create_is_true() {
         let dir = std::env::temp_dir().join(format!("vexo-overwrite-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -1184,6 +1288,101 @@ mod tests {
         assert!(out.contains("[dir]  sub"));
         assert!(out.contains("[file] a.txt"));
         assert!(out.contains("[file] b.py"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tilde_paths_expand_and_symlinks_edit_target() {
+        let home = Path::new("/tmp/fake-home");
+        assert_eq!(
+            expand_user_path_with_home("~/real.txt", Some(home)),
+            home.join("real.txt")
+        );
+        assert_eq!(
+            expand_user_path_with_home("~", Some(home)),
+            home.to_path_buf()
+        );
+        let dir = std::env::temp_dir().join(format!("vexo-symlink-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("real.txt");
+        fs::write(&target, "alpha\nbeta\n").unwrap();
+        let link = dir.join("link.txt");
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let raw = read_file_raw(link.to_str().unwrap(), None, None).unwrap();
+        assert_eq!(raw, "alpha\nbeta\n");
+        let plan = plan_edit_smart(&EditRequest {
+            path: link.to_str().unwrap(),
+            target: Some("beta"),
+            replacement: "gamma",
+            replace_all: false,
+            create: false,
+            symbol: None,
+            start_line: None,
+            end_line: None,
+        })
+        .unwrap();
+        apply_edit(&plan).unwrap();
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(fs::read_to_string(&target).unwrap().contains("gamma"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_file_rejects_inverted_and_out_of_range_lines_without_panicking() {
+        let dir = std::env::temp_dir().join(format!("vexo-range-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("lines.txt");
+        fs::write(&p, "1\n2\n3\n").unwrap();
+        let path = p.to_str().unwrap();
+        assert!(read_file_lines(path, Some(3), Some(2)).is_err());
+        assert!(read_file_lines(path, Some(9), None).is_err());
+        assert!(read_file_lines(path, Some(0), Some(1)).is_err());
+        assert!(
+            read_file_lines(path, Some(2), Some(99))
+                .unwrap()
+                .contains("2 | 2")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delimiters_allow_quote_and_jsonc_edits_when_source_already_has_them() {
+        let dir = std::env::temp_dir().join(format!("vexo-syn2-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let ts = dir.join("app.ts");
+        fs::write(&ts, "const s = '}'\nconst t = `{`\n").unwrap();
+        let plan = plan_edit_smart(&EditRequest {
+            path: ts.to_str().unwrap(),
+            target: Some("const t = `{`"),
+            replacement: "const t = `x`",
+            replace_all: false,
+            create: false,
+            symbol: None,
+            start_line: None,
+            end_line: None,
+        })
+        .unwrap();
+        assert!(plan.updated.contains("const t = `x`"));
+        let jsonc = dir.join("tsconfig.json");
+        fs::write(&jsonc, "{\n  // keep this comment\n  \"a\": 1\n}\n").unwrap();
+        let plan2 = plan_edit_smart(&EditRequest {
+            path: jsonc.to_str().unwrap(),
+            target: Some("\"a\": 1"),
+            replacement: "\"a\": 2",
+            replace_all: false,
+            create: false,
+            symbol: None,
+            start_line: None,
+            end_line: None,
+        })
+        .unwrap();
+        assert!(plan2.updated.contains("\"a\": 2"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

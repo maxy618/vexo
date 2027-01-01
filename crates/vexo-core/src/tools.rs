@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -5,7 +6,8 @@ use anyhow::{Context, Result};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-const MAX_SHELL_PIPE_BYTES: usize = 4 * 1024 * 1024;
+const PIPE_HEAD_BYTES: usize = 1024 * 1024;
+const PIPE_TAIL_BYTES: usize = 2 * 1024 * 1024;
 
 pub struct ShellResult {
     pub exit_code: Option<i32>,
@@ -24,22 +26,41 @@ fn kill_process_group(pid: Option<u32>) {
 }
 
 async fn read_pipe_capped(mut pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> String {
-    let mut buf = Vec::new();
+    let mut head: Vec<u8> = Vec::new();
+    let mut tail: VecDeque<u8> = VecDeque::new();
+    let mut omitted: usize = 0;
     if let Some(mut r) = pipe.take() {
-        let mut chunk = [0u8; 4096];
+        let mut chunk = [0u8; 8192];
         loop {
             match r.read(&mut chunk).await {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if buf.len() < MAX_SHELL_PIPE_BYTES {
-                        let take = n.min(MAX_SHELL_PIPE_BYTES - buf.len());
-                        buf.extend_from_slice(&chunk[..take]);
+                    let mut slice = &chunk[..n];
+                    if head.len() < PIPE_HEAD_BYTES {
+                        let take = (PIPE_HEAD_BYTES - head.len()).min(slice.len());
+                        head.extend_from_slice(&slice[..take]);
+                        slice = &slice[take..];
+                    }
+                    if !slice.is_empty() {
+                        tail.extend(slice.iter().copied());
+                        while tail.len() > PIPE_TAIL_BYTES {
+                            tail.pop_front();
+                            omitted += 1;
+                        }
                     }
                 }
             }
         }
     }
-    String::from_utf8_lossy(&buf).to_string()
+    let mut out = String::from_utf8_lossy(&head).to_string();
+    if omitted > 0 {
+        out.push_str(&format!(
+            "\n...[truncated {omitted} bytes in the middle of output]...\n"
+        ));
+    }
+    let tail_bytes: Vec<u8> = tail.into_iter().collect();
+    out.push_str(&String::from_utf8_lossy(&tail_bytes));
+    out
 }
 
 pub async fn run_shell_command(command: &str, timeout_secs: u64) -> Result<ShellResult> {
@@ -83,20 +104,24 @@ pub async fn run_shell_command(command: &str, timeout_secs: u64) -> Result<Shell
         Err(_) => String::new(),
     };
 
-    if timed_out {
-        return Ok(ShellResult {
-            exit_code: None,
-            output: format!("command timed out after {timeout_secs}s"),
-            timed_out: true,
-        });
-    }
-
     let mut combined = stdout_text;
     if !stderr_text.is_empty() {
         if !combined.is_empty() && !combined.ends_with('\n') {
             combined.push('\n');
         }
         combined.push_str(&stderr_text);
+    }
+    if timed_out {
+        let mut output = format!("command timed out after {timeout_secs}s");
+        if !combined.trim().is_empty() {
+            output.push_str("\n--- partial output ---\n");
+            output.push_str(&combined);
+        }
+        return Ok(ShellResult {
+            exit_code: None,
+            output,
+            timed_out: true,
+        });
     }
     Ok(ShellResult {
         exit_code,
@@ -258,6 +283,15 @@ mod tests {
             started.elapsed() < Duration::from_secs(4),
             "shell timeout hung: {:?}",
             started.elapsed()
+        );
+        let partial = run_shell_command("echo marker-before-sleep; sleep 5", 1)
+            .await
+            .unwrap();
+        assert!(partial.timed_out);
+        assert!(
+            partial.output.contains("marker-before-sleep"),
+            "partial output was dropped: {}",
+            partial.output
         );
     }
 }

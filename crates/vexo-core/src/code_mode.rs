@@ -224,6 +224,9 @@ pub async fn run_code_mode(
             let mut c = Command::new("python3");
             c.arg("-u").arg(&script_path);
             let mut paths: Vec<String> = vec![work_dir.display().to_string()];
+            if let Ok(cwd) = std::env::current_dir() {
+                paths.push(cwd.display().to_string());
+            }
             for slug in ctx.loaded_skills.iter() {
                 if let Some(sp) = SkillRegistry::skill_venv_site_packages(slug) {
                     paths.push(sp.display().to_string());
@@ -300,7 +303,7 @@ pub async fn run_code_mode(
         String::from_utf8_lossy(&buf).to_string()
     });
 
-    let timeout_s = timeout_secs.clamp(5, 120);
+    let timeout_s = timeout_secs.clamp(5, 600);
     let deadline = Instant::now() + Duration::from_secs(timeout_s);
     let mut stats = CodeBridgeStats::default();
     let mut exit_code: Option<i32> = None;
@@ -784,7 +787,7 @@ async fn dispatch_bridge_call(
                     "error": "blocked: command requires explicit confirmation"
                 });
             }
-            match tools::run_shell_command(command, timeout.clamp(2, 120)).await {
+            match tools::run_shell_command(command, timeout.clamp(5, 600)).await {
                 Ok(res) => json!({
                     "ok": res.exit_code == Some(0) && !res.timed_out,
                     "exit_code": res.exit_code,
@@ -1158,13 +1161,13 @@ def help():
         "  read_file(path, start_line=None, end_line=None, numbered=False) -> str\n"
         "  list_dir(path='.') -> str  # lists files/subdirs (read_file on directory also lists)\n"
         "  read_files(paths, numbered=False) -> dict[str, str]\n"
-        "  edit_file(path, target=None, replacement='', replace_all=False, create=False, overwrite=False, symbol=None, start_line=None, end_line=None) -> str\n"
+        "  edit_file(path, target=None, replacement='', replace_all=False, create=False, overwrite=False, symbol=None, start_line=None, end_line=None) -> str  # old_string/new_string aliases accepted\n"
         "  write_file(path, content) -> str  # create or overwrite entire file\n"
         "  patch_config(path, ops, format=None) -> str\n"
         "  set_contract(criteria, check_cmd=None, check_python=None) -> str\n"
         "  search_system(mode, query, path=None, max_results=20) -> str  # mode: files|grep|system|os_delta|docs_local\n"
         "  read_terminal(lines=40) -> str\n"
-        "  run_shell(command, timeout_secs=30) -> {'ok','exit_code','timed_out','result','output'}\n"
+        "  run_shell(command, timeout_secs=60) -> {'ok','exit_code','timed_out','result','output'}\n"
         "  web_search(query, deep=False, limit=6) -> str\n"
         "  web_fetch(url, query=None, depth=1) -> str\n"
         "  ctx_ingest(label, text) -> str\n"
@@ -1197,7 +1200,11 @@ def read_files(paths, numbered=False):
     return {str(p): read_file(p, numbered=numbered) for p in paths}
 
 
-def edit_file(path, target=None, replacement="", replace_all=False, create=False, overwrite=False, symbol=None, start_line=None, end_line=None):
+def edit_file(path, target=None, replacement="", replace_all=False, create=False, overwrite=False, symbol=None, start_line=None, end_line=None, old_string=None, new_string=None):
+    if target is None and old_string is not None:
+        target = old_string
+    if (replacement is None or replacement == "") and new_string is not None:
+        replacement = new_string
     params = {
         "path": str(path),
         "replacement": replacement,
@@ -1246,7 +1253,7 @@ def read_terminal(lines=40):
     return _require(_call("read_terminal", lines=int(lines)))
 
 
-def run_shell(command, timeout_secs=30):
+def run_shell(command, timeout_secs=60):
     return _call("run_shell", command=str(command), timeout_secs=int(timeout_secs))
 
 

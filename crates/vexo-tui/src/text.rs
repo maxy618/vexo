@@ -1,3 +1,4 @@
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub fn str_width(s: &str) -> usize {
@@ -8,6 +9,12 @@ pub fn truncate_width(s: &str, max_width: usize) -> String {
     if max_width == 0 {
         return String::new();
     }
+    let clean = if s.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        sanitize_inline(s)
+    } else {
+        s.to_string()
+    };
+    let s = clean.as_str();
     if str_width(s) <= max_width {
         return s.to_string();
     }
@@ -15,12 +22,12 @@ pub fn truncate_width(s: &str, max_width: usize) -> String {
     let budget = max_width.saturating_sub(UnicodeWidthStr::width(ellipsis));
     let mut out = String::new();
     let mut used = 0;
-    for ch in s.chars() {
-        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+    for g in UnicodeSegmentation::graphemes(s, true) {
+        let w = str_width(g);
         if used + w > budget {
             break;
         }
-        out.push(ch);
+        out.push_str(g);
         used += w;
     }
     out.push_str(ellipsis);
@@ -139,7 +146,10 @@ pub fn short_model_name(model: &str) -> String {
 }
 
 pub fn clean_inline_markdown(s: &str) -> String {
-    s.replace("**", "").replace("__", "").replace('`', "")
+    sanitize_inline(s)
+        .replace("**", "")
+        .replace("__", "")
+        .replace('`', "")
 }
 
 /// Strips ANSI escape sequences, control characters, and folds line breaks
@@ -181,6 +191,44 @@ pub fn approx_tokens(s: &str) -> usize {
     chars.div_ceil(4)
 }
 
+/// Window for an editable single-line field: keeps the caret visible and
+/// returns the visible substring plus the caret's display column inside it.
+pub fn line_window_with_cursor(text: &str, cursor: usize, width: usize) -> (String, usize) {
+    if width == 0 {
+        return (String::new(), 0);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let cur = cursor.min(chars.len());
+    let mut start = cur;
+    let mut back_w = 0usize;
+    while start > 0 {
+        let cw = unicode_width::UnicodeWidthChar::width(chars[start - 1]).unwrap_or(0);
+        if back_w + cw > width.saturating_sub(1) {
+            break;
+        }
+        back_w += cw;
+        start -= 1;
+    }
+    let mut out = String::new();
+    let mut used = 0usize;
+    let mut cursor_col = back_w;
+    for (idx, &ch) in chars.iter().enumerate().skip(start) {
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + cw > width {
+            break;
+        }
+        if idx == cur {
+            cursor_col = used;
+        }
+        out.push(ch);
+        used += cw;
+    }
+    if cur == chars.len() {
+        cursor_col = used;
+    }
+    (out, cursor_col.min(width))
+}
+
 /// Returns the visible slice of `text` for a single-line field. Text that fits
 /// stays still; overflowing text circulates smoothly with a short pause at the
 /// start of every cycle and a deterministic per-row phase.
@@ -192,15 +240,27 @@ pub fn marquee_view(text: &str, width: usize, time: f32, seed: u32) -> String {
     if str_width(&clean) <= width {
         return clean;
     }
+    // A marquee only needs enough context to loop; capping avoids allocating
+    // enormous repeated strings for pasted blobs or very long error lines.
+    const MAX_SCROLL_COLS: usize = 480;
+    let clean = if str_width(&clean) > MAX_SCROLL_COLS {
+        truncate_width(&clean, MAX_SCROLL_COLS)
+    } else {
+        clean
+    };
     const SEP: &str = "   ·   ";
     const SPEED: f32 = 7.0;
     const HOLD_SECS: f32 = 1.15;
     let speed = SPEED * (1.0 + (seed % 5) as f32 * 0.035);
     let cycle = format!("{clean}{SEP}");
     let cycle_w = str_width(&cycle).max(1);
-    let hold_cols = HOLD_SECS * speed;
-    let period = cycle_w as f32 + hold_cols;
-    let t = (time.max(0.0) * speed) % period;
+    let hold_cols = HOLD_SECS as f64 * speed as f64;
+    let period = cycle_w as f64 + hold_cols;
+    let t = if time.is_finite() {
+        (time.max(0.0) as f64) * speed as f64 % period
+    } else {
+        0.0
+    };
     let offset = if t < hold_cols {
         0
     } else {
@@ -214,22 +274,28 @@ fn take_width_from_col(s: &str, start_col: usize, max_width: usize) -> String {
     let mut out = String::new();
     let mut col = 0usize;
     let mut used = 0usize;
-    for ch in s.chars() {
-        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+    for g in UnicodeSegmentation::graphemes(s, true) {
+        let w = str_width(g);
         if col < start_col {
+            if w == 0 || col + w <= start_col {
+                col += w;
+                continue;
+            }
+            // A wide cluster straddles the requested start column; drop it
+            // rather than emitting a broken grapheme half.
             col += w;
             continue;
         }
         if w == 0 {
             if !out.is_empty() {
-                out.push(ch);
+                out.push_str(g);
             }
             continue;
         }
         if used + w > max_width {
             break;
         }
-        out.push(ch);
+        out.push_str(g);
         used += w;
         col += w;
         if used >= max_width {
@@ -301,8 +367,8 @@ mod tests {
         assert_eq!(str_width(&later), 12);
         // Cycle repeats deterministically.
         let cycle_w = str_width(text) + str_width("   ·   ");
-        let period = (cycle_w as f32 + 1.15 * 7.0) / 7.0;
-        let repeat = marquee_view(text, 12, period, 0);
+        let period = (cycle_w as f64 + 1.15 * 7.0) / 7.0;
+        let repeat = marquee_view(text, 12, (period + 0.000001) as f32, 0);
         assert_eq!(first, repeat);
     }
 
@@ -333,5 +399,18 @@ mod tests {
             clean_inline_markdown("**Guard**: `validate()` __ok__"),
             "Guard: validate() ok"
         );
+    }
+
+    #[test]
+    fn line_window_tracks_masked_and_unicode_cursor() {
+        let (w, col) = line_window_with_cursor("abcdefghij", 10, 5);
+        assert_eq!(w, "ghij");
+        assert_eq!(col, 4);
+        let (w2, col2) = line_window_with_cursor("abcdefghij", 1, 5);
+        assert!(w2.starts_with("abcd"));
+        assert_eq!(col2, 1);
+        let (w3, col3) = line_window_with_cursor("模型名称worker", 8, 6);
+        assert!(str_width(&w3) <= 6);
+        assert!(col3 <= 6);
     }
 }

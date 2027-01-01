@@ -12,6 +12,8 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 use ratatui::text::Line;
 
+use crate::text::sanitize_inline;
+
 const AUTOWRAP_OFF: &str = "\x1b[?7l";
 const AUTOWRAP_ON: &str = "\x1b[?7h";
 
@@ -31,6 +33,7 @@ pub struct InlineTerminal {
     last_term_size: (u16, u16),
     row_ink_lens: Vec<usize>,
     prev_buf: Option<Buffer>,
+    scratch_buf: Option<Buffer>,
     stdout: io::Stdout,
 }
 
@@ -50,13 +53,14 @@ impl InlineTerminal {
             last_term_size: size,
             row_ink_lens: Vec::new(),
             prev_buf: None,
+            scratch_buf: None,
             stdout,
         })
     }
 
     pub fn terminal_size() -> (u16, u16) {
         let (w, h) = terminal::size().unwrap_or((80, 24));
-        (w.max(20), h.max(6))
+        (w.max(1), h.max(1))
     }
 
     /// Force next draw to perform a clean resize recovery even if OS size updates arrive a tick later.
@@ -73,10 +77,17 @@ impl InlineTerminal {
     ) -> io::Result<()> {
         let current_size = Self::terminal_size();
         let (width, term_rows) = current_size;
-        let max_height = term_rows.saturating_sub(2).max(1);
+        let max_height = term_rows.saturating_sub(1).max(1);
         let height = desired_height.clamp(1, max_height);
 
-        let mut buf = Buffer::empty(Rect::new(0, 0, width, height));
+        let rect = Rect::new(0, 0, width, height);
+        let mut buf = match self.scratch_buf.take() {
+            Some(mut scratch) if scratch.area == rect => {
+                scratch.reset();
+                scratch
+            }
+            _ => Buffer::empty(rect),
+        };
         render(&mut buf);
 
         let mut out: Vec<u8> = Vec::with_capacity(4096);
@@ -212,8 +223,10 @@ impl InlineTerminal {
             self.move_to(&mut out, 0, target_y)?;
         }
 
-        queue!(out, Print(AUTOWRAP_ON), EndSynchronizedUpdate)?;
-        self.prev_buf = Some(buf);
+        queue!(out, EndSynchronizedUpdate)?;
+        // Alternate the two buffers: the old previous frame becomes next
+        // frame's scratch space so steady-state drawing allocates nothing.
+        self.scratch_buf = self.prev_buf.replace(buf);
         self.stdout.write_all(&out)?;
         self.stdout.flush()
     }
@@ -276,7 +289,8 @@ impl InlineTerminal {
                     queue!(out, SetAttribute(Attribute::NoItalic))?;
                 }
                 active_mod = add;
-                queue!(out, Print(span.content.as_ref()))?;
+                let clean = sanitize_inline(span.content.as_ref());
+                queue!(out, Print(clean))?;
             }
             queue!(
                 out,
@@ -286,7 +300,7 @@ impl InlineTerminal {
             )?;
         }
 
-        queue!(out, EndSynchronizedUpdate)?;
+        queue!(out, Print(AUTOWRAP_ON), EndSynchronizedUpdate)?;
         self.stdout.write_all(&out)?;
         self.stdout.flush()?;
         self.active_height = 0;
@@ -357,23 +371,18 @@ pub(crate) fn physical_rows_above_cursor(
         return cursor_row;
     }
     let w = new_width as usize;
-    let cur_r = cursor_row as usize;
-    let mut extra_rows = 0usize;
-    for (r, &ink_len) in row_ink_lens.iter().enumerate() {
-        let cols = if r == cur_r {
-            ink_len.max(cursor_col as usize)
-        } else {
-            ink_len
-        };
-        if cols > w {
-            // A single row of `cols` display cells occupies ceil(cols / w) physical rows,
-            // i.e. (cols - 1) / w extra wraps on top of its first physical row.
-            extra_rows += (cols - 1) / w;
-        }
+    let cur_r = (cursor_row as usize).min(row_ink_lens.len());
+    let mut rows_above = 0usize;
+    for &ink_len in row_ink_lens.iter().take(cur_r) {
+        // Each logical row occupies at least one physical row; a row wider than
+        // the new terminal width wraps into extra physical rows.
+        let wraps = ink_len.div_ceil(w).max(1);
+        rows_above += wraps;
     }
-    (row_ink_lens.len() as u16)
-        .saturating_add(extra_rows as u16)
-        .saturating_sub(1)
+    if cur_r < row_ink_lens.len() {
+        rows_above += (cursor_col as usize) / w;
+    }
+    rows_above.min(u16::MAX as usize) as u16
 }
 
 impl Drop for InlineTerminal {
@@ -538,8 +547,11 @@ mod tests {
         assert_eq!(physical_rows_above_cursor(&lens, 3, 0, 100), 3);
         // Zooms in to 40 cols: row0 wraps +1, row1 +1, row2 +1, row3 fits -> total 3+3 = 6.
         assert_eq!(physical_rows_above_cursor(&lens, 3, 0, 40), 6);
-        // Zooms in to 20 cols: row0 +3, row1 +3, row2 +3, row3 +1 -> total 3 + 10 = 13.
-        assert_eq!(physical_rows_above_cursor(&lens, 3, 0, 20), 13);
+        // Zooms in to 20 cols: row0 4 rows, row1 4, row2 4 -> 12 rows above cursor.
+        assert_eq!(physical_rows_above_cursor(&lens, 3, 0, 20), 12);
+        // Cursor in the middle of the frame only reclaims rows above it.
+        assert_eq!(physical_rows_above_cursor(&lens, 1, 0, 100), 1);
+        assert_eq!(physical_rows_above_cursor(&lens, 1, 0, 40), 2);
         // Zooms out wider to 200 cols: 0 wraps -> 3.
         assert_eq!(physical_rows_above_cursor(&lens, 3, 0, 200), 3);
         // Empty buffer falls back gracefully.

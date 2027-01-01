@@ -27,6 +27,10 @@ pub struct ChatMessage {
     pub images: Option<Vec<String>>,
     #[serde(default)]
     pub extra_content: Option<Value>,
+    /// Opaque provider thinking blocks (Anthropic extended thinking) that must
+    /// be echoed back unchanged on subsequent tool turns.
+    #[serde(default)]
+    pub thinking_blocks: Option<Vec<Value>>,
 }
 
 impl Serialize for ChatMessage {
@@ -79,6 +83,7 @@ impl ChatMessage {
             tool_call_id: None,
             images: None,
             extra_content: None,
+            thinking_blocks: None,
         }
     }
 
@@ -91,6 +96,7 @@ impl ChatMessage {
             tool_call_id: None,
             images: None,
             extra_content: None,
+            thinking_blocks: None,
         }
     }
 
@@ -107,6 +113,7 @@ impl ChatMessage {
                 Some(images)
             },
             extra_content: None,
+            thinking_blocks: None,
         }
     }
 
@@ -119,6 +126,7 @@ impl ChatMessage {
             tool_call_id: Some(tool_call_id.into()),
             images: None,
             extra_content: None,
+            thinking_blocks: None,
         }
     }
 
@@ -135,7 +143,15 @@ impl ChatMessage {
             tool_call_id: None,
             images: None,
             extra_content: None,
+            thinking_blocks: None,
         }
+    }
+
+    pub fn with_thinking_blocks(mut self, blocks: Vec<Value>) -> Self {
+        if !blocks.is_empty() {
+            self.thinking_blocks = Some(blocks);
+        }
+        self
     }
 }
 
@@ -220,6 +236,7 @@ pub struct StreamOutcome {
     pub extra_content: Option<Value>,
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
+    pub thinking_blocks: Vec<Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -236,13 +253,15 @@ pub struct RequestOptions<'a> {
 
 fn gemini_supports_minimal(model: &str) -> bool {
     let lower = model.to_ascii_lowercase();
-    if lower.contains("gemini-4") {
-        lower.contains("helium")
-    } else if lower.contains("gemini-3") {
-        !lower.contains("pro")
-    } else {
-        false
+    if lower.contains("helium") {
+        return true;
     }
+    if lower.contains("gemini-4") || lower.contains("3.7") || lower.contains("3.8") {
+        return false;
+    }
+    lower.contains("gemini-3.5") && !lower.contains("pro")
+        || lower.contains("gemini-3.1-flash-lite")
+        || lower.contains("gemini-3-flash")
 }
 
 fn gemini_supports_xhigh(model: &str) -> bool {
@@ -274,20 +293,106 @@ fn gemini_thinking_level(model: &str, effort: EffortLevel) -> &'static str {
     }
 }
 
-fn gemini_25_effort(model: &str, effort: EffortLevel) -> &'static str {
+fn gemini_25_thinking_budget(model: &str, effort: EffortLevel) -> u64 {
     let lower = model.to_ascii_lowercase();
+    let flash = !lower.contains("pro");
     match effort {
         EffortLevel::Off => {
-            if lower.contains("pro") {
-                "low"
+            if flash {
+                0
             } else {
-                "none"
+                1024
             }
         }
-        EffortLevel::Low => "low",
+        EffortLevel::Low => 1024,
+        EffortLevel::Medium => 8192,
+        EffortLevel::High | EffortLevel::XHigh => 24576,
+    }
+}
+
+fn openai_reasoning_effort(model: &str, effort: EffortLevel) -> Option<&'static str> {
+    let m = model.to_ascii_lowercase();
+    let is_reasoning =
+        m.contains("gpt-5") || m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4");
+    if !is_reasoning {
+        return None;
+    }
+    if m.contains("gpt-5-pro") {
+        return Some("high");
+    }
+    if m.contains("gpt-5.2") || m.contains("gpt-5.1") {
+        return Some(match effort {
+            EffortLevel::Off => "none",
+            EffortLevel::Low => "low",
+            EffortLevel::Medium => "medium",
+            EffortLevel::High => "high",
+            EffortLevel::XHigh => "xhigh",
+        });
+    }
+    if m.contains("gpt-5") {
+        return Some(match effort {
+            EffortLevel::Off => "minimal",
+            EffortLevel::Low => "low",
+            EffortLevel::Medium => "medium",
+            EffortLevel::High | EffortLevel::XHigh => "high",
+        });
+    }
+    Some(match effort {
+        EffortLevel::Off | EffortLevel::Low => "low",
         EffortLevel::Medium => "medium",
         EffortLevel::High | EffortLevel::XHigh => "high",
+    })
+}
+
+fn groq_reasoning_effort(model: &str, effort: EffortLevel) -> Option<&'static str> {
+    let m = model.to_ascii_lowercase();
+    if m.contains("qwen3") && !m.contains("qwen3.8") {
+        return Some(match effort {
+            EffortLevel::Off => "none",
+            _ => "default",
+        });
     }
+    if m.contains("gpt-oss") || m.contains("qwen3.8") {
+        return Some(match effort {
+            EffortLevel::Off | EffortLevel::Low => "low",
+            EffortLevel::Medium => "medium",
+            EffortLevel::High | EffortLevel::XHigh => "high",
+        });
+    }
+    None
+}
+
+fn xai_reasoning_effort(model: &str, effort: EffortLevel) -> Option<&'static str> {
+    let m = model.to_ascii_lowercase();
+    if m.contains("grok-4.6") || m.contains("grok-4.7") {
+        return Some(match effort {
+            EffortLevel::Off => "none",
+            EffortLevel::Low => "low",
+            EffortLevel::Medium => "medium",
+            EffortLevel::High => "high",
+            EffortLevel::XHigh => "xhigh",
+        });
+    }
+    if m.contains("grok-4.3") {
+        return Some(match effort {
+            EffortLevel::Off => "none",
+            EffortLevel::Low => "low",
+            EffortLevel::Medium => "medium",
+            EffortLevel::High | EffortLevel::XHigh => "high",
+        });
+    }
+    if m.contains("grok-4") {
+        return None;
+    }
+    if m.contains("grok-3-mini") {
+        return Some(match effort {
+            EffortLevel::Off => "none",
+            EffortLevel::Low => "low",
+            EffortLevel::Medium => "medium",
+            EffortLevel::High | EffortLevel::XHigh => "high",
+        });
+    }
+    None
 }
 
 fn openai_compat_reasoning_effort(
@@ -296,44 +401,10 @@ fn openai_compat_reasoning_effort(
     effort: EffortLevel,
 ) -> Option<&'static str> {
     let provider = provider.to_ascii_lowercase();
-    let model = model.to_ascii_lowercase();
-    let reasoning = model_looks_reasoning_capable(&model);
     match provider.as_str() {
-        "openai" => {
-            if !reasoning && !model.starts_with('o') && !model.contains("gpt-5") {
-                return None;
-            }
-            match effort {
-                EffortLevel::Off => {
-                    if model.contains("gpt-5") {
-                        Some("minimal")
-                    } else {
-                        None
-                    }
-                }
-                EffortLevel::Low => Some("low"),
-                EffortLevel::Medium => Some("medium"),
-                EffortLevel::High => Some("high"),
-                EffortLevel::XHigh => {
-                    if model.contains("gpt-5") && !model.contains("mini") {
-                        Some("xhigh")
-                    } else {
-                        Some("high")
-                    }
-                }
-            }
-        }
-        "xai" | "groq" => {
-            if !reasoning {
-                return None;
-            }
-            match effort {
-                EffortLevel::Off => None,
-                EffortLevel::Low => Some("low"),
-                EffortLevel::Medium => Some("medium"),
-                EffortLevel::High | EffortLevel::XHigh => Some("high"),
-            }
-        }
+        "openai" => openai_reasoning_effort(model, effort),
+        "xai" => xai_reasoning_effort(model, effort),
+        "groq" => groq_reasoning_effort(model, effort),
         _ => None,
     }
 }
@@ -361,11 +432,12 @@ pub fn build_openai_compat_body(
         ProviderProtocol::GeminiOpenAi => {
             let lower_model = model.to_ascii_lowercase();
             if lower_model.contains("2.5") {
-                body["reasoning_effort"] = json!(gemini_25_effort(model, effort));
+                let budget = gemini_25_thinking_budget(model, effort);
                 body["extra_body"] = json!({
                     "google": {
                         "thinking_config": {
-                            "include_thoughts": true
+                            "thinking_budget": budget,
+                            "include_thoughts": budget > 0
                         }
                     }
                 });
@@ -383,13 +455,30 @@ pub fn build_openai_compat_body(
         }
         ProviderProtocol::OpenAiCompat => {
             if url.contains("openrouter.ai") {
+                // Medium is the default effort: let the routed model use its own
+                // default reasoning budget instead of forcing extended thinking
+                // on every OpenRouter model. Explicit effort choices still map.
                 if effort == EffortLevel::Off {
                     body["reasoning"] = json!({ "enabled": false });
-                } else {
+                } else if effort != EffortLevel::Medium {
                     body["reasoning"] = json!({ "effort": effort.as_str() });
                 }
             } else if let Some(eff) = openai_compat_reasoning_effort(provider, model, effort) {
                 body["reasoning_effort"] = json!(eff);
+            }
+            let plower = provider.to_ascii_lowercase();
+            let mlower = model.to_ascii_lowercase();
+            if plower == "groq" && !tools.as_array().is_none_or(Vec::is_empty) {
+                body["reasoning_format"] = json!("parsed");
+            }
+            let openai_reasoning = (plower == "openai" && model_looks_reasoning_capable(model))
+                || (url.contains("openrouter.ai")
+                    && (mlower.contains("gpt-5")
+                        || mlower.starts_with("o1")
+                        || mlower.starts_with("o3")
+                        || mlower.starts_with("o4")));
+            if openai_reasoning && let Some(m) = body.as_object_mut() {
+                m.remove("temperature");
             }
         }
         ProviderProtocol::AnthropicNative => {}
@@ -447,23 +536,28 @@ fn apply_optional_retry(
     state: &mut OptionalRetryState,
 ) -> bool {
     let lower = raw_error.to_ascii_lowercase();
-    let mentions_optional = [
+    let mentions_field = [
         "reasoning",
         "thinking",
         "effort",
         "extra_body",
         "stream_options",
         "include_usage",
-        "unsupported",
-        "unrecognized",
-        "unknown field",
-        "extra fields",
-        "not supported",
-        "invalid",
     ]
     .iter()
     .any(|k| lower.contains(k));
-    if !mentions_optional {
+    let mentions_problem = [
+        "unsupported",
+        "unrecognized",
+        "unknown",
+        "invalid",
+        "not supported",
+        "extra field",
+        "unexpected",
+    ]
+    .iter()
+    .any(|k| lower.contains(k));
+    if !(mentions_field && mentions_problem) {
         return false;
     }
 
@@ -495,7 +589,38 @@ fn apply_optional_retry(
         let lowered = downgrade_effort(*effort);
         if lowered != *effort {
             *effort = lowered;
-            *body = build_openai_compat_body(url, provider, model, *effort, messages, tools);
+            let model_lower = model.to_ascii_lowercase();
+            let protocol = detect_protocol(provider, url);
+            if body.get("reasoning").is_some() {
+                if *effort == EffortLevel::Off {
+                    body["reasoning"] = json!({ "enabled": false });
+                } else {
+                    body["reasoning"] = json!({ "effort": effort.as_str() });
+                }
+            } else if body.get("reasoning_effort").is_some() {
+                match openai_compat_reasoning_effort(provider, model, *effort) {
+                    Some(v) => body["reasoning_effort"] = json!(v),
+                    None => {
+                        if let Some(m) = body.as_object_mut() {
+                            m.remove("reasoning_effort");
+                        }
+                    }
+                }
+            } else if protocol == ProviderProtocol::GeminiOpenAi && body.get("extra_body").is_some()
+            {
+                if model_lower.contains("2.5") {
+                    let budget = gemini_25_thinking_budget(model, *effort);
+                    body["extra_body"]["google"]["thinking_config"]["thinking_budget"] =
+                        json!(budget);
+                    body["extra_body"]["google"]["thinking_config"]["include_thoughts"] =
+                        json!(budget > 0);
+                } else {
+                    body["extra_body"]["google"]["thinking_config"]["thinking_level"] =
+                        json!(gemini_thinking_level(model, *effort));
+                }
+            } else {
+                *body = build_openai_compat_body(url, provider, model, *effort, messages, tools);
+            }
             state.downgrades += 1;
             return true;
         }
@@ -512,6 +637,19 @@ fn apply_optional_retry(
         return true;
     }
     false
+}
+
+fn drain_sse_lines(buf: &mut Vec<u8>) -> Vec<String> {
+    let mut lines = Vec::new();
+    while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+        let raw: Vec<u8> = buf.drain(..=pos).collect();
+        let mut slice = &raw[..pos];
+        if slice.last() == Some(&b'\r') {
+            slice = &slice[..slice.len() - 1];
+        }
+        lines.push(String::from_utf8_lossy(slice).trim().to_string());
+    }
+    lines
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -559,17 +697,26 @@ pub async fn stream_chat_completion(
                 .header("HTTP-Referer", "https://github.com/maxy618/vexo")
                 .header("X-Title", "vexo");
         }
-        let resp = match r.send().await {
-            Ok(res) => res,
-            Err(e) if attempt < 2 => {
+        let resp = match tokio::time::timeout(std::time::Duration::from_secs(90), r.send()).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(e)) if attempt < 2 => {
                 let _ = e;
                 tokio::time::sleep(std::time::Duration::from_millis(750 * (attempt as u64 + 1)))
                     .await;
                 attempt += 1;
                 continue;
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 return Err(anyhow!(e)).with_context(|| format!("request to {url} failed"));
+            }
+            Err(_) if attempt < 2 => {
+                tokio::time::sleep(std::time::Duration::from_millis(750 * (attempt as u64 + 1)))
+                    .await;
+                attempt += 1;
+                continue;
+            }
+            Err(_) => {
+                return Err(anyhow!("timed out waiting for response headers from {url}"));
             }
         };
 
@@ -607,11 +754,24 @@ pub async fn stream_chat_completion(
 
         let mut outcome = StreamOutcome::default();
         let mut tool_acc: Vec<(String, String, String, Option<Value>)> = Vec::new();
-        let mut buf = String::new();
+        let mut buf: Vec<u8> = Vec::new();
         let mut stream = resp.bytes_stream();
         let mut stream_err: Option<anyhow::Error> = None;
 
-        while let Some(chunk) = stream.next().await {
+        loop {
+            let chunk = match tokio::time::timeout(
+                std::time::Duration::from_secs(120),
+                stream.next(),
+            )
+            .await
+            {
+                Ok(Some(c)) => c,
+                Ok(None) => break,
+                Err(_) => {
+                    stream_err = Some(anyhow!("stream idle timeout after 120s"));
+                    break;
+                }
+            };
             let bytes = match chunk {
                 Ok(b) => b,
                 Err(e) => {
@@ -619,11 +779,10 @@ pub async fn stream_chat_completion(
                     break;
                 }
             };
-            buf.push_str(&String::from_utf8_lossy(&bytes));
+            buf.extend_from_slice(&bytes);
+            let mut saw_done = false;
 
-            while let Some(pos) = buf.find('\n') {
-                let line = buf[..pos].trim().to_string();
-                buf.drain(..=pos);
+            for line in drain_sse_lines(&mut buf) {
                 if line.is_empty() || line.starts_with(':') {
                     continue;
                 }
@@ -633,6 +792,7 @@ pub async fn stream_chat_completion(
                 let data = data.trim();
                 if data == "[DONE]" {
                     buf.clear();
+                    saw_done = true;
                     break;
                 }
                 let Ok(val) = serde_json::from_str::<Value>(data) else {
@@ -699,6 +859,9 @@ pub async fn stream_chat_completion(
                         }
                     }
                 }
+            }
+            if saw_done {
+                break;
             }
         }
 
@@ -790,6 +953,11 @@ pub fn build_anthropic_body(
             }
             "assistant" => {
                 let mut blocks = Vec::new();
+                if let Some(tb) = &m.thinking_blocks {
+                    for b in tb {
+                        blocks.push(b.clone());
+                    }
+                }
                 if let Some(c) = &m.content
                     && !c.is_empty()
                 {
@@ -856,9 +1024,24 @@ pub fn build_anthropic_body(
         EffortLevel::XHigh => 28672,
     };
 
+    let thinking_supported = {
+        let m = model.to_ascii_lowercase();
+        !m.contains("claude-3-5")
+            && !m.contains("claude-3.5")
+            && (m.contains("claude-3-7")
+                || m.contains("claude-sonnet-4")
+                || m.contains("claude-opus-4")
+                || m.contains("claude-haiku-4"))
+    };
+    let thinking_on = budget > 0 && thinking_supported;
+    let max_tokens = if thinking_on {
+        (budget + 4096).max(8192)
+    } else {
+        4096
+    };
     let mut body = json!({
         "model": model,
-        "max_tokens": if budget > 0 { (budget + 4096).max(8192) } else { 4096 },
+        "max_tokens": max_tokens,
         "messages": anth_msgs,
         "stream": true,
     });
@@ -868,7 +1051,7 @@ pub fn build_anthropic_body(
     if !anth_tools.is_empty() {
         body["tools"] = json!(anth_tools);
     }
-    if budget > 0 {
+    if thinking_on {
         body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
     } else {
         body["temperature"] = json!(0.2);
@@ -900,15 +1083,23 @@ async fn stream_anthropic_messages(
         if let Some(key) = api_key {
             r = r.header("x-api-key", key);
         }
-        let resp = match r.send().await {
-            Ok(res) => res,
-            Err(e) if attempt < 2 => {
+        let resp = match tokio::time::timeout(std::time::Duration::from_secs(90), r.send()).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(e)) if attempt < 2 => {
                 let _ = e;
                 tokio::time::sleep(std::time::Duration::from_millis(750 * (attempt as u64 + 1)))
                     .await;
                 continue;
             }
-            Err(e) => return Err(anyhow!(e)).with_context(|| format!("request to {url} failed")),
+            Ok(Err(e)) => {
+                return Err(anyhow!(e)).with_context(|| format!("request to {url} failed"));
+            }
+            Err(_) if attempt < 2 => {
+                tokio::time::sleep(std::time::Duration::from_millis(750 * (attempt as u64 + 1)))
+                    .await;
+                continue;
+            }
+            Err(_) => return Err(anyhow!("timed out waiting for response headers from {url}")),
         };
         let status = resp.status();
         if !status.is_success() {
@@ -925,14 +1116,28 @@ async fn stream_anthropic_messages(
         }
 
         let mut outcome = StreamOutcome::default();
-        let mut buf = String::new();
+        let mut buf: Vec<u8> = Vec::new();
         let mut stream = resp.bytes_stream();
         let mut stream_err: Option<anyhow::Error> = None;
         let mut current_tool_idx: Option<usize> = None;
         let mut tool_json_acc: Vec<String> = Vec::new();
         let mut tool_started: Vec<(String, String)> = Vec::new();
+        let mut thinking_blocks: Vec<(usize, Value)> = Vec::new();
 
-        while let Some(chunk) = stream.next().await {
+        loop {
+            let chunk = match tokio::time::timeout(
+                std::time::Duration::from_secs(120),
+                stream.next(),
+            )
+            .await
+            {
+                Ok(Some(c)) => c,
+                Ok(None) => break,
+                Err(_) => {
+                    stream_err = Some(anyhow!("anthropic stream idle timeout after 120s"));
+                    break;
+                }
+            };
             let bytes = match chunk {
                 Ok(b) => b,
                 Err(e) => {
@@ -940,10 +1145,9 @@ async fn stream_anthropic_messages(
                     break;
                 }
             };
-            buf.push_str(&String::from_utf8_lossy(&bytes));
-            while let Some(pos) = buf.find('\n') {
-                let line = buf[..pos].trim().to_string();
-                buf.drain(..=pos);
+            buf.extend_from_slice(&bytes);
+            let mut saw_stop = false;
+            for line in drain_sse_lines(&mut buf) {
                 if line.is_empty() || line.starts_with(':') || line.starts_with("event:") {
                     continue;
                 }
@@ -971,6 +1175,36 @@ async fn stream_anthropic_messages(
                     }
                     Some("content_block_start") => {
                         let idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        if let Some(cb) = val.get("content_block") {
+                            match cb.get("type").and_then(Value::as_str) {
+                                Some("thinking") => {
+                                    let thinking = cb
+                                        .get("thinking")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let signature = cb
+                                        .get("signature")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_string);
+                                    let mut block =
+                                        json!({"type": "thinking", "thinking": thinking});
+                                    if let Some(sig) = signature {
+                                        block["signature"] = json!(sig);
+                                    }
+                                    thinking_blocks.push((idx, block));
+                                }
+                                Some("redacted_thinking") => {
+                                    if let Some(data) = cb.get("data") {
+                                        thinking_blocks.push((
+                                            idx,
+                                            json!({"type": "redacted_thinking", "data": data}),
+                                        ));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                         if let Some(cb) = val.get("content_block")
                             && cb.get("type").and_then(Value::as_str) == Some("tool_use")
                         {
@@ -1007,7 +1241,37 @@ async fn stream_anthropic_messages(
                                         && !t.is_empty()
                                     {
                                         outcome.reasoning_content.push_str(t);
+                                        if let Some((_, block)) =
+                                            thinking_blocks.iter_mut().rev().find(|(i, block)| {
+                                                *i == idx
+                                                    && block.get("type").and_then(Value::as_str)
+                                                        == Some("thinking")
+                                            })
+                                        {
+                                            let current = block
+                                                .get("thinking")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("");
+                                            block["thinking"] = json!(format!("{current}{t}"));
+                                        }
                                         on_chunk(StreamChunk::Thinking(t.to_string()));
+                                    }
+                                }
+                                Some("signature_delta") => {
+                                    if let Some(sig) =
+                                        delta.get("signature").and_then(Value::as_str)
+                                        && let Some((_, block)) =
+                                            thinking_blocks.iter_mut().rev().find(|(i, block)| {
+                                                *i == idx
+                                                    && block.get("type").and_then(Value::as_str)
+                                                        == Some("thinking")
+                                            })
+                                    {
+                                        let current = block
+                                            .get("signature")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("");
+                                        block["signature"] = json!(format!("{current}{sig}"));
                                     }
                                 }
                                 Some("text_delta") => {
@@ -1038,6 +1302,10 @@ async fn stream_anthropic_messages(
                     Some("content_block_stop") => {
                         current_tool_idx = None;
                     }
+                    Some("message_stop") => {
+                        saw_stop = true;
+                        break;
+                    }
                     Some("error") => {
                         let msg = val
                             .pointer("/error/message")
@@ -1047,6 +1315,9 @@ async fn stream_anthropic_messages(
                     }
                     _ => {}
                 }
+            }
+            if saw_stop {
+                break;
             }
         }
 
@@ -1058,6 +1329,11 @@ async fn stream_anthropic_messages(
                 continue;
             }
             return Err(err);
+        }
+
+        if !thinking_blocks.is_empty() {
+            thinking_blocks.sort_by_key(|(idx, _)| *idx);
+            outcome.thinking_blocks = thinking_blocks.into_iter().map(|(_, b)| b).collect();
         }
 
         for (i, (id, name)) in tool_started.into_iter().enumerate() {
@@ -1111,7 +1387,6 @@ pub fn extract_api_error(status: u16, body: &str) -> String {
 pub fn create_http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(90))
         .build()
         .context("failed to build HTTP client")
 }
@@ -1243,7 +1518,7 @@ mod tests {
         );
         assert_eq!(
             b38["extra_body"]["google"]["thinking_config"]["thinking_level"],
-            "minimal"
+            "low"
         );
 
         // Gemini 4 Carbon rejects minimal (only Helium accepts it) and rejects xhigh.
@@ -1285,10 +1560,10 @@ mod tests {
             &msgs,
             &tools,
         );
-        assert_eq!(b25["reasoning_effort"], "none");
+        assert!(b25.get("reasoning_effort").is_none());
         assert_eq!(
-            b25["extra_body"]["google"]["thinking_config"]["include_thoughts"],
-            true
+            b25["extra_body"]["google"]["thinking_config"]["thinking_budget"],
+            0
         );
         let b25_pro_off = build_openai_compat_body(
             "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
@@ -1298,7 +1573,10 @@ mod tests {
             &msgs,
             &tools,
         );
-        assert_eq!(b25_pro_off["reasoning_effort"], "low");
+        assert_eq!(
+            b25_pro_off["extra_body"]["google"]["thinking_config"]["thinking_budget"],
+            1024
+        );
         let b25_xhigh = build_openai_compat_body(
             "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
             "gemini",
@@ -1307,7 +1585,11 @@ mod tests {
             &msgs,
             &tools,
         );
-        assert_eq!(b25_xhigh["reasoning_effort"], "high");
+        assert!(b25_xhigh.get("reasoning_effort").is_none());
+        assert_eq!(
+            b25_xhigh["extra_body"]["google"]["thinking_config"]["thinking_budget"],
+            24576
+        );
     }
 
     #[test]
@@ -1363,7 +1645,36 @@ mod tests {
             &msgs,
             &tools,
         );
-        assert_eq!(gpt5_xhigh["reasoning_effort"], "xhigh");
+        assert_eq!(gpt5_xhigh["reasoning_effort"], "high");
+        assert!(gpt5_xhigh.get("temperature").is_none());
+        let gpt52_off = build_openai_compat_body(
+            "https://api.openai.com/v1/chat/completions",
+            "openai",
+            "gpt-5.2",
+            EffortLevel::Off,
+            &msgs,
+            &tools,
+        );
+        assert_eq!(gpt52_off["reasoning_effort"], "none");
+        assert!(gpt52_off.get("temperature").is_none());
+        let gpt5_pro_low = build_openai_compat_body(
+            "https://api.openai.com/v1/chat/completions",
+            "openai",
+            "gpt-5-pro",
+            EffortLevel::Low,
+            &msgs,
+            &tools,
+        );
+        assert_eq!(gpt5_pro_low["reasoning_effort"], "high");
+        let haiku = build_anthropic_body(
+            "claude-3-5-haiku-latest",
+            EffortLevel::Medium,
+            &msgs,
+            &tools,
+        );
+        assert!(haiku.get("thinking").is_none());
+        assert_eq!(haiku["temperature"], 0.2);
+        assert_eq!(haiku["max_tokens"], 4096);
         let gpt41_high = build_openai_compat_body(
             "https://api.openai.com/v1/chat/completions",
             "openai",
@@ -1491,6 +1802,24 @@ mod tests {
             &tools,
         );
         assert_eq!(or_body["reasoning"]["enabled"], false);
+        let or_medium = build_openai_compat_body(
+            "https://openrouter.ai/api/v1/chat/completions",
+            "openrouter",
+            "nvidia/nemotron-3.5-super-vl:free",
+            EffortLevel::Medium,
+            &msgs,
+            &tools,
+        );
+        assert!(or_medium.get("reasoning").is_none());
+        let or_high = build_openai_compat_body(
+            "https://openrouter.ai/api/v1/chat/completions",
+            "openrouter",
+            "nvidia/nemotron-3.5-super-vl:free",
+            EffortLevel::High,
+            &msgs,
+            &tools,
+        );
+        assert_eq!(or_high["reasoning"]["effort"], "high");
 
         let anth = build_anthropic_body("claude-sonnet-4-5", EffortLevel::High, &msgs, &tools);
         assert_eq!(anth["thinking"]["type"], "enabled");
@@ -1498,5 +1827,83 @@ mod tests {
         assert!(anth.get("temperature").is_none());
         assert_eq!(anth["system"], "sys");
         assert_eq!(anth["tools"][0]["name"], "run_shell");
+    }
+
+    #[test]
+    fn sse_line_drain_preserves_utf8_split_across_chunks() {
+        let text = "data: {\"choices\":[{\"delta\":{\"content\":\"привет\"}}]}";
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.push(b'\n');
+        // split inside the Cyrillic 'п' (2-byte UTF-8)
+        let pos = text.find('п').unwrap() + 1;
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&bytes[..pos]);
+        assert!(drain_sse_lines(&mut buf).is_empty());
+        buf.extend_from_slice(&bytes[pos..]);
+        let lines = drain_sse_lines(&mut buf);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("привет"), "line={}", lines[0]);
+        assert!(!lines[0].contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn auth_error_does_not_trigger_optional_effort_retry() {
+        let msgs = vec![ChatMessage::user("hi")];
+        let tools = json!([]);
+        let url = "https://api.openai.com/v1/chat/completions";
+        let mut body =
+            build_openai_compat_body(url, "openai", "o4-mini", EffortLevel::High, &msgs, &tools);
+        let mut effort = EffortLevel::High;
+        let mut state = OptionalRetryState::default();
+        assert!(!apply_optional_retry(
+            &mut body,
+            &mut effort,
+            url,
+            "openai",
+            "o4-mini",
+            &msgs,
+            &tools,
+            "API error 401: invalid api key supplied",
+            &mut state,
+        ));
+        assert_eq!(effort, EffortLevel::High);
+        assert_eq!(body["reasoning_effort"], "high");
+    }
+
+    #[test]
+    fn anthropic_body_roundtrips_thinking_blocks_before_tools() {
+        let mut assistant = ChatMessage::assistant(
+            Some("checking".to_string()),
+            None,
+            Some(vec![OpenAiToolCall {
+                id: "call_1".to_string(),
+                kind: "function".to_string(),
+                function: OpenAiFunctionCall {
+                    name: "run_shell".to_string(),
+                    arguments: "{\"command\":\"ls\"}".to_string(),
+                },
+                extra_content: None,
+            }]),
+        );
+        assistant.thinking_blocks = Some(vec![json!({
+            "type": "thinking",
+            "thinking": "secret thoughts",
+            "signature": "sig-abc"
+        })]);
+        let msgs = vec![
+            ChatMessage::user("hi"),
+            assistant,
+            ChatMessage::tool("call_1", "ok"),
+        ];
+        let body =
+            build_anthropic_body("claude-sonnet-4-5", EffortLevel::Medium, &msgs, &json!([]));
+        let content = &body["messages"][1]["content"];
+        assert_eq!(content[0]["type"], "thinking");
+        assert_eq!(content[0]["signature"], "sig-abc");
+        assert_eq!(content[1]["type"], "text");
+        assert_eq!(content[2]["type"], "tool_use");
+        // OpenAI-compatible serialization never leaks Anthropic thinking blocks.
+        let serialized = serde_json::to_value(&msgs[1]).unwrap();
+        assert!(serialized.get("thinking_blocks").is_none());
     }
 }

@@ -19,13 +19,11 @@ fn edit_cursor_pos(area: Rect, input: &str, cursor: usize, masked: bool) -> (u16
     let h = area.height.max(1);
     let (left, _, _) = stage_layout(Rect::new(area.x, area.y, area.width, h));
     let field_w = (left.width as usize).saturating_sub(6).max(6);
-    let shown_chars = if masked {
-        input.chars().count()
-    } else {
-        cursor.min(input.chars().count())
-    };
-    let start_char = cursor.saturating_sub(field_w.saturating_sub(2));
-    let col_off = shown_chars.saturating_sub(start_char);
+    let _ = masked;
+    let len = input.chars().count();
+    let cur = cursor.min(len);
+    let start_char = cur.saturating_sub(field_w.saturating_sub(2));
+    let col_off = cur.saturating_sub(start_char);
     let cx = (area.x + left.x + 4 + col_off.min(field_w) as u16)
         .min(area.x + left.x + left.width.saturating_sub(2));
     let cy = area.y + 3.min(h.saturating_sub(1));
@@ -226,6 +224,10 @@ impl SettingsState {
             return false;
         }
         if matches_action(&key, crate::keys::Action::SmartCtrlC) {
+            if let SettingsMode::PickTheme { original, .. } = &self.mode {
+                self.config.theme = original.clone();
+            }
+            self.mode = SettingsMode::List;
             return true;
         }
         let mode = std::mem::replace(&mut self.mode, SettingsMode::List);
@@ -244,7 +246,7 @@ impl SettingsState {
                 masked,
                 target,
             } => {
-                let closed = self.handle_edit_key(
+                let exited = self.handle_edit_key(
                     key,
                     &title,
                     &hint,
@@ -253,7 +255,9 @@ impl SettingsState {
                     masked,
                     target,
                 );
-                if !closed && self.mode == SettingsMode::List {
+                if exited {
+                    self.mode = SettingsMode::List;
+                } else {
                     self.mode = SettingsMode::EditText {
                         title,
                         hint,
@@ -263,7 +267,7 @@ impl SettingsState {
                         target,
                     };
                 }
-                closed
+                false
             }
         }
     }
@@ -367,7 +371,8 @@ impl SettingsState {
                 self.save_with_notice(&format!("Saved · mode {label}"));
             }
             SettingsItem::Theme => {
-                let cur = self.config.theme.as_str();
+                let cur =
+                    vexo_protocol::canonical_theme_name(&self.config.theme).unwrap_or("aurora");
                 let idx = THEME_NAMES.iter().position(|&t| t == cur).unwrap_or(0);
                 self.mode = SettingsMode::PickTheme {
                     selected: idx,
@@ -403,6 +408,7 @@ impl SettingsState {
                     12 => 24,
                     24 => 40,
                     40 => 64,
+                    64 => 100,
                     _ => 12,
                 };
                 let v = self.config.max_steps;
@@ -578,7 +584,7 @@ impl SettingsState {
         let _ = (title, hint, masked);
         match key.code {
             KeyCode::Esc => {
-                self.mode = SettingsMode::List;
+                return true;
             }
             KeyCode::Enter => {
                 let trimmed = input.trim().to_string();
@@ -599,7 +605,7 @@ impl SettingsState {
                         }
                     }
                 }
-                self.mode = SettingsMode::List;
+                return true;
             }
             KeyCode::Backspace => {
                 if *cursor > 0 {
@@ -630,6 +636,9 @@ impl SettingsState {
     }
 
     pub fn cursor_pos(&self, area: Rect) -> Option<(u16, u16)> {
+        if area.height < 4 && matches!(self.mode, SettingsMode::EditText { .. }) {
+            return None;
+        }
         match &self.mode {
             SettingsMode::EditText {
                 input,
@@ -1047,9 +1056,10 @@ impl SettingsState {
                     }
                 }
             }
-            SettingsMode::PickTheme { selected, .. } => {
+            SettingsMode::PickTheme { selected, original } => {
                 let visible = body_rows;
                 let start = selected.saturating_sub(visible.saturating_sub(1));
+                let has_bar = THEME_NAMES.len() > visible && lw >= 14;
                 for (vi, &name) in THEME_NAMES.iter().enumerate().skip(start).take(visible) {
                     let row = vi.saturating_sub(start) as u16;
                     let y = area.y + 1 + row;
@@ -1083,9 +1093,9 @@ impl SettingsState {
                             Style::default().fg(theme.rail_dim).bg(theme.bg)
                         },
                     );
-                    let is_cur = self.config.theme == name;
+                    let is_cur = vexo_protocol::canonical_theme_name(&original) == Some(name);
                     let title = if is_cur {
-                        format!("{name}  (selected)")
+                        format!("{name}  (current)")
                     } else {
                         name.to_string()
                     };
@@ -1115,6 +1125,27 @@ impl SettingsState {
                                 .fg(*col)
                                 .bg(if active { focus_bg } else { theme.bg }),
                         );
+                    }
+                    if has_bar && y < area.y + h {
+                        let max_start = THEME_NAMES.len().saturating_sub(visible).max(1);
+                        let thumb = if visible <= 1 {
+                            0u16
+                        } else {
+                            ((start * (visible - 1)) / max_start) as u16
+                        };
+                        let bar_x = cx0 + left.width - 1;
+                        let (glyph, st) = if row == thumb {
+                            (
+                                "┃",
+                                Style::default()
+                                    .fg(theme.accent)
+                                    .bg(theme.bg)
+                                    .add_modifier(Modifier::BOLD),
+                            )
+                        } else {
+                            ("│", Style::default().fg(theme.dim).bg(theme.bg))
+                        };
+                        buf.set_stringn(bar_x, y, glyph, 1, st);
                     }
                 }
             }
@@ -1232,25 +1263,16 @@ impl SettingsState {
         }
 
         // Single-source-of-truth footer: Ctrl-only hints.
-        let mood = vex
-            .as_ref()
-            .map(|v| v.mood)
-            .unwrap_or(vexo_fx::MascotMood::Idle);
-        crate::ambient::paint_ambient(
-            buf,
-            Rect::new(cx0, area.y + 1, left.width, h.saturating_sub(1)),
-            time,
-            theme,
-            mood,
-        );
-        draw_footer_hints(
-            buf,
-            cx0 + 2,
-            area.y + h.saturating_sub(1),
-            "ctrl+c close",
-            lw.saturating_sub(2),
-            theme,
-        );
+        if h >= 2 && !(matches!(self.mode, SettingsMode::EditText { .. }) && h < 5) {
+            draw_footer_hints(
+                buf,
+                cx0 + 2,
+                area.y + h.saturating_sub(1),
+                "ctrl+c close",
+                lw.saturating_sub(2),
+                theme,
+            );
+        }
         if let (Some(right), Some(v)) = (right, vex)
             && let Some(stage_rect) = crate::ui::vex_stage_rect(area, Some(right), h, tier)
         {
@@ -1462,7 +1484,7 @@ mod tests {
             "selected theme {last} must scroll into view:\n{text}"
         );
         assert!(
-            !text.contains("aurora  (selected)"),
+            !text.contains("aurora  (current)"),
             "top of list should scroll away when selecting bottom"
         );
     }
@@ -1630,5 +1652,37 @@ mod tests {
                 assert!(ink, "size {w}x{h}: live Vex ink missing beside settings");
             }
         }
+    }
+
+    #[test]
+    fn edit_enter_and_esc_return_to_list_and_persist_correctly() {
+        let mut st = SettingsState::new_ephemeral(Config::default());
+        st.list_selected = 2; // API Key
+        st.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(st.mode, SettingsMode::EditText { .. }));
+        st.handle_key(key(KeyCode::Char('a'), KeyModifiers::NONE));
+        st.handle_key(key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(matches!(st.mode, SettingsMode::List));
+        assert_eq!(st.config.active_api_key_stored(), None);
+        st.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        st.handle_key(key(KeyCode::Char('k'), KeyModifiers::NONE));
+        st.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(st.mode, SettingsMode::List));
+        assert_eq!(st.config.active_api_key_stored(), Some("k"));
+    }
+
+    #[test]
+    fn ctrl_c_in_theme_picker_reverts_preview() {
+        let cfg = Config {
+            theme: "aurora".to_string(),
+            ..Default::default()
+        };
+        let mut st = SettingsState::new_ephemeral(cfg);
+        st.list_selected = 5;
+        st.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        st.handle_key(key(KeyCode::Down, KeyModifiers::NONE));
+        assert_ne!(st.config.theme, "aurora");
+        assert!(st.handle_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL)));
+        assert_eq!(st.config.theme, "aurora");
     }
 }

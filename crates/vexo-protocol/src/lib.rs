@@ -4,6 +4,47 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+pub const THEME_NAMES: &[&str] = &[
+    "aurora",
+    "nord",
+    "tokyo-night",
+    "catppuccin",
+    "gruvbox",
+    "monochrome",
+    "dracula",
+    "one-dark",
+    "solarized-dark",
+    "kanagawa",
+    "rose-pine",
+    "everforest",
+    "ayu-mirage",
+    "monokai-pro",
+    "github-dark",
+    "synthwave-84",
+];
+
+pub fn canonical_theme_name(input: &str) -> Option<&'static str> {
+    match input.trim().to_ascii_lowercase().as_str() {
+        "aurora" => Some("aurora"),
+        "nord" => Some("nord"),
+        "tokyo-night" | "tokyonight" => Some("tokyo-night"),
+        "catppuccin" | "catppuccin-mocha" => Some("catppuccin"),
+        "gruvbox" => Some("gruvbox"),
+        "monochrome" | "mono" => Some("monochrome"),
+        "dracula" => Some("dracula"),
+        "one-dark" | "onedark" => Some("one-dark"),
+        "solarized-dark" | "solarized" => Some("solarized-dark"),
+        "kanagawa" | "kanagawa-wave" => Some("kanagawa"),
+        "rose-pine" | "rosepine" | "rose_pine" => Some("rose-pine"),
+        "everforest" => Some("everforest"),
+        "ayu-mirage" | "ayu" => Some("ayu-mirage"),
+        "monokai-pro" | "monokai" => Some("monokai-pro"),
+        "github-dark" | "github" => Some("github-dark"),
+        "synthwave-84" | "synthwave" => Some("synthwave-84"),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EffortLevel {
@@ -373,5 +414,17 @@ mod tests {
         assert_eq!(ConfirmMode::Auto.next(), ConfirmMode::All);
         assert_eq!(ConfirmMode::All.next(), ConfirmMode::None);
         assert_eq!(ConfirmMode::None.next(), ConfirmMode::Auto);
+    }
+
+    #[test]
+    fn theme_names_include_full_palette_and_aliases() {
+        assert_eq!(THEME_NAMES.len(), 16);
+        for name in THEME_NAMES {
+            assert_eq!(canonical_theme_name(name), Some(*name));
+        }
+        assert_eq!(canonical_theme_name("mono"), Some("monochrome"));
+        assert_eq!(canonical_theme_name("Dracula"), Some("dracula"));
+        assert_eq!(canonical_theme_name("rose_pine"), Some("rose-pine"));
+        assert_eq!(canonical_theme_name("nope"), None);
     }
 }

@@ -30,10 +30,11 @@ pub fn paint_ambient(buf: &mut Buffer, region: Rect, time: f32, theme: Theme, mo
     if region.width == 0 || region.height == 0 || theme.input_bg == Color::Reset {
         return;
     }
+    let time = if time.is_finite() { time.max(0.0) } else { 0.0 };
     let active = active_mood(mood);
-    let density_per_mille: u32 = if active { 18 } else { 12 };
-    let drift_speed = if active { 0.22 } else { 0.09 };
-    let drift = (time * drift_speed).floor() as i64;
+    let density_per_mille: u32 = if active { 16 } else { 11 };
+    let drift_speed = if active { 0.10 } else { 0.05 };
+    let drift = ((time * drift_speed).floor() as i64).clamp(-1_000_000, 1_000_000);
     let area = buf.area;
     let x0 = region.x.max(area.x);
     let x1 = region
@@ -51,20 +52,24 @@ pub fn paint_ambient(buf: &mut Buffer, region: Rect, time: f32, theme: Theme, mo
     let dim_tint = mix(
         theme.border_dim,
         theme.accent,
-        if active { 0.55 } else { 0.32 },
+        if active { 0.50 } else { 0.30 },
     );
     let alt_tint = mix(
         theme.border_dim,
         theme.accent_alt,
-        if active { 0.45 } else { 0.28 },
+        if active { 0.42 } else { 0.26 },
     );
     for y in y0..y1 {
-        for x in x0..x1 {
+        // Only completely empty rows get dust; never fill one-cell gaps inside text.
+        let row_has_content = (x0..x1).any(|x| {
             let cell = &buf[(x, y)];
-            if cell.symbol() != " " || cell.bg != Color::Reset || cell.fg != Color::Reset {
-                continue;
-            }
-            let bx = x as i64 - drift;
+            cell.symbol() != " " || cell.bg != Color::Reset || cell.fg != Color::Reset
+        });
+        if row_has_content {
+            continue;
+        }
+        for x in x0..x1 {
+            let bx = (x as i64) - drift;
             let h = hash(bx, y as i64, 0xA11CE);
             if h % 1000 >= density_per_mille {
                 continue;
@@ -73,9 +78,9 @@ pub fn paint_ambient(buf: &mut Buffer, region: Rect, time: f32, theme: Theme, mo
             let twinkle = 0.5 + 0.5 * (time * (if active { 0.85 } else { 0.45 }) + phase).sin();
             let base = if h & 1 == 0 { dim_tint } else { alt_tint };
             let strength = if active {
-                0.20 + 0.28 * twinkle
+                0.10 + 0.14 * twinkle
             } else {
-                0.12 + 0.18 * twinkle
+                0.07 + 0.10 * twinkle
             };
             let fg = mix(theme.border_dim, base, strength);
             let glyph = match h % 11 {

@@ -125,7 +125,7 @@ fn build_inline_fix_demo() -> Value {
     let theme = Theme::dark();
     let pal = vexo_tui::theme::mascot_palette();
     let w = 100u16;
-    let h = 13u16;
+    let h = 14u16;
     let mut frames = Vec::new();
     let mut durations = Vec::new();
 
@@ -155,6 +155,8 @@ fn build_inline_fix_demo() -> Value {
             effort: vexo_protocol::EffortLevel::Medium,
             last_steps: Vec::new(),
             last_answer: Vec::new(),
+            chat_history: Vec::new(),
+            chat_cache: std::cell::RefCell::new(None),
             last_elapsed_ms: None,
             total_turns: 0,
             show_details: false,
@@ -168,7 +170,7 @@ fn build_inline_fix_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_input(area, buf, &view, &mut vex, theme);
         });
-        frames.push(json!({"phase": "composer", "buf": snap}));
+        frames.push(json!({"phase": "composer", "buf": snap, "time": vex.time}));
         durations.push(75);
     }
     let chars: Vec<char> = prompt.chars().collect();
@@ -200,6 +202,8 @@ fn build_inline_fix_demo() -> Value {
                 effort: vexo_protocol::EffortLevel::Medium,
                 last_steps: Vec::new(),
                 last_answer: Vec::new(),
+                chat_history: Vec::new(),
+                chat_cache: std::cell::RefCell::new(None),
                 last_elapsed_ms: None,
                 total_turns: 0,
                 show_details: false,
@@ -213,7 +217,7 @@ fn build_inline_fix_demo() -> Value {
             let snap = render_into_snapshot(w, h, |area, buf| {
                 render_input(area, buf, &view, &mut vex, theme);
             });
-            frames.push(json!({"phase": "typing", "buf": snap}));
+            frames.push(json!({"phase": "typing", "buf": snap, "time": vex.time}));
             durations.push(75);
         }
     }
@@ -232,7 +236,7 @@ fn build_inline_fix_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "thinking", "buf": snap}));
+        frames.push(json!({"phase": "thinking", "buf": snap, "time": vex.time}));
         durations.push(75);
     }
 
@@ -288,7 +292,7 @@ fn build_inline_fix_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "scan", "buf": snap}));
+        frames.push(json!({"phase": "scan", "buf": snap, "time": vex.time}));
         durations.push(75);
     }
 
@@ -321,7 +325,7 @@ fn build_inline_fix_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "edit", "buf": snap}));
+        frames.push(json!({"phase": "edit", "buf": snap, "time": vex.time}));
         durations.push(75);
     }
 
@@ -354,7 +358,7 @@ fn build_inline_fix_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "bash", "buf": snap}));
+        frames.push(json!({"phase": "bash", "buf": snap, "time": vex.time}));
         durations.push(75);
     }
 
@@ -384,7 +388,7 @@ fn build_inline_fix_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "celebrate", "buf": snap}));
+        frames.push(json!({"phase": "celebrate", "buf": snap, "time": vex.time}));
         durations.push(75);
     }
 
@@ -406,6 +410,8 @@ fn build_inline_fix_demo() -> Value {
             effort: vexo_protocol::EffortLevel::Medium,
             last_steps: Vec::new(),
             last_answer: Vec::new(),
+            chat_history: Vec::new(),
+            chat_cache: std::cell::RefCell::new(None),
             last_elapsed_ms: Some(7300),
             total_turns: 1,
             show_details: false,
@@ -419,7 +425,7 @@ fn build_inline_fix_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_input(area, buf, &view, &mut vex, theme);
         });
-        frames.push(json!({"phase": "followup", "buf": snap}));
+        frames.push(json!({"phase": "followup", "buf": snap, "time": vex.time}));
         durations.push(85);
     }
 
@@ -543,7 +549,7 @@ fn build_context_fts_demo() -> Value {
     let theme = Theme::dark();
     let pal = vexo_tui::theme::mascot_palette();
     let w = 100u16;
-    let h = 12u16;
+    let h = 14u16;
     let mut frames = Vec::new();
     let mut durations = Vec::new();
 
@@ -601,7 +607,7 @@ fn build_context_fts_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "scan", "buf": snap}));
+        frames.push(json!({"phase": "scan", "buf": snap, "time": vex.time}));
         durations.push(85);
     }
 
@@ -640,7 +646,7 @@ fn build_context_fts_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "edit", "buf": snap}));
+        frames.push(json!({"phase": "edit", "buf": snap, "time": vex.time}));
         durations.push(85);
     }
 
@@ -662,7 +668,7 @@ fn build_context_fts_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "celebrate", "buf": snap}));
+        frames.push(json!({"phase": "celebrate", "buf": snap, "time": vex.time}));
         durations.push(85);
     }
 
@@ -678,7 +684,7 @@ fn build_research_todo_demo() -> Value {
     let theme = Theme::dark();
     let pal = vexo_tui::theme::mascot_palette();
     let w = 100u16;
-    let h = 12u16;
+    let h = 14u16;
     let mut frames = Vec::new();
     let mut durations = Vec::new();
 
@@ -717,7 +723,7 @@ fn build_research_todo_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "plan", "buf": snap}));
+        frames.push(json!({"phase": "plan", "buf": snap, "time": vex.time}));
         durations.push(85);
     }
 
@@ -754,7 +760,7 @@ fn build_research_todo_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "web", "buf": snap}));
+        frames.push(json!({"phase": "web", "buf": snap, "time": vex.time}));
         durations.push(85);
     }
 
@@ -786,7 +792,7 @@ fn build_research_todo_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "ctx", "buf": snap}));
+        frames.push(json!({"phase": "ctx", "buf": snap, "time": vex.time}));
         durations.push(85);
     }
 
@@ -818,7 +824,7 @@ fn build_research_todo_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "edit", "buf": snap}));
+        frames.push(json!({"phase": "edit", "buf": snap, "time": vex.time}));
         durations.push(85);
     }
 
@@ -840,7 +846,7 @@ fn build_research_todo_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "celebrate", "buf": snap}));
+        frames.push(json!({"phase": "celebrate", "buf": snap, "time": vex.time}));
         durations.push(85);
     }
 
@@ -856,7 +862,7 @@ fn build_safety_confirm_demo() -> Value {
     let theme = Theme::dark();
     let pal = vexo_tui::theme::mascot_palette();
     let w = 100u16;
-    let h = 13u16;
+    let h = 14u16;
     let mut frames = Vec::new();
     let mut durations = Vec::new();
 
@@ -936,7 +942,7 @@ fn build_safety_confirm_demo() -> Value {
             let snap = render_into_snapshot(w, h, |area, buf| {
                 render_working(area, buf, &working, &mut vex, theme);
             });
-            frames.push(json!({"phase": "confirm", "buf": snap}));
+            frames.push(json!({"phase": "confirm", "buf": snap, "time": vex.time}));
             durations.push(120);
         }
     }
@@ -963,7 +969,7 @@ fn build_safety_confirm_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "celebrate", "buf": snap}));
+        frames.push(json!({"phase": "celebrate", "buf": snap, "time": vex.time}));
         durations.push(85);
     }
 
@@ -979,7 +985,7 @@ fn build_self_update_demo() -> Value {
     let theme = Theme::dark();
     let pal = vexo_tui::theme::mascot_palette();
     let w = 100u16;
-    let h = 12u16;
+    let h = 14u16;
     let mut frames = Vec::new();
     let mut durations = Vec::new();
 
@@ -1007,7 +1013,7 @@ fn build_self_update_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_update(area, buf, &view, &mut vex, theme);
         });
-        frames.push(json!({"phase": "prompt", "buf": snap}));
+        frames.push(json!({"phase": "prompt", "buf": snap, "time": vex.time}));
         durations.push(95);
     }
 
@@ -1026,7 +1032,7 @@ fn build_self_update_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_update(area, buf, &view, &mut vex, theme);
         });
-        frames.push(json!({"phase": "downloading", "buf": snap}));
+        frames.push(json!({"phase": "downloading", "buf": snap, "time": vex.time}));
         durations.push(95);
     }
 
@@ -1045,7 +1051,7 @@ fn build_self_update_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_update(area, buf, &view, &mut vex, theme);
         });
-        frames.push(json!({"phase": "updated", "buf": snap}));
+        frames.push(json!({"phase": "updated", "buf": snap, "time": vex.time}));
         durations.push(95);
     }
 
@@ -1123,7 +1129,7 @@ fn build_code_mode_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "thinking", "buf": snap}));
+        frames.push(json!({"phase": "thinking", "buf": snap, "time": vex.time}));
         durations.push(90);
     }
 
@@ -1157,7 +1163,7 @@ fn build_code_mode_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "code", "buf": snap}));
+        frames.push(json!({"phase": "code", "buf": snap, "time": vex.time}));
         durations.push(95);
     }
 
@@ -1180,7 +1186,7 @@ fn build_code_mode_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "celebrate", "buf": snap}));
+        frames.push(json!({"phase": "celebrate", "buf": snap, "time": vex.time}));
         durations.push(90);
     }
 
@@ -1259,7 +1265,7 @@ fn build_task_trace_demos() -> Vec<Value> {
     let pal = vexo_tui::theme::mascot_palette();
     let dir = demo_dir();
     let w = 96u16;
-    let h = 12u16;
+    let h = 14u16;
     let mut out = Vec::new();
 
     for tier in 1..=10usize {
@@ -1327,6 +1333,8 @@ fn build_task_trace_demos() -> Vec<Value> {
                 effort: vexo_protocol::EffortLevel::Medium,
                 last_steps: Vec::new(),
                 last_answer: Vec::new(),
+                chat_history: Vec::new(),
+                chat_cache: std::cell::RefCell::new(None),
                 last_elapsed_ms: None,
                 total_turns: 0,
                 show_details: false,
@@ -1340,7 +1348,7 @@ fn build_task_trace_demos() -> Vec<Value> {
             let snap = render_into_snapshot(w, h, |area, buf| {
                 render_input(area, buf, &view, &mut vex, theme);
             });
-            frames.push(json!({"phase": "prompt", "buf": snap}));
+            frames.push(json!({"phase": "prompt", "buf": snap, "time": vex.time}));
             durations.push(95);
         }
 
@@ -1472,7 +1480,7 @@ fn build_task_trace_demos() -> Vec<Value> {
                     render_working(area, buf, &working, &mut vex, theme);
                 });
                 let phase = if f < 3 { "step_run" } else { "step_done" };
-                frames.push(json!({"phase": phase, "buf": snap}));
+                frames.push(json!({"phase": phase, "buf": snap, "time": vex.time}));
                 durations.push(90);
             }
         }
@@ -1496,7 +1504,8 @@ fn build_task_trace_demos() -> Vec<Value> {
             });
             frames.push(json!({
                 "phase": if passed { "celebrate" } else { "error" },
-                "buf": snap
+                "buf": snap,
+                "time": vex.time
             }));
             durations.push(90);
         }
@@ -1574,6 +1583,8 @@ fn build_skills_autocomplete_demo() -> Value {
                 effort: vexo_protocol::EffortLevel::Medium,
                 last_steps: Vec::new(),
                 last_answer: Vec::new(),
+                chat_history: Vec::new(),
+                chat_cache: std::cell::RefCell::new(None),
                 last_elapsed_ms: None,
                 total_turns: 0,
                 show_details: false,
@@ -1587,7 +1598,7 @@ fn build_skills_autocomplete_demo() -> Value {
             let snap = render_into_snapshot(w, h, |area, buf| {
                 render_input(area, buf, &view, &mut vex, theme);
             });
-            frames.push(json!({"phase": "popup", "buf": snap}));
+            frames.push(json!({"phase": "popup", "buf": snap, "time": vex.time}));
             durations.push(95);
         }
     }
@@ -1624,6 +1635,8 @@ fn build_skills_autocomplete_demo() -> Value {
             effort: vexo_protocol::EffortLevel::Medium,
             last_steps: Vec::new(),
             last_answer: Vec::new(),
+            chat_history: Vec::new(),
+            chat_cache: std::cell::RefCell::new(None),
             last_elapsed_ms: None,
             total_turns: 0,
             show_details: false,
@@ -1637,7 +1650,7 @@ fn build_skills_autocomplete_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_input(area, buf, &view, &mut vex, theme);
         });
-        frames.push(json!({"phase": "pill", "buf": snap}));
+        frames.push(json!({"phase": "pill", "buf": snap, "time": vex.time}));
         durations.push(85);
     }
     for _ in 0..10 {
@@ -1660,6 +1673,8 @@ fn build_skills_autocomplete_demo() -> Value {
             effort: vexo_protocol::EffortLevel::Medium,
             last_steps: Vec::new(),
             last_answer: Vec::new(),
+            chat_history: Vec::new(),
+            chat_cache: std::cell::RefCell::new(None),
             last_elapsed_ms: None,
             total_turns: 0,
             show_details: false,
@@ -1673,7 +1688,7 @@ fn build_skills_autocomplete_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_input(area, buf, &view, &mut vex, theme);
         });
-        frames.push(json!({"phase": "pill", "buf": snap}));
+        frames.push(json!({"phase": "pill", "buf": snap, "time": vex.time}));
         durations.push(95);
     }
 
@@ -1707,7 +1722,7 @@ fn build_skills_autocomplete_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "skill_loading", "buf": snap}));
+        frames.push(json!({"phase": "skill_loading", "buf": snap, "time": vex.time}));
         durations.push(95);
     }
 
@@ -1746,7 +1761,7 @@ fn build_skills_autocomplete_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "skill_loaded", "buf": snap}));
+        frames.push(json!({"phase": "skill_loaded", "buf": snap, "time": vex.time}));
         durations.push(95);
     }
 
@@ -1762,7 +1777,7 @@ fn build_skills_autocomplete_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "celebrate", "buf": snap}));
+        frames.push(json!({"phase": "celebrate", "buf": snap, "time": vex.time}));
         durations.push(90);
     }
 
@@ -1970,7 +1985,7 @@ fn build_live_steer_inspector_demo() -> Value {
             let snap = render_into_snapshot(w, h, |area, buf| {
                 render_working(area, buf, &working, &mut vex, theme);
             });
-            frames.push(json!({"phase": "compose", "buf": snap}));
+            frames.push(json!({"phase": "compose", "buf": snap, "time": vex.time}));
             durations.push(90);
         }
     }
@@ -1988,7 +2003,7 @@ fn build_live_steer_inspector_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "queued", "buf": snap}));
+        frames.push(json!({"phase": "queued", "buf": snap, "time": vex.time}));
         durations.push(110);
     }
 
@@ -2017,7 +2032,7 @@ fn build_live_steer_inspector_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             render_working(area, buf, &working, &mut vex, theme);
         });
-        frames.push(json!({"phase": "steer", "buf": snap}));
+        frames.push(json!({"phase": "steer", "buf": snap, "time": vex.time}));
         durations.push(100);
     }
 
@@ -2073,7 +2088,7 @@ fn build_live_steer_inspector_demo() -> Value {
             let snap = render_into_snapshot(w, h, |area, buf| {
                 render_working(area, buf, &working, &mut vex, theme);
             });
-            frames.push(json!({"phase": "inspector", "buf": snap}));
+            frames.push(json!({"phase": "inspector", "buf": snap, "time": vex.time}));
             durations.push(110);
         }
     }
@@ -2126,7 +2141,7 @@ fn build_settings_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             st.render_with_vex(area, buf, Some(&mut vex));
         });
-        frames.push(json!({"phase": "list", "buf": snap}));
+        frames.push(json!({"phase": "list", "buf": snap, "time": vex.time}));
         durations.push(105);
     }
 
@@ -2154,7 +2169,7 @@ fn build_settings_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             st.render_with_vex(area, buf, Some(&mut vex));
         });
-        frames.push(json!({"phase": "provider", "buf": snap}));
+        frames.push(json!({"phase": "provider", "buf": snap, "time": vex.time}));
         durations.push(98);
     }
 
@@ -2173,7 +2188,7 @@ fn build_settings_demo() -> Value {
         let snap = render_into_snapshot(w, h, |area, buf| {
             st.render_with_vex(area, buf, Some(&mut vex));
         });
-        frames.push(json!({"phase": "saved", "buf": snap}));
+        frames.push(json!({"phase": "saved", "buf": snap, "time": vex.time}));
         durations.push(105);
     }
 

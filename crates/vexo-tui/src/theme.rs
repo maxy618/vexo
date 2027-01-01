@@ -1,24 +1,7 @@
 use ratatui::style::{Color, Modifier, Style};
 use vexo_protocol::{ConfirmMode, EffortLevel, ToolBadge};
 
-pub const THEME_NAMES: &[&str] = &[
-    "aurora",
-    "nord",
-    "tokyo-night",
-    "catppuccin",
-    "gruvbox",
-    "monochrome",
-    "dracula",
-    "one-dark",
-    "solarized-dark",
-    "kanagawa",
-    "rose-pine",
-    "everforest",
-    "ayu-mirage",
-    "monokai-pro",
-    "github-dark",
-    "synthwave-84",
-];
+pub use vexo_protocol::THEME_NAMES;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
@@ -101,9 +84,9 @@ impl Theme {
 
     const fn from_seed(s: ThemeSeed) -> Self {
         let hi = Color::Rgb(255, 255, 255);
-        let bg_confirm_yes = mix_rgb(s.base, s.success, 460, 1000);
-        let bg_confirm_guide = mix_rgb(s.base, s.accent, 430, 1000);
-        let bg_confirm_cancel = mix_rgb(s.base, s.error, 460, 1000);
+        let bg_confirm_yes = mix_rgb(s.base, s.success, 270, 1000);
+        let bg_confirm_guide = mix_rgb(s.base, s.accent, 250, 1000);
+        let bg_confirm_cancel = mix_rgb(s.base, s.error, 270, 1000);
         Self {
             name: s.name,
             bg: Color::Reset,
@@ -127,20 +110,20 @@ impl Theme {
             code_badge: s.code_badge,
             file_badge: s.file_badge,
             find_badge: s.find_badge,
-            pill_bg: mix_rgb(s.base, s.text, 85, 1000),
-            keycap_bg: mix_rgb(s.base, s.text, 130, 1000),
+            pill_bg: mix_rgb(s.base, s.text, 75, 1000),
+            keycap_bg: mix_rgb(s.base, s.text, 110, 1000),
             input_bg: s.base,
-            focus_bg: mix_rgb(s.base, s.accent, 230, 1000),
-            diff_add_bg: mix_rgb(s.base, s.success, 170, 1000),
-            diff_del_bg: mix_rgb(s.base, s.error, 190, 1000),
-            confirm_warn_bg: mix_rgb(s.base, s.warning, 180, 1000),
-            confirm_yes_fg: mix_rgb(s.text, hi, 300, 1000),
+            focus_bg: mix_rgb(s.base, s.accent, 200, 1000),
+            diff_add_bg: mix_rgb(s.base, s.success, 160, 1000),
+            diff_del_bg: mix_rgb(s.base, s.error, 170, 1000),
+            confirm_warn_bg: mix_rgb(s.base, s.warning, 160, 1000),
+            confirm_yes_fg: mix_rgb(s.text, hi, 550, 1000),
             confirm_yes_bg: bg_confirm_yes,
-            confirm_guide_fg: mix_rgb(s.text, hi, 320, 1000),
+            confirm_guide_fg: mix_rgb(s.text, hi, 550, 1000),
             confirm_guide_bg: bg_confirm_guide,
-            confirm_cancel_fg: mix_rgb(s.text, hi, 280, 1000),
+            confirm_cancel_fg: mix_rgb(s.text, hi, 550, 1000),
             confirm_cancel_bg: bg_confirm_cancel,
-            popup_selected_bg: mix_rgb(s.base, s.accent_alt, 240, 1000),
+            popup_selected_bg: mix_rgb(s.base, s.accent_alt, 200, 1000),
         }
     }
 
@@ -150,9 +133,9 @@ impl Theme {
             base: Color::Rgb(19, 26, 38),
             border_dim: Color::Rgb(46, 62, 86),
             text: Color::Rgb(232, 239, 247),
-            muted: Color::Rgb(140, 152, 168),
-            dim: Color::Rgb(96, 110, 128),
-            rail_dim: Color::Rgb(48, 66, 86),
+            muted: Color::Rgb(166, 176, 187),
+            dim: Color::Rgb(132, 142, 156),
+            rail_dim: Color::Rgb(46, 62, 86),
             accent: Color::Rgb(78, 242, 255),
             accent_alt: Color::Rgb(108, 186, 255),
             key_fg: Color::Rgb(126, 224, 255),
@@ -172,19 +155,19 @@ impl Theme {
             base: Color::Rgb(46, 52, 64),
             border_dim: Color::Rgb(76, 86, 106),
             text: Color::Rgb(229, 233, 240),
-            muted: Color::Rgb(145, 156, 178),
-            dim: Color::Rgb(100, 112, 134),
-            rail_dim: Color::Rgb(67, 76, 94),
-            accent: Color::Rgb(136, 192, 208),
-            accent_alt: Color::Rgb(129, 161, 193),
-            key_fg: Color::Rgb(143, 188, 187),
-            success: Color::Rgb(163, 190, 140),
+            muted: Color::Rgb(193, 201, 212),
+            dim: Color::Rgb(162, 170, 182),
+            rail_dim: Color::Rgb(76, 86, 106),
+            accent: Color::Rgb(162, 207, 219),
+            accent_alt: Color::Rgb(183, 202, 220),
+            key_fg: Color::Rgb(173, 206, 206),
+            success: Color::Rgb(186, 206, 168),
             warning: Color::Rgb(235, 203, 139),
-            error: Color::Rgb(191, 97, 106),
-            web_badge: Color::Rgb(129, 161, 193),
-            code_badge: Color::Rgb(208, 135, 112),
-            file_badge: Color::Rgb(180, 142, 173),
-            find_badge: Color::Rgb(143, 188, 187),
+            error: Color::Rgb(222, 172, 175),
+            web_badge: Color::Rgb(180, 198, 217),
+            code_badge: Color::Rgb(225, 177, 162),
+            file_badge: Color::Rgb(203, 177, 197),
+            find_badge: Color::Rgb(152, 195, 194),
         })
     }
 
@@ -194,12 +177,12 @@ impl Theme {
             base: Color::Rgb(26, 27, 38),
             border_dim: Color::Rgb(59, 66, 97),
             text: Color::Rgb(192, 202, 245),
-            muted: Color::Rgb(122, 162, 247),
-            dim: Color::Rgb(86, 95, 137),
-            rail_dim: Color::Rgb(65, 72, 104),
+            muted: Color::Rgb(134, 171, 247),
+            dim: Color::Rgb(132, 139, 169),
+            rail_dim: Color::Rgb(59, 66, 97),
             accent: Color::Rgb(125, 207, 255),
-            accent_alt: Color::Rgb(187, 154, 247),
-            key_fg: Color::Rgb(122, 162, 247),
+            accent_alt: Color::Rgb(188, 155, 247),
+            key_fg: Color::Rgb(135, 171, 248),
             success: Color::Rgb(158, 206, 106),
             warning: Color::Rgb(224, 175, 104),
             error: Color::Rgb(247, 118, 142),
@@ -216,8 +199,8 @@ impl Theme {
             base: Color::Rgb(30, 30, 46),
             border_dim: Color::Rgb(69, 71, 90),
             text: Color::Rgb(205, 214, 244),
-            muted: Color::Rgb(166, 173, 200),
-            dim: Color::Rgb(108, 112, 134),
+            muted: Color::Rgb(170, 177, 202),
+            dim: Color::Rgb(140, 144, 160),
             rail_dim: Color::Rgb(69, 71, 90),
             accent: Color::Rgb(137, 220, 235),
             accent_alt: Color::Rgb(137, 180, 250),
@@ -238,18 +221,18 @@ impl Theme {
             base: Color::Rgb(40, 40, 40),
             border_dim: Color::Rgb(80, 73, 69),
             text: Color::Rgb(235, 219, 178),
-            muted: Color::Rgb(168, 153, 132),
-            dim: Color::Rgb(124, 111, 100),
+            muted: Color::Rgb(191, 180, 164),
+            dim: Color::Rgb(161, 152, 143),
             rail_dim: Color::Rgb(80, 73, 69),
-            accent: Color::Rgb(131, 165, 152),
+            accent: Color::Rgb(166, 190, 182),
             accent_alt: Color::Rgb(250, 189, 47),
-            key_fg: Color::Rgb(142, 192, 124),
-            success: Color::Rgb(184, 187, 38),
+            key_fg: Color::Rgb(152, 197, 135),
+            success: Color::Rgb(185, 188, 40),
             warning: Color::Rgb(250, 189, 47),
-            error: Color::Rgb(251, 73, 52),
-            web_badge: Color::Rgb(69, 133, 136),
-            code_badge: Color::Rgb(254, 128, 25),
-            file_badge: Color::Rgb(211, 134, 155),
+            error: Color::Rgb(252, 130, 115),
+            web_badge: Color::Rgb(146, 185, 185),
+            code_badge: Color::Rgb(254, 144, 54),
+            file_badge: Color::Rgb(216, 147, 164),
             find_badge: Color::Rgb(142, 192, 124),
         })
     }
@@ -260,9 +243,9 @@ impl Theme {
             base: Color::Rgb(28, 28, 28),
             border_dim: Color::Rgb(64, 64, 64),
             text: Color::Rgb(236, 236, 236),
-            muted: Color::Rgb(156, 156, 156),
-            dim: Color::Rgb(108, 108, 108),
-            rail_dim: Color::Rgb(70, 70, 70),
+            muted: Color::Rgb(185, 185, 185),
+            dim: Color::Rgb(143, 143, 143),
+            rail_dim: Color::Rgb(64, 64, 64),
             accent: Color::Rgb(242, 242, 242),
             accent_alt: Color::Rgb(196, 196, 196),
             key_fg: Color::Rgb(255, 255, 255),
@@ -282,18 +265,18 @@ impl Theme {
             base: Color::Rgb(40, 42, 54),
             border_dim: Color::Rgb(68, 71, 90),
             text: Color::Rgb(248, 248, 242),
-            muted: Color::Rgb(189, 190, 214),
-            dim: Color::Rgb(98, 114, 164),
+            muted: Color::Rgb(192, 193, 216),
+            dim: Color::Rgb(147, 158, 193),
             rail_dim: Color::Rgb(68, 71, 90),
             accent: Color::Rgb(139, 233, 253),
-            accent_alt: Color::Rgb(189, 147, 249),
-            key_fg: Color::Rgb(255, 121, 198),
+            accent_alt: Color::Rgb(210, 182, 251),
+            key_fg: Color::Rgb(255, 167, 217),
             success: Color::Rgb(80, 250, 123),
             warning: Color::Rgb(241, 250, 140),
-            error: Color::Rgb(255, 85, 85),
+            error: Color::Rgb(255, 133, 133),
             web_badge: Color::Rgb(139, 233, 253),
             code_badge: Color::Rgb(255, 184, 108),
-            file_badge: Color::Rgb(189, 147, 249),
+            file_badge: Color::Rgb(190, 150, 249),
             find_badge: Color::Rgb(80, 250, 123),
         })
     }
@@ -303,20 +286,20 @@ impl Theme {
             name: "one-dark",
             base: Color::Rgb(40, 44, 52),
             border_dim: Color::Rgb(62, 68, 81),
-            text: Color::Rgb(171, 178, 191),
-            muted: Color::Rgb(127, 132, 142),
-            dim: Color::Rgb(92, 99, 112),
+            text: Color::Rgb(185, 191, 202),
+            muted: Color::Rgb(184, 187, 193),
+            dim: Color::Rgb(151, 156, 163),
             rail_dim: Color::Rgb(62, 68, 81),
-            accent: Color::Rgb(97, 175, 239),
-            accent_alt: Color::Rgb(198, 120, 221),
-            key_fg: Color::Rgb(86, 182, 194),
-            success: Color::Rgb(152, 195, 121),
+            accent: Color::Rgb(131, 193, 242),
+            accent_alt: Color::Rgb(218, 170, 233),
+            key_fg: Color::Rgb(122, 199, 206),
+            success: Color::Rgb(157, 199, 127),
             warning: Color::Rgb(229, 192, 123),
-            error: Color::Rgb(224, 108, 117),
-            web_badge: Color::Rgb(97, 175, 239),
-            code_badge: Color::Rgb(209, 154, 102),
-            file_badge: Color::Rgb(198, 120, 221),
-            find_badge: Color::Rgb(86, 182, 194),
+            error: Color::Rgb(232, 151, 156),
+            web_badge: Color::Rgb(122, 189, 242),
+            code_badge: Color::Rgb(215, 168, 123),
+            file_badge: Color::Rgb(212, 151, 228),
+            find_badge: Color::Rgb(99, 188, 199),
         })
     }
 
@@ -325,20 +308,20 @@ impl Theme {
             name: "solarized-dark",
             base: Color::Rgb(0, 43, 54),
             border_dim: Color::Rgb(7, 54, 66),
-            text: Color::Rgb(131, 148, 150),
-            muted: Color::Rgb(147, 161, 161),
-            dim: Color::Rgb(88, 110, 117),
+            text: Color::Rgb(175, 186, 187),
+            muted: Color::Rgb(169, 180, 180),
+            dim: Color::Rgb(137, 152, 157),
             rail_dim: Color::Rgb(7, 54, 66),
-            accent: Color::Rgb(38, 139, 210),
-            accent_alt: Color::Rgb(42, 161, 152),
-            key_fg: Color::Rgb(42, 161, 152),
-            success: Color::Rgb(133, 153, 0),
-            warning: Color::Rgb(181, 137, 0),
-            error: Color::Rgb(220, 50, 47),
-            web_badge: Color::Rgb(38, 139, 210),
-            code_badge: Color::Rgb(203, 75, 22),
-            file_badge: Color::Rgb(108, 113, 196),
-            find_badge: Color::Rgb(42, 161, 152),
+            accent: Color::Rgb(124, 185, 228),
+            accent_alt: Color::Rgb(110, 192, 184),
+            key_fg: Color::Rgb(110, 192, 184),
+            success: Color::Rgb(172, 185, 80),
+            warning: Color::Rgb(204, 173, 76),
+            error: Color::Rgb(233, 131, 129),
+            web_badge: Color::Rgb(116, 181, 226),
+            code_badge: Color::Rgb(223, 145, 112),
+            file_badge: Color::Rgb(151, 156, 213),
+            find_badge: Color::Rgb(85, 181, 173),
         })
     }
 
@@ -349,17 +332,17 @@ impl Theme {
             border_dim: Color::Rgb(54, 54, 70),
             text: Color::Rgb(220, 215, 186),
             muted: Color::Rgb(200, 192, 147),
-            dim: Color::Rgb(114, 113, 105),
+            dim: Color::Rgb(146, 145, 138),
             rail_dim: Color::Rgb(54, 54, 70),
-            accent: Color::Rgb(126, 156, 216),
-            accent_alt: Color::Rgb(149, 127, 184),
-            key_fg: Color::Rgb(106, 149, 137),
+            accent: Color::Rgb(143, 168, 221),
+            accent_alt: Color::Rgb(178, 161, 203),
+            key_fg: Color::Rgb(142, 175, 165),
             success: Color::Rgb(152, 187, 108),
             warning: Color::Rgb(230, 195, 132),
-            error: Color::Rgb(232, 70, 60),
+            error: Color::Rgb(238, 120, 113),
             web_badge: Color::Rgb(127, 180, 202),
             code_badge: Color::Rgb(255, 160, 102),
-            file_badge: Color::Rgb(149, 127, 184),
+            file_badge: Color::Rgb(165, 147, 194),
             find_badge: Color::Rgb(122, 168, 159),
         })
     }
@@ -370,19 +353,19 @@ impl Theme {
             base: Color::Rgb(25, 23, 36),
             border_dim: Color::Rgb(64, 61, 82),
             text: Color::Rgb(224, 222, 244),
-            muted: Color::Rgb(144, 140, 170),
-            dim: Color::Rgb(110, 106, 134),
+            muted: Color::Rgb(169, 166, 189),
+            dim: Color::Rgb(139, 136, 158),
             rail_dim: Color::Rgb(64, 61, 82),
             accent: Color::Rgb(156, 207, 216),
             accent_alt: Color::Rgb(196, 167, 231),
             key_fg: Color::Rgb(235, 188, 186),
-            success: Color::Rgb(62, 143, 176),
+            success: Color::Rgb(120, 177, 199),
             warning: Color::Rgb(246, 193, 119),
             error: Color::Rgb(235, 111, 146),
             web_badge: Color::Rgb(156, 207, 216),
             code_badge: Color::Rgb(246, 193, 119),
             file_badge: Color::Rgb(196, 167, 231),
-            find_badge: Color::Rgb(62, 143, 176),
+            find_badge: Color::Rgb(90, 160, 188),
         })
     }
 
@@ -391,20 +374,20 @@ impl Theme {
             name: "everforest",
             base: Color::Rgb(45, 53, 59),
             border_dim: Color::Rgb(83, 91, 86),
-            text: Color::Rgb(211, 198, 170),
-            muted: Color::Rgb(133, 146, 137),
-            dim: Color::Rgb(105, 116, 107),
+            text: Color::Rgb(212, 200, 173),
+            muted: Color::Rgb(195, 202, 197),
+            dim: Color::Rgb(160, 168, 162),
             rail_dim: Color::Rgb(83, 91, 86),
-            accent: Color::Rgb(167, 192, 128),
-            accent_alt: Color::Rgb(127, 187, 179),
-            key_fg: Color::Rgb(219, 188, 127),
-            success: Color::Rgb(167, 192, 128),
-            warning: Color::Rgb(219, 188, 127),
-            error: Color::Rgb(230, 126, 128),
-            web_badge: Color::Rgb(127, 187, 179),
-            code_badge: Color::Rgb(214, 153, 182),
-            file_badge: Color::Rgb(214, 153, 182),
-            find_badge: Color::Rgb(131, 192, 146),
+            accent: Color::Rgb(187, 207, 156),
+            accent_alt: Color::Rgb(166, 209, 203),
+            key_fg: Color::Rgb(224, 197, 143),
+            success: Color::Rgb(187, 207, 157),
+            warning: Color::Rgb(223, 195, 139),
+            error: Color::Rgb(237, 167, 169),
+            web_badge: Color::Rgb(161, 205, 199),
+            code_badge: Color::Rgb(222, 173, 197),
+            file_badge: Color::Rgb(221, 171, 194),
+            find_badge: Color::Rgb(146, 200, 159),
         })
     }
 
@@ -414,8 +397,8 @@ impl Theme {
             base: Color::Rgb(31, 36, 48),
             border_dim: Color::Rgb(59, 66, 80),
             text: Color::Rgb(204, 202, 194),
-            muted: Color::Rgb(112, 122, 140),
-            dim: Color::Rgb(84, 94, 110),
+            muted: Color::Rgb(175, 181, 190),
+            dim: Color::Rgb(141, 148, 158),
             rail_dim: Color::Rgb(59, 66, 80),
             accent: Color::Rgb(115, 208, 255),
             accent_alt: Color::Rgb(255, 204, 102),
@@ -436,18 +419,18 @@ impl Theme {
             base: Color::Rgb(45, 42, 46),
             border_dim: Color::Rgb(90, 85, 90),
             text: Color::Rgb(252, 252, 250),
-            muted: Color::Rgb(147, 146, 147),
-            dim: Color::Rgb(114, 111, 114),
+            muted: Color::Rgb(195, 195, 195),
+            dim: Color::Rgb(162, 160, 162),
             rail_dim: Color::Rgb(90, 85, 90),
             accent: Color::Rgb(255, 216, 102),
-            accent_alt: Color::Rgb(255, 97, 136),
+            accent_alt: Color::Rgb(255, 172, 192),
             key_fg: Color::Rgb(120, 220, 232),
             success: Color::Rgb(169, 220, 118),
             warning: Color::Rgb(255, 216, 102),
-            error: Color::Rgb(255, 97, 136),
+            error: Color::Rgb(255, 132, 161),
             web_badge: Color::Rgb(120, 220, 232),
-            code_badge: Color::Rgb(252, 152, 103),
-            file_badge: Color::Rgb(171, 157, 242),
+            code_badge: Color::Rgb(252, 157, 110),
+            file_badge: Color::Rgb(174, 160, 242),
             find_badge: Color::Rgb(120, 220, 232),
         })
     }
@@ -458,8 +441,8 @@ impl Theme {
             base: Color::Rgb(13, 17, 23),
             border_dim: Color::Rgb(48, 54, 61),
             text: Color::Rgb(201, 209, 217),
-            muted: Color::Rgb(139, 148, 158),
-            dim: Color::Rgb(110, 118, 129),
+            muted: Color::Rgb(144, 153, 161),
+            dim: Color::Rgb(124, 131, 141),
             rail_dim: Color::Rgb(48, 54, 61),
             accent: Color::Rgb(88, 166, 255),
             accent_alt: Color::Rgb(188, 140, 255),
@@ -480,17 +463,17 @@ impl Theme {
             base: Color::Rgb(38, 35, 53),
             border_dim: Color::Rgb(73, 66, 98),
             text: Color::Rgb(240, 239, 241),
-            muted: Color::Rgb(165, 153, 196),
-            dim: Color::Rgb(121, 111, 150),
+            muted: Color::Rgb(183, 174, 208),
+            dim: Color::Rgb(156, 148, 177),
             rail_dim: Color::Rgb(73, 66, 98),
-            accent: Color::Rgb(255, 126, 219),
+            accent: Color::Rgb(255, 155, 227),
             accent_alt: Color::Rgb(54, 249, 246),
             key_fg: Color::Rgb(254, 222, 93),
             success: Color::Rgb(114, 241, 184),
             warning: Color::Rgb(254, 222, 93),
-            error: Color::Rgb(254, 68, 80),
+            error: Color::Rgb(254, 120, 129),
             web_badge: Color::Rgb(54, 249, 246),
-            code_badge: Color::Rgb(255, 139, 57),
+            code_badge: Color::Rgb(255, 147, 70),
             file_badge: Color::Rgb(184, 149, 232),
             find_badge: Color::Rgb(114, 241, 184),
         })
@@ -800,5 +783,62 @@ mod tests {
             assert_eq!(ui.coral, fixed.coral, "theme {name} changed mascot coral");
             assert_eq!(ui.cheek, fixed.cheek, "theme {name} changed mascot cheek");
         }
+    }
+
+    fn rel_lum(c: Color) -> f32 {
+        let Color::Rgb(r, g, b) = c else { return 0.0 };
+        let f = |v: u8| {
+            let x = v as f32 / 255.0;
+            if x <= 0.04045 {
+                x / 12.92
+            } else {
+                ((x + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+    }
+    fn cr(a: Color, b: Color) -> f32 {
+        let (l1, l2) = (rel_lum(a), rel_lum(b));
+        let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn functional_theme_roles_meet_contrast_targets() {
+        let mut fails = Vec::new();
+        for name in THEME_NAMES {
+            let t = Theme::by_name(name);
+            let mut assert_cr = |label: &str, a: Color, b: Color, min: f32| {
+                let got = cr(a, b);
+                if got < min {
+                    fails.push(format!("{name} {label} {got:.2}<{min} ({a:?} on {b:?})"));
+                }
+            };
+            assert_cr("text on base", t.text, t.input_bg, 4.5);
+            assert_cr("muted on base", t.muted, t.input_bg, 4.5);
+            assert_cr("muted on focus", t.muted, t.focus_bg, 4.4);
+            assert_cr("dim on base", t.dim, t.input_bg, 3.8);
+            assert_cr("error on base", t.error, t.input_bg, 4.5);
+            assert_cr("error on diff_del", t.error, t.diff_del_bg, 4.3);
+            assert_cr("success on diff_add", t.success, t.diff_add_bg, 4.3);
+            assert_cr("warning on warn", t.warning, t.confirm_warn_bg, 4.3);
+            assert_cr("accent on focus", t.accent, t.focus_bg, 4.5);
+            assert_cr("accent on popup", t.accent, t.popup_selected_bg, 4.3);
+            assert_cr("key on keycap", t.key_fg, t.keycap_bg, 4.5);
+            assert_cr("muted on pill", t.muted, t.pill_bg, 4.5);
+            assert_cr("confirm yes", t.confirm_yes_fg, t.confirm_yes_bg, 4.5);
+            assert_cr("confirm guide", t.confirm_guide_fg, t.confirm_guide_bg, 4.5);
+            assert_cr(
+                "confirm cancel",
+                t.confirm_cancel_fg,
+                t.confirm_cancel_bg,
+                4.5,
+            );
+            assert_cr("web badge", t.web_badge, t.focus_bg, 4.3);
+            assert_cr("code badge", t.code_badge, t.confirm_warn_bg, 4.3);
+            assert_cr("file badge", t.file_badge, t.diff_del_bg, 4.3);
+            assert_cr("find badge", t.find_badge, t.diff_add_bg, 4.3);
+        }
+        assert!(fails.is_empty(), "contrast failures:\n{}", fails.join("\n"));
     }
 }

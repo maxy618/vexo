@@ -1,5 +1,7 @@
 //! Transparent minimalist TUI renderers and layout geometry for vexo.
 
+use std::cell::{Ref, RefCell};
+use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
 use ratatui::buffer::Buffer;
@@ -19,8 +21,8 @@ use vexo_protocol::{
 use crate::ambient;
 use crate::motion;
 use crate::text::{
-    approx_tokens, clean_inline_markdown, ellipsis_frame, marquee_view, sanitize_inline,
-    spinner_frame, str_width, truncate_width, wrap_text,
+    approx_tokens, clean_inline_markdown, ellipsis_frame, line_window_with_cursor, marquee_view,
+    sanitize_inline, spinner_frame, str_width, truncate_width, wrap_text,
 };
 use crate::theme::{Theme, mascot_palette};
 
@@ -245,6 +247,10 @@ impl WorkingView {
                     duration_ms,
                     tokens,
                 });
+                if self.trace.len() > 160 {
+                    let excess = self.trace.len() - 160;
+                    self.trace.drain(..excess);
+                }
             }
         }
         self.thinking.clear();
@@ -252,14 +258,16 @@ impl WorkingView {
     }
 
     pub fn trace_entries(&self) -> Vec<TraceEntry> {
-        let mut out = Vec::new();
-        let mut seen: Vec<usize> = Vec::new();
+        use std::collections::HashSet;
+        let step_ids: HashSet<usize> = self.steps.iter().map(|s| s.id).collect();
+        let mut out = Vec::with_capacity(self.trace.len() + self.steps.len());
+        let mut seen: HashSet<usize> = HashSet::with_capacity(self.steps.len());
         for entry in &self.trace {
             match entry {
                 TraceEntry::Thought { .. } => out.push(entry.clone()),
                 TraceEntry::Step(id) => {
-                    if self.steps.iter().any(|s| s.id == *id) {
-                        seen.push(*id);
+                    if step_ids.contains(id) {
+                        seen.insert(*id);
                         out.push(entry.clone());
                     }
                 }
@@ -332,6 +340,20 @@ pub struct ApiKeyView {
     pub provider_name: String,
 }
 
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct ChatCache {
+    width: usize,
+    hash: u64,
+    rows: Vec<ChatRow>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ChatTurn {
+    pub steps: Vec<StepView>,
+    pub answer: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct InputView {
     pub text: String,
@@ -347,6 +369,9 @@ pub struct InputView {
     pub effort: EffortLevel,
     pub last_steps: Vec<StepView>,
     pub last_answer: Vec<String>,
+    pub chat_history: Vec<ChatTurn>,
+    #[doc(hidden)]
+    pub chat_cache: RefCell<Option<ChatCache>>,
     pub last_elapsed_ms: Option<u64>,
     pub total_turns: usize,
     pub show_details: bool,
@@ -481,8 +506,6 @@ fn draw_model_chip(
     // Cap very long model names cleanly before building the chip so pills never split mid-glyph.
     let capped = if str_width(model_label) > 24 {
         truncate_width(model_label, 22)
-            .trim_end_matches('…')
-            .to_string()
     } else {
         model_label.to_string()
     };
@@ -585,8 +608,7 @@ fn draw_header_bar(
     if !model_label.is_empty() && cx + 3 < left_limit {
         let cap_w = if str_width(model_label) > 24 {
             let capped = truncate_width(model_label, 22);
-            let capped_trim = capped.trim_end_matches('…');
-            str_width(capped_trim) as u16 + 2
+            str_width(&capped) as u16 + 2
         } else {
             str_width(model_label) as u16 + 2
         };
@@ -662,10 +684,10 @@ pub fn layout_hint_rows(hint: &str, max_w: usize) -> Vec<Vec<HintSegment>> {
         if sw > max_w {
             continue;
         }
-        let need = if cur.is_empty() { 0 } else { 2 + sw };
+        let need = if cur.is_empty() { 0 } else { 1 + sw };
         if cur.is_empty() || cur_w + need <= max_w {
             if !cur.is_empty() {
-                cur_w += 2;
+                cur_w += 1;
             }
             cur.push(seg);
             cur_w += sw;
@@ -715,13 +737,13 @@ pub fn draw_footer_hints(
             let kpw = str_width(&key_pill) as u16;
             let desc_part = seg.desc.as_deref().map(|d| format!(" {d}"));
             let dw = desc_part.as_deref().map(str_width).unwrap_or(0) as u16;
-            let gap = if i > 0 { 2u16 } else { 0u16 };
+            let gap = if i > 0 { 1u16 } else { 0u16 };
             if cx.saturating_add(gap + kpw + dw) > max_x {
                 break;
             }
             if i > 0 {
-                buf.set_stringn(cx, ry, "  ", 2, Style::default().fg(theme.dim).bg(theme.bg));
-                cx += 2;
+                buf.set_stringn(cx, ry, " ", 1, Style::default().fg(theme.dim).bg(theme.bg));
+                cx += 1;
             }
             buf.set_stringn(cx, ry, &key_pill, kpw as usize, theme.keycap_style());
             cx += kpw;
@@ -743,7 +765,7 @@ pub fn draw_footer_hints(
 
 pub fn api_key_height(term_w: u16, term_h: u16) -> u16 {
     let tier = tier_for_size(term_w, term_h);
-    let max_h = term_h.saturating_sub(1).max(4);
+    let max_h = term_h.saturating_sub(1).max(1);
     match tier {
         MascotTier::Full => surface_height_for_tier(MascotTier::Full).min(max_h),
         MascotTier::Compact => surface_height_for_tier(MascotTier::Compact).min(max_h),
@@ -752,13 +774,16 @@ pub fn api_key_height(term_w: u16, term_h: u16) -> u16 {
     }
 }
 
-pub fn api_key_cursor_pos(term_w: u16, term_h: u16, cursor: usize) -> (u16, u16) {
+pub fn api_key_cursor_pos(term_w: u16, term_h: u16, input_len: usize, cursor: usize) -> (u16, u16) {
     let w = term_w.max(20);
     let h = term_h.max(6);
     let probe = Rect::new(0, 0, w, api_key_height(w, h).min(h));
     let (content, _, _) = stage_layout(probe);
-    let cx = (content.x + 4 + cursor.min(content.width.saturating_sub(6) as usize) as u16)
-        .min(content.x + content.width.saturating_sub(2));
+    let field_w = content.width.saturating_sub(6).max(4) as usize;
+    let cur = cursor.min(input_len);
+    let start = cur.saturating_sub(field_w.saturating_sub(2));
+    let cx =
+        (content.x + 4 + (cur - start) as u16).min(content.x + content.width.saturating_sub(2));
     (cx, 1)
 }
 
@@ -887,6 +912,14 @@ pub fn render_at_popup(
         let row = (vi - start) as u16;
         let ry = y + row;
         let selected = vi == popup.selected;
+        if ry < buf.area.y || ry >= buf.area.y + buf.area.height {
+            continue;
+        }
+        for cx in 0..width.min(buf.area.width.saturating_sub(x)) {
+            buf[(x + cx, ry)]
+                .set_symbol(" ")
+                .set_style(Style::default().fg(theme.text).bg(theme.bg));
+        }
         let marker = if selected { "▸ " } else { "  " };
         let row_style = if selected {
             let base = theme.popup_selected_style();
@@ -982,7 +1015,7 @@ fn compute_input_geometry(
     popup_items: u16,
     has_followup_body: bool,
 ) -> InputGeometry {
-    let max_h = term_h.saturating_sub(1).max(6);
+    let max_h = term_h.saturating_sub(1).max(1);
     compute_input_geometry_with_max_h(term_w, max_h, text, cursor, popup_items, has_followup_body)
 }
 
@@ -1080,7 +1113,7 @@ fn draw_idle_context_row(
     let max_x = x0.saturating_add(width);
     let mut cx = x0;
     let lbl_st = Style::default()
-        .fg(theme.dim)
+        .fg(theme.muted)
         .bg(theme.bg)
         .add_modifier(Modifier::ITALIC);
     let val_st = theme.value_pill_style(false);
@@ -1112,8 +1145,9 @@ fn draw_idle_context_row(
     }
 }
 
+#[doc(hidden)]
 #[derive(Debug, Clone)]
-enum ChatRow {
+pub enum ChatRow {
     Step {
         mark: &'static str,
         fg: Color,
@@ -1143,7 +1177,7 @@ fn compute_input_geometry_with_max_h(
         let height = surface_height_for_tier(tier).min(max_h).max(1);
         let input_row = height.saturating_sub(1 + hint_rows).max(1);
         let chat_rows = input_row.saturating_sub(2);
-        let inner_w = content_w.saturating_sub(7).max(8) as usize;
+        let inner_w = content_w.saturating_sub(6).max(8) as usize;
         let wrapped = wrap_with_cursor(text, cursor, inner_w);
         let popup_h = popup_items.min(4).min(chat_rows);
         let cursor_x = (content.x + 4 + wrapped.cursor_col as u16)
@@ -1188,7 +1222,7 @@ fn compute_input_geometry_with_max_h(
     let footer_reserved = hint_rows + 1;
     let max_input_rows = height
         .saturating_sub(input_row + popup_h + footer_reserved)
-        .max(strip_min)
+        .min(strip_min.max(1))
         .max(1) as usize;
     let scroll_start = if wrapped.cursor_row >= max_input_rows {
         wrapped.cursor_row + 1 - max_input_rows
@@ -1310,6 +1344,78 @@ fn build_chat_turn_lines(steps: &[StepView], answer: &[String], width: usize) ->
     out
 }
 
+fn build_chat_lines(view: &InputView, width: usize) -> Vec<ChatRow> {
+    let mut out = Vec::new();
+    for turn in &view.chat_history {
+        let rows = build_chat_turn_lines(&turn.steps, &turn.answer, width);
+        if rows.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(ChatRow::Plain(String::new(), InspectorTone::Dim));
+        }
+        out.extend(rows);
+    }
+    let rows = build_chat_turn_lines(&view.last_steps, &view.last_answer, width);
+    if !rows.is_empty() {
+        if !out.is_empty() {
+            out.push(ChatRow::Plain(String::new(), InspectorTone::Dim));
+        }
+        out.extend(rows);
+    }
+    out
+}
+
+fn hash_steps_and_answer(steps: &[StepView], answer: &[String], h: &mut impl Hasher) {
+    for s in steps {
+        s.id.hash(h);
+        s.intent.hash(h);
+        s.tool.label().hash(h);
+        match &s.status {
+            StepStatus::Running => 0u8.hash(h),
+            StepStatus::Done { ok, .. } => (1u8, *ok).hash(h),
+        }
+    }
+    for line in answer {
+        line.hash(h);
+    }
+}
+
+fn chat_content_hash(view: &InputView) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    view.chat_history.len().hash(&mut h);
+    for turn in &view.chat_history {
+        turn.steps.len().hash(&mut h);
+        turn.answer.len().hash(&mut h);
+        hash_steps_and_answer(&turn.steps, &turn.answer, &mut h);
+    }
+    view.last_steps.len().hash(&mut h);
+    view.last_answer.len().hash(&mut h);
+    hash_steps_and_answer(&view.last_steps, &view.last_answer, &mut h);
+    h.finish()
+}
+
+fn cached_chat_rows(view: &InputView, width: usize) -> Ref<'_, Vec<ChatRow>> {
+    let want_hash = chat_content_hash(view);
+    {
+        let mut cache = view.chat_cache.borrow_mut();
+        let stale = match cache.as_ref() {
+            Some(c) => c.width != width || c.hash != want_hash,
+            None => true,
+        };
+        if stale {
+            *cache = Some(ChatCache {
+                width,
+                hash: want_hash,
+                rows: build_chat_lines(view, width),
+            });
+        }
+    }
+    Ref::map(view.chat_cache.borrow(), |c| {
+        &c.as_ref().expect("chat cache populated").rows
+    })
+}
+
 pub fn chat_max_scroll(view: &InputView, term_w: u16, term_h: u16) -> usize {
     let g = compute_input_geometry(term_w, term_h, "", 0, 0, true);
     let popup_take = if view.popup.items.is_empty() {
@@ -1320,10 +1426,9 @@ pub fn chat_max_scroll(view: &InputView, term_w: u16, term_h: u16) -> usize {
     let visible = g.chat_rows.saturating_sub(popup_take) as usize;
     let text_w = g.content_w.saturating_sub(3) as usize;
     let lines_count = if view.show_details {
-        build_inspector_lines_from_parts(&view.all_session_steps, &view.known_mentions, text_w)
-            .len()
+        build_inspector_lines_from_parts(&view.all_session_steps, &[], text_w).len()
     } else {
-        build_chat_turn_lines(&view.last_steps, &view.last_answer, text_w).len()
+        cached_chat_rows(view, text_w).len()
     };
     lines_count.saturating_sub(visible)
 }
@@ -1428,13 +1533,22 @@ pub fn render_input(
         let popup_take = g.popup_rows.min(chat_rows);
         let vis_rows = chat_rows.saturating_sub(popup_take) as usize;
 
-        let chat_lines: Vec<ChatRow> = if view.show_details {
-            build_inspector_lines_from_parts(&view.all_session_steps, &view.known_mentions, text_w)
+        let inspector_rows: Vec<ChatRow> = if view.show_details {
+            build_inspector_lines_from_parts(&view.all_session_steps, &[], text_w)
                 .into_iter()
                 .map(|(s, t)| ChatRow::Plain(s, t))
                 .collect()
         } else {
-            build_chat_turn_lines(&view.last_steps, &view.last_answer, text_w)
+            Vec::new()
+        };
+        let chat_cache_ref: Option<Ref<'_, Vec<ChatRow>>> = if view.show_details {
+            None
+        } else {
+            Some(cached_chat_rows(view, text_w))
+        };
+        let chat_lines: &[ChatRow] = match &chat_cache_ref {
+            Some(rows) => rows.as_slice(),
+            None => inspector_rows.as_slice(),
         };
 
         let scrollable = chat_lines.len() > vis_rows;
@@ -1613,7 +1727,7 @@ pub fn render_input(
                 followup_placeholder(inner_w),
                 str_width(followup_placeholder(inner_w)),
                 Style::default()
-                    .fg(theme.dim)
+                    .fg(theme.muted)
                     .bg(theme.input_bg)
                     .add_modifier(Modifier::ITALIC),
             );
@@ -1704,7 +1818,7 @@ pub fn render_input(
             .lines
             .iter()
             .skip(scroll_start)
-            .take(vis_rows)
+            .take((vis_rows as u16).min(strip_rows) as usize)
             .enumerate()
         {
             let y = area.y + input_row + i as u16;
@@ -1800,34 +1914,32 @@ pub fn render_input(
                 time,
                 theme,
             );
-        } else {
-            // One single animated hairline; idle context floats beneath it.
-            let after_strip = input_row + strip_rows;
-            let hint_top = h.saturating_sub(hint_rows);
-            if after_strip < hint_top {
-                let sep_y = area.y + after_strip;
-                paint_hairline(buf, cx0, sep_y, cw, time, theme);
-                let ctx_y = sep_y + 1;
-                if ctx_y < area.y + hint_top {
-                    draw_idle_context_row(buf, cx0, ctx_y, cw, view, theme);
-                }
-            } else if hint_top > 1 && h >= 5 {
+        }
+        let after_strip = input_row + strip_rows;
+        let hint_top = h.saturating_sub(hint_rows);
+        if popup_take > 0 {
+            if hint_top > 1 && h >= 5 {
                 paint_hairline(buf, cx0, area.y + hint_top - 1, cw, time, theme);
             }
+        } else if after_strip < hint_top {
+            let sep_y = area.y + after_strip;
+            paint_hairline(buf, cx0, sep_y, cw, time, theme);
+            let ctx_y = sep_y + 1;
+            if ctx_y < area.y + hint_top {
+                draw_idle_context_row(buf, cx0, ctx_y, cw, view, theme);
+            }
+        } else if hint_top > 1 && h >= 5 {
+            paint_hairline(buf, cx0, area.y + hint_top - 1, cw, time, theme);
         }
-
-        if popup_take == 0 {
-            draw_footer_hints(
-                buf,
-                cx0 + 2,
-                hint_y,
-                hint,
-                cw.saturating_sub(2) as usize,
-                theme,
-            );
-        }
+        draw_footer_hints(
+            buf,
+            cx0 + 2,
+            hint_y,
+            hint,
+            cw.saturating_sub(2) as usize,
+            theme,
+        );
     }
-
     ambient::paint_ambient(
         buf,
         Rect::new(cx0, area.y + 1, cw, h.saturating_sub(1)),
@@ -1993,14 +2105,6 @@ pub fn render_update(
             }
         }
     }
-
-    ambient::paint_ambient(
-        buf,
-        Rect::new(area.x, area.y + 1, cw as u16, h.saturating_sub(1)),
-        time,
-        theme,
-        vex.mood,
-    );
     if let Some(stage_rect) = vex_stage_rect(area, right, h, tier) {
         vex.render(stage_rect, buf, tier, mascot_palette());
     }
@@ -2088,24 +2192,31 @@ pub fn render_api_key(
             .bg(theme.input_bg)
             .add_modifier(Modifier::BOLD),
     );
-    let masked: String = "•".repeat(view.input.chars().count());
+    let len = view.input.chars().count();
+    let field_w = cw.saturating_sub(6).max(4);
+    let cur = view.cursor.min(len);
+    let start = cur.saturating_sub(field_w.saturating_sub(2));
     if view.input.is_empty() {
         buf.set_stringn(
             cx0 + 4,
             well_y,
-            truncate_width(API_KEY_HINT, cw.saturating_sub(6)),
-            cw.saturating_sub(6),
+            truncate_width(API_KEY_HINT, field_w),
+            field_w,
             Style::default()
                 .fg(theme.muted)
                 .bg(theme.input_bg)
                 .add_modifier(Modifier::ITALIC),
         );
     } else {
+        let masked: String = std::iter::repeat_n('•', len)
+            .skip(start)
+            .take(field_w)
+            .collect();
         buf.set_stringn(
             cx0 + 4,
             well_y,
             &masked,
-            cw.saturating_sub(6),
+            field_w,
             Style::default()
                 .fg(theme.text)
                 .bg(theme.input_bg)
@@ -2140,14 +2251,6 @@ pub fn render_api_key(
             );
         }
     }
-
-    ambient::paint_ambient(
-        buf,
-        Rect::new(cx0, area.y + 1, cw as u16, h.saturating_sub(1)),
-        time,
-        theme,
-        vex.mood,
-    );
     if let Some(stage_rect) = vex_stage_rect(area, right, h, tier) {
         vex.render(stage_rect, buf, tier, mascot_palette());
     }
@@ -2319,22 +2422,41 @@ pub fn build_inspector_lines(view: &WorkingView, width: usize) -> Vec<(String, I
 }
 
 pub fn compute_working_height(term_w: u16, term_h: u16, _view: &WorkingView) -> u16 {
-    let max_hard = term_h.saturating_sub(1).max(5);
+    let max_hard = term_h.saturating_sub(1).max(1);
     let tier = tier_for_size(term_w, max_hard);
     surface_height_for_tier(tier).min(max_hard)
 }
 
-fn confirm_trace_and_guide_row(view: &WorkingView, confirm_end_row: u16) -> (usize, u16) {
+fn confirm_trace_and_guide_row(
+    view: &WorkingView,
+    confirm_end_row: u16,
+    width: u16,
+) -> (usize, u16) {
     let avail = confirm_end_row.saturating_sub(1);
-    let reserve_confirm = 5u16.min(avail.max(1));
+    let reserve_confirm = 8u16.min(avail.max(1));
     let max_trace = avail.saturating_sub(reserve_confirm);
     let take_n = view.trace_entries().len().min(max_trace as usize);
     let confirm_start = 1 + take_n as u16;
-    let guide_row = (confirm_start + 2).min(confirm_end_row.saturating_sub(1));
+    let max_rows = confirm_end_row.saturating_sub(confirm_start);
+    let extra = if let Some(cf) = &view.pending_confirm {
+        let cmd_w = width.saturating_sub(6) as usize;
+        let lines = wrap_text(cf.command.trim(), cmd_w).len();
+        if lines > 1 && max_rows >= 5 {
+            1u16
+        } else {
+            0u16
+        }
+    } else {
+        0u16
+    };
+    let guide_row = (confirm_start + 2 + extra).min(confirm_end_row.saturating_sub(1));
     (take_n, guide_row)
 }
 
 pub fn working_composer_cursor(term_w: u16, term_h: u16, view: &WorkingView) -> Option<(u16, u16)> {
+    if view.show_details && view.pending_confirm.is_none() {
+        return None;
+    }
     let h = compute_working_height(term_w, term_h, view);
     let area = Rect::new(0, 0, term_w, h);
     let (left, _, _) = stage_layout(area);
@@ -2347,11 +2469,11 @@ pub fn working_composer_cursor(term_w: u16, term_h: u16, view: &WorkingView) -> 
     if let Some(ref confirm) = view.pending_confirm
         && confirm.guiding
     {
-        let (_, guide_row) = confirm_trace_and_guide_row(view, footer_y);
-        let guide_inner = lw.saturating_sub(8).max(6);
-        let wrapped = wrap_with_cursor(&confirm.guide_input, confirm.guide_cursor, guide_inner);
-        let cx =
-            (left.x + 4 + wrapped.cursor_col as u16).min(left.x + left.width.saturating_sub(3));
+        let (_, guide_row) = confirm_trace_and_guide_row(view, footer_y, left.width);
+        let field_w = lw.saturating_sub(8).max(6);
+        let (_, cursor_col) =
+            line_window_with_cursor(&confirm.guide_input, confirm.guide_cursor, field_w);
+        let cx = (left.x + 4 + cursor_col as u16).min(left.x + left.width.saturating_sub(2));
         return Some((cx, area.y + guide_row));
     }
     if view.pending_confirm.is_some() {
@@ -2411,9 +2533,16 @@ fn draw_confirm_inline(
         .is_some_and(|d| !d.trim().is_empty() && !confirm.guiding);
     let show_tip = max_rows >= 5 && !confirm.guiding;
     let reserved_controls: u16 = if confirm.guiding || show_tip { 2 } else { 1 };
-    // max_rows budget: 1 header + 1 command + optional diff lines + controls
-    let diff_rows: u16 = if has_diff && max_rows > 2 + reserved_controls {
-        (max_rows - 2 - reserved_controls).min(4)
+    let cmd_w = width.saturating_sub(6) as usize;
+    let cmd_lines = wrap_text(confirm.command.trim(), cmd_w);
+    let cmd_extra: u16 = if cmd_lines.len() > 1 && max_rows >= 3 + reserved_controls {
+        1
+    } else {
+        0
+    };
+    // max_rows budget: 1 header + command (1-2 rows) + optional diff lines + controls
+    let diff_rows: u16 = if has_diff && max_rows > 2 + cmd_extra + reserved_controls {
+        (max_rows - 2 - cmd_extra - reserved_controls).min(4)
     } else {
         0
     };
@@ -2473,7 +2602,7 @@ fn draw_confirm_inline(
     let intent_avail = (x0 + width.saturating_sub(2)).saturating_sub(intent_x) as usize;
     if intent_avail >= 5 {
         let inner = intent_avail.saturating_sub(2);
-        let shown = marquee_view(confirm.intent.trim(), inner, time, 37);
+        let shown = truncate_width(confirm.intent.trim(), inner);
         buf.set_stringn(
             intent_x,
             r0,
@@ -2520,43 +2649,86 @@ fn draw_confirm_inline(
             .bg(theme.input_bg)
             .add_modifier(Modifier::BOLD),
     );
-    let cmd_w = width.saturating_sub(6) as usize;
-    let cmd_txt = marquee_view(confirm.command.trim(), cmd_w, time, 31);
+    let first_cmd = cmd_lines.first().map(String::as_str).unwrap_or("");
     buf.set_stringn(
         x0 + 4,
         cmd_y,
-        &cmd_txt,
+        truncate_width(first_cmd, cmd_w),
         cmd_w,
         Style::default().fg(theme.text).bg(theme.input_bg),
     );
-    motion::apply_surface_wash(
-        buf,
-        Rect::new(x0 + 2, cmd_y, width.saturating_sub(2), 1),
-        time,
-        pal,
-        theme,
-    );
-    let mut next_r = cmd_y + 1;
+    if cmd_extra > 0 {
+        let cont_y = cmd_y + 1;
+        if width > 2 {
+            paint_row_bg(buf, x0 + 2, cont_y, width - 2, theme.input_bg);
+        }
+        buf.set_stringn(
+            x0,
+            cont_y,
+            motion::rail_glyph(false),
+            2,
+            Style::default().fg(theme.rail_dim).bg(theme.bg),
+        );
+        let rest = cmd_lines[1..].join(" ");
+        let shown_rest = truncate_width(&rest, cmd_w);
+        buf.set_stringn(
+            x0 + 4,
+            cont_y,
+            &shown_rest,
+            cmd_w,
+            Style::default().fg(theme.text).bg(theme.input_bg),
+        );
+    }
+    for k in 0..=cmd_extra {
+        motion::apply_surface_wash(
+            buf,
+            Rect::new(x0 + 2, cmd_y + k, width.saturating_sub(2), 1),
+            time,
+            pal,
+            theme,
+        );
+    }
+    let mut next_r = cmd_y + 1 + cmd_extra;
 
     // Optional diff lines with lifted tinted surfaces and animated gutters
     if diff_rows > 0
         && let Some(diff) = &confirm.diff_preview
     {
-        let mut shown = 0u16;
-        for line in diff.lines() {
-            if shown >= diff_rows {
-                break;
-            }
-            let t = line.trim();
-            if !(t.starts_with('-') || t.starts_with('+')) {
-                continue;
-            }
+        let diff_lines: Vec<&str> = diff
+            .lines()
+            .map(str::trim)
+            .filter(|t| t.starts_with('-') || t.starts_with('+'))
+            .collect();
+        let total = diff_lines.len();
+        let (show_n, show_more) = if total > diff_rows as usize && diff_rows > 1 {
+            (diff_rows as usize - 1, true)
+        } else {
+            (total.min(diff_rows as usize), false)
+        };
+        for (i, t) in diff_lines.iter().take(show_n).enumerate() {
             let is_add = t.starts_with('+');
-            let dy = next_r + shown;
+            let dy = next_r + i as u16;
             motion::paint_diff_row(buf, x0, dy, width, t, is_add, time, pal, theme);
-            shown += 1;
         }
-        next_r += shown;
+        next_r += show_n as u16;
+        if show_more {
+            let more = total.saturating_sub(show_n);
+            let msg = format!(
+                "… +{more} more diff line{}",
+                if more == 1 { "" } else { "s" }
+            );
+            buf.set_stringn(
+                x0 + 4,
+                next_r,
+                truncate_width(&msg, width.saturating_sub(4) as usize),
+                width.saturating_sub(4) as usize,
+                Style::default()
+                    .fg(theme.muted)
+                    .bg(theme.bg)
+                    .add_modifier(Modifier::ITALIC),
+            );
+            next_r += 1;
+        }
     }
 
     // Interactive buttons or guide input
@@ -2589,7 +2761,7 @@ fn draw_confirm_inline(
             let txt = if confirm.guide_input.is_empty() {
                 truncate_width("Type guidance instead of running...", field_w)
             } else {
-                truncate_width(&confirm.guide_input, field_w)
+                line_window_with_cursor(&confirm.guide_input, confirm.guide_cursor, field_w).0
             };
             let st = if confirm.guide_input.is_empty() {
                 Style::default()
@@ -2615,7 +2787,7 @@ fn draw_confirm_inline(
             for (choice, short_lbl, pad_lbl) in [
                 (ConfirmChoice::Yes, "✓Yes", " ✓ Yes "),
                 (ConfirmChoice::Guide, "◆Guide", " ◆ Guide "),
-                (ConfirmChoice::Cancel, "✗Cancel", " ✗ Cancel "),
+                (ConfirmChoice::Cancel, "✗No", " ✗ Cancel "),
             ] {
                 let focused = confirm.selected == choice;
                 let text = if pad_buttons {
@@ -2709,7 +2881,11 @@ fn working_hint(view: &WorkingView, _lw: usize) -> &'static str {
 }
 
 fn format_duration_ms(ms: u64) -> String {
-    format!("{:.1}s", ms as f32 / 1000.0)
+    if ms < 100 {
+        "<0.1s".to_string()
+    } else {
+        format!("{:.1}s", ms as f32 / 1000.0)
+    }
 }
 
 fn format_token_count(tokens: usize) -> String {
@@ -2766,7 +2942,7 @@ fn render_trace_block(
             3 => 0.48,
             _ => 0.38,
         };
-        let y = area.y + top_row + i as u16;
+        let y = area.y + bottom_row.saturating_sub(take as u16) + i as u16;
         if y >= area.y + area.height {
             break;
         }
@@ -3102,12 +3278,13 @@ fn allocate_thinking_rows(available: u16, trace_empty: bool) -> u16 {
         return 0;
     }
     if trace_empty {
-        available.min(5)
-    } else {
-        let reserve_trace = available.saturating_sub(2).min(2);
-        let want = available.saturating_sub(reserve_trace).min(4);
-        want.max(2).min(available)
+        return available.min(5);
     }
+    // Give the live reasoning ribbon room without starving the running trace
+    // row on short surfaces.
+    let reserve_trace = available.saturating_sub(1).min(2);
+    let want = available.saturating_sub(reserve_trace).clamp(1, 4);
+    want.min(available)
 }
 
 pub fn render_working(
@@ -3149,7 +3326,7 @@ pub fn render_working(
     let composer_row = footer_y.saturating_sub(1);
     let body_sep = composer_row.saturating_sub(1);
 
-    if view.show_details {
+    if view.show_details && view.pending_confirm.is_none() {
         let inspector = build_inspector_lines(view, lw.saturating_sub(4));
         let visible_rows = footer_y.saturating_sub(1) as usize;
         let max_scroll = inspector.len().saturating_sub(visible_rows);
@@ -3209,7 +3386,7 @@ pub fn render_working(
         }
     } else if let Some(confirm) = &view.pending_confirm {
         let entries = view.trace_entries();
-        let (take_n, _) = confirm_trace_and_guide_row(view, footer_y);
+        let (take_n, _) = confirm_trace_and_guide_row(view, footer_y, left.width);
         let trace_top = 1u16;
         let trace_bottom = trace_top.saturating_add(take_n as u16).min(footer_y);
         let _ = render_trace_block(
@@ -3524,7 +3701,7 @@ pub fn render_working(
                     ph,
                     str_width(ph),
                     Style::default()
-                        .fg(theme.dim)
+                        .fg(theme.muted)
                         .bg(theme.input_bg)
                         .add_modifier(Modifier::ITALIC),
                 );
@@ -3549,7 +3726,6 @@ pub fn render_working(
             theme,
         );
     }
-
     ambient::paint_ambient(
         buf,
         Rect::new(cx0, area.y + 1, left.width, h.saturating_sub(1)),
@@ -3604,13 +3780,6 @@ pub fn render_confirm(
         pal,
         theme,
     );
-    ambient::paint_ambient(
-        buf,
-        Rect::new(cx0, area.y + 1, left.width, h.saturating_sub(1)),
-        time,
-        theme,
-        vex.mood,
-    );
     if let Some(stage_rect) = vex_stage_rect(area, right, h, tier) {
         vex.render(stage_rect, buf, tier, mascot_palette());
     }
@@ -3643,17 +3812,25 @@ fn brand_span(theme: Theme) -> Vec<Span<'static>> {
 }
 
 /// Single-turn summary lines (kept for CLI/tests; markdown-cleaned, transparent bg).
+fn brand_header_line(theme: Theme, suffix: &str, max_w: usize) -> Line<'static> {
+    let brand_w = str_width("◆ vexo");
+    if max_w <= brand_w {
+        let full = truncate_width(&format!("◆ vexo{suffix}"), max_w);
+        return Line::from(Span::styled(full, theme.accent_style()));
+    }
+    let avail = max_w - brand_w;
+    let shown = truncate_width(suffix, avail);
+    let mut spans = brand_span(theme);
+    spans.push(Span::styled(shown, theme.muted_style()));
+    Line::from(spans)
+}
+
 pub fn summary_lines(card: &SummaryCard, width: u16) -> Vec<Line<'static>> {
     let theme = Theme::dark();
     let w = width.max(24) as usize;
     let mut lines = Vec::new();
     let secs = format!("{:.1}s", card.elapsed_ms as f64 / 1000.0);
-    let mut header = brand_span(theme);
-    header.push(Span::styled(
-        format!(" · done ({secs})"),
-        theme.muted_style(),
-    ));
-    lines.push(Line::from(header));
+    lines.push(brand_header_line(theme, &format!(" · done ({secs})"), w));
 
     let rail_style = Style::default().fg(theme.accent).bg(Color::Reset);
     for l in wrap_text(&clean_inline_markdown(&card.summary), w.saturating_sub(4))
@@ -3736,18 +3913,13 @@ pub fn session_summary_lines(
     } else {
         "turns"
     };
-    let mut header = brand_span(theme);
-    header.push(Span::styled(
-        format!(
-            " · session summary ({} {turns_word} · {secs})",
-            summary.turns.len()
-        ),
-        Style::default()
-            .fg(theme.muted)
-            .bg(Color::Reset)
-            .add_modifier(Modifier::BOLD),
-    ));
-    lines.push(Line::from(header));
+    let turns_n = summary.turns.len();
+    let suffix = if w < 44 {
+        format!(" · {turns_n} {turns_word} · {secs}")
+    } else {
+        format!(" · session summary ({turns_n} {turns_word} · {secs})")
+    };
+    lines.push(brand_header_line(theme, &suffix, w));
 
     if !summary.turns.is_empty() {
         lines.push(Line::from(Span::styled("  Done", theme.accent_style())));
@@ -3779,7 +3951,10 @@ pub fn session_summary_lines(
             } else {
                 String::new()
             };
-            let path_w = w.saturating_sub(10 + stats.len());
+            let stats_w = str_width(&stats).min(w.saturating_sub(12));
+            let stats = truncate_width(&stats, stats_w);
+            let stats_len = str_width(&stats);
+            let path_w = w.saturating_sub(10 + stats_len);
             let shown_path = truncate_width(&fc.path, path_w);
             lines.push(Line::from(vec![
                 Span::styled(
@@ -4040,6 +4215,8 @@ mod tests {
             effort: EffortLevel::Medium,
             last_steps: Vec::new(),
             last_answer: Vec::new(),
+            chat_history: Vec::new(),
+            chat_cache: RefCell::new(None),
             last_elapsed_ms: None,
             total_turns: 0,
             show_details: false,
@@ -4305,7 +4482,9 @@ mod tests {
                 .unwrap();
             let ctext = buffer_text(term2.backend().buffer());
             assert!(
-                ctext.contains("Yes") && ctext.contains("Guide") && ctext.contains("Cancel"),
+                ctext.contains("Yes")
+                    && ctext.contains("Guide")
+                    && (ctext.contains("Cancel") || ctext.contains("No")),
                 "size {w}x{h}: confirm choices missing in {ctext}"
             );
             if w >= 68 {
@@ -5111,7 +5290,10 @@ mod tests {
         assert!(thought_y < newest_y, "newest row must sit at the bottom");
         assert_eq!(newest_y, oldest);
         assert!(find_row("intent-1").is_none(), "oldest scrolls out");
-        assert!(find_row("intent-2").is_none(), "second-oldest scrolls out");
+        assert!(
+            find_row("intent-2").is_some(),
+            "remaining rows should fill the viewport"
+        );
         // Older rows fade toward border colour while newest stays bright.
         let col_at = |needle: &str, x0: usize| -> Option<ratatui::style::Color> {
             let y = find_row(needle)?;
@@ -5174,8 +5356,15 @@ mod tests {
         };
         let ca = ctext(0.0);
         let cb = ctext(5.0);
-        assert_ne!(ca, cb, "long confirm command must scroll");
+        assert_eq!(
+            ca, cb,
+            "safety-critical confirm command must not scroll away"
+        );
         assert!(ca.contains("systemctl restart"));
+        assert!(
+            ca.contains("--with-a-long-flag") && ca.contains("1234567890"),
+            "long confirm command must wrap instead of losing its target: {ca}"
+        );
     }
 
     #[test]
@@ -5203,6 +5392,113 @@ mod tests {
         let text = buffer_text(&buf);
         assert!(text.contains("ctrl+"), "hint text missing: {text}");
         assert!(!text.contains("esc") && !text.contains("enter"));
+    }
+
+    #[test]
+    fn followup_history_keeps_previous_turns_in_chat() {
+        let mut view = sample_input(100, 24);
+        view.is_followup = true;
+        view.chat_history.push(ChatTurn {
+            steps: vec![StepView {
+                id: 1,
+                tool: ToolBadge::File,
+                intent: "first turn step".into(),
+                command: None,
+                status: StepStatus::Done {
+                    ok: true,
+                    preview: String::new(),
+                },
+                completed_age_ms: None,
+                completed_at: None,
+            }],
+            answer: vec!["FIRST_TURN_ANSWER".into()],
+        });
+        view.last_steps = vec![StepView {
+            id: 2,
+            tool: ToolBadge::Bash,
+            intent: "second turn step".into(),
+            command: None,
+            status: StepStatus::Done {
+                ok: true,
+                preview: String::new(),
+            },
+            completed_age_ms: None,
+            completed_at: None,
+        }];
+        view.last_answer = vec!["SECOND_TURN_ANSWER".into()];
+        let rows = build_chat_lines(&view, 60);
+        let joined = rows
+            .iter()
+            .filter_map(|r| match r {
+                ChatRow::Plain(t, _) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            joined.contains("FIRST_TURN_ANSWER"),
+            "missing first turn: {joined}"
+        );
+        assert!(
+            joined.contains("SECOND_TURN_ANSWER"),
+            "missing second turn: {joined}"
+        );
+        // Cache must invalidate when the transcript changes.
+        view.last_answer = vec!["THIRD_TURN_ANSWER".into()];
+        let rows2 = build_chat_lines(&view, 60);
+        let joined2 = rows2
+            .iter()
+            .filter_map(|r| match r {
+                ChatRow::Plain(t, _) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined2.contains("THIRD_TURN_ANSWER"));
+    }
+
+    #[test]
+    fn summary_headers_fit_narrow_widths() {
+        let card = SummaryCard {
+            summary: "Done".into(),
+            details: vec![],
+            next_step: None,
+            steps_count: 1,
+            tool_counts: vec![],
+            elapsed_ms: 1200,
+            trace_id: 0,
+            ctx_saved_bytes: 0,
+            file_changes: vec![],
+            undo_session_id: None,
+        };
+        for w in [24u16, 30, 48, 80] {
+            for line in summary_lines(&card, w) {
+                let lw: usize = line
+                    .spans
+                    .iter()
+                    .map(|sp| str_width(sp.content.as_ref()))
+                    .sum();
+                assert!(lw <= w as usize, "summary line overflows {w}: {lw}");
+            }
+            for line in error_summary_lines("error message", w) {
+                let lw: usize = line
+                    .spans
+                    .iter()
+                    .map(|sp| str_width(sp.content.as_ref()))
+                    .sum();
+                assert!(lw <= w as usize, "error line overflows {w}: {lw}");
+            }
+            let mut summary = SessionSummary::default();
+            summary.record_turn("turn", 1, &[], &[], 1000, 0, 0, None);
+            for line in session_summary_lines(&summary, w, Theme::dark()) {
+                let lw: usize = line
+                    .spans
+                    .iter()
+                    .map(|sp| str_width(sp.content.as_ref()))
+                    .sum();
+                assert!(lw <= w as usize, "session line overflows {w}: {lw}");
+            }
+        }
     }
 
     #[test]

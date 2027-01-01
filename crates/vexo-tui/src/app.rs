@@ -9,7 +9,7 @@ use vexo_core::updater;
 use vexo_fx::{ConfirmBias, FxPalette, MascotMood, MascotTier, VexEngine, tier_for_size};
 use vexo_protocol::{
     AgentEvent, AgentTransport, ConfirmDecision, ConfirmMode, EffortLevel, RunHandle, RunRequest,
-    SteeringMessage, SummaryCard, UpdateInfo,
+    SteeringMessage, SummaryCard, ToolBadge, UpdateInfo,
 };
 
 use crate::inline::{InlineTerminal, restore_terminal};
@@ -242,7 +242,7 @@ fn active_notice_text(notice: &Option<(String, Instant)>) -> Option<String> {
     })
 }
 
-pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<()> {
+pub async fn run_inline_tui(mut config: Config, mut options: TuiOptions) -> Result<()> {
     let mut theme = Theme::by_name(&config.theme);
     let mut pal = mascot_palette();
     let model_label = short_model_name(options.model_override.as_deref().unwrap_or(&config.model));
@@ -275,6 +275,8 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
         effort: options.effort_override.unwrap_or(config.effort),
         last_steps: Vec::new(),
         last_answer: Vec::new(),
+        chat_history: Vec::new(),
+        chat_cache: std::cell::RefCell::new(None),
         last_elapsed_ms: None,
         total_turns: 0,
         show_details: false,
@@ -342,7 +344,8 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
 
         let (term_w, term_h) = InlineTerminal::terminal_size();
         let h = api_key_height(term_w, term_h);
-        let cursor_pos = api_key_cursor_pos(term_w, term_h, view.cursor);
+        let cursor_pos =
+            api_key_cursor_pos(term_w, term_h, view.input.chars().count(), view.cursor);
         let snapshot = view.clone();
         term.draw(h, Some(cursor_pos), |buf| {
             render_api_key(buf.area, buf, &snapshot, &mut vex, theme);
@@ -360,7 +363,17 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
                     if let Some(new_cfg) =
                         run_settings_overlay(&mut term, &config, &mut vex).await?
                     {
+                        let old = config.clone();
                         config = new_cfg;
+                        if config.model != old.model {
+                            options.model_override = None;
+                        }
+                        if config.effort != old.effort {
+                            options.effort_override = None;
+                        }
+                        if config.confirm_mode != old.confirm_mode {
+                            options.confirm_mode_override = None;
+                        }
                         theme = Theme::by_name(&config.theme);
                         pal = mascot_palette();
                         if config.has_required_credentials() {
@@ -413,6 +426,8 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
                                     v.cursor += 1;
                                 }
                             }
+                            KeyCode::Home => v.cursor = 0,
+                            KeyCode::End => v.cursor = v.input.chars().count(),
                             KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                                 insert_char_at(&mut v.input, v.cursor, ch);
                                 v.cursor += 1;
@@ -436,7 +451,7 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
             Event::Paste(text) => {
                 if let Some(v) = api_key_view.as_mut() {
                     for ch in text.chars() {
-                        if ch != '\r' && ch != '\n' {
+                        if !ch.is_control() {
                             insert_char_at(&mut v.input, v.cursor, ch);
                             v.cursor += 1;
                         }
@@ -448,8 +463,6 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
         }
     }
 
-    let mut agent_cfg = agent_config_for_turn(&config, &options);
-    let mut agent = InProcessAgent::new(agent_cfg.clone());
     let mut session = SessionSummary::default();
     let mut history: Vec<(String, String)> = Vec::new();
 
@@ -499,10 +512,9 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
                 input.time = vex.time;
                 input.keystroke_glow = vex.keystroke_glow();
                 let cursor_pos = (layout.cursor_x, layout.cursor_y);
-                let snap = input.clone();
                 let cur_theme = theme;
                 term.draw(layout.height, Some(cursor_pos), |buf| {
-                    render_input(buf.area, buf, &snap, &mut vex, cur_theme);
+                    render_input(buf.area, buf, &input, &mut vex, cur_theme);
                 })?;
 
                 let Some(ev) = poll_event_coalesced(&mut term, Duration::from_millis(TICK_MS))?
@@ -516,12 +528,23 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
                             if let Some(new_cfg) =
                                 run_settings_overlay(&mut term, &config, &mut vex).await?
                             {
+                                let old = config.clone();
                                 config = new_cfg;
+                                let settings_changed = config != old;
+                                if config.model != old.model {
+                                    options.model_override = None;
+                                }
+                                if config.effort != old.effort {
+                                    options.effort_override = None;
+                                }
+                                if config.confirm_mode != old.confirm_mode {
+                                    options.confirm_mode_override = None;
+                                }
                                 theme = Theme::by_name(&config.theme);
                                 pal = mascot_palette();
-                                agent_cfg = agent_config_for_turn(&config, &options);
-                                agent = InProcessAgent::new(agent_cfg.clone());
-                                notice = Some(("settings saved".to_string(), Instant::now()));
+                                if settings_changed {
+                                    notice = Some(("settings saved".to_string(), Instant::now()));
+                                }
                                 input.model_label = short_model_name(
                                     options.model_override.as_deref().unwrap_or(&config.model),
                                 );
@@ -534,23 +557,26 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
                             continue;
                         }
                         if matches_action(&key, Action::CycleEffort) {
-                            config.effort = config.effort.next();
+                            let next = options.effort_override.unwrap_or(config.effort).next();
+                            options.effort_override = None;
+                            config.effort = next;
                             let _ = config.save();
-                            input.effort = config.effort;
-                            notice = Some((
-                                format!("effort · {}", config.effort.short_label()),
-                                Instant::now(),
-                            ));
+                            input.effort = next;
+                            notice =
+                                Some((format!("effort · {}", next.short_label()), Instant::now()));
                             continue;
                         }
                         if matches_action(&key, Action::CycleMode) {
-                            config.confirm_mode = config.confirm_mode.next();
+                            let next = options
+                                .confirm_mode_override
+                                .unwrap_or(config.confirm_mode)
+                                .next();
+                            options.confirm_mode_override = None;
+                            config.confirm_mode = next;
                             let _ = config.save();
-                            input.mode = config.confirm_mode;
-                            notice = Some((
-                                format!("mode · {}", config.confirm_mode.short_label()),
-                                Instant::now(),
-                            ));
+                            input.mode = next;
+                            notice =
+                                Some((format!("mode · {}", next.short_label()), Instant::now()));
                             continue;
                         }
                         if matches_action(&key, Action::ToggleInspector) && input.is_followup {
@@ -715,7 +741,7 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
                     Event::Paste(text) => {
                         input.popup = AtPopupState::default();
                         for ch in text.chars() {
-                            if ch != '\r' {
+                            if ch == '\n' || !ch.is_control() {
                                 insert_char_at(&mut input.text, input.cursor, ch);
                                 input.cursor += 1;
                             }
@@ -743,6 +769,7 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
         input.cursor = 0;
         input.popup = AtPopupState::default();
 
+        let mut agent = InProcessAgent::new(agent_config_for_turn(&config, &options));
         let handle = agent.start_run(RunRequest {
             prompt: prompt_text.clone(),
             model_override: options.model_override.clone(),
@@ -758,7 +785,7 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
             &mut vex,
             &mut config,
             &mut agent,
-            &options,
+            &mut options,
             &mut pal,
             &mut theme,
             &all_candidates,
@@ -795,6 +822,16 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
                 // Keep session open inline: update scrollable chat workspace in place without dumping above.
                 input.is_followup = true;
                 input.total_turns = session.turns.len();
+                if !input.last_steps.is_empty() || !input.last_answer.is_empty() {
+                    input.chat_history.push(crate::ui::ChatTurn {
+                        steps: std::mem::take(&mut input.last_steps),
+                        answer: std::mem::take(&mut input.last_answer),
+                    });
+                    if input.chat_history.len() > 6 {
+                        let excess = input.chat_history.len() - 6;
+                        input.chat_history.drain(..excess);
+                    }
+                }
                 input.last_steps = steps.clone();
                 input.last_answer = answer_lines;
                 input.last_elapsed_ms = Some(card.elapsed_ms);
@@ -880,7 +917,7 @@ fn format_turn_summary(card: &SummaryCard) -> String {
     if !summary.is_empty() {
         parts.push(summary);
     }
-    for d in card.details.iter().take(3) {
+    for d in card.details.iter().take(60) {
         let dt = clean_inline_markdown(d.trim());
         if !dt.is_empty() {
             parts.push(format!("- {dt}"));
@@ -892,8 +929,8 @@ fn format_turn_summary(card: &SummaryCard) -> String {
         parts.push(format!("Next: {next}"));
     }
     let joined = parts.join("\n");
-    if joined.chars().count() > 800 {
-        joined.chars().take(800).collect()
+    if joined.chars().count() > 4000 {
+        joined.chars().take(4000).collect()
     } else {
         joined
     }
@@ -905,7 +942,7 @@ fn answer_lines_from_card(card: &SummaryCard) -> Vec<String> {
     if !s.is_empty() {
         out.push(s);
     }
-    for d in card.details.iter().take(2) {
+    for d in card.details.iter().take(200) {
         let clean = clean_inline_markdown(d.trim());
         if !clean.is_empty() {
             out.push(clean);
@@ -938,17 +975,17 @@ async fn run_update_prompt(
         let (term_w, term_h) = InlineTerminal::terminal_size();
         let tier = tier_for_size(term_w, term_h);
         let base_h = if uv.installing || uv.result.is_some() {
-            3
+            4
         } else {
-            2
+            3
         };
-        let min_h = match tier {
-            MascotTier::Full => 12.min(term_h.saturating_sub(1).max(3)),
-            MascotTier::Compact => 8.min(term_h.saturating_sub(1).max(3)),
-            MascotTier::Mini => 5.min(term_h.saturating_sub(1).max(3)),
+        let tier_h = match tier {
+            MascotTier::Full => 14,
+            MascotTier::Compact => 10,
+            MascotTier::Mini => 8,
             MascotTier::Hidden => base_h,
         };
-        let h = base_h.max(min_h).min(term_h.saturating_sub(1).max(2));
+        let h = base_h.max(tier_h).min(term_h.saturating_sub(1).max(1));
         uv.tick = (vex.time / SPINNER_DIV) as u64;
         uv.time = vex.time;
         let snapshot = uv.clone();
@@ -1047,7 +1084,7 @@ async fn drive_working_phase(
     vex: &mut VexEngine,
     config: &mut Config,
     _agent: &mut InProcessAgent,
-    options: &TuiOptions,
+    options: &mut TuiOptions,
     pal: &mut FxPalette,
     theme: &mut Theme,
     all_candidates: &[AtCandidate],
@@ -1096,7 +1133,14 @@ async fn drive_working_phase(
                     view.finish_thinking();
                 }
                 AgentEvent::QueueUpdated(items) => {
+                    if items.is_empty() {
+                        view.status_flash = None;
+                    }
                     view.queued = items;
+                    if view.queued.len() > 16 {
+                        let excess = view.queued.len() - 16;
+                        view.queued.drain(..excess);
+                    }
                 }
                 AgentEvent::BridgeProgress { step_id, summary } => {
                     view.bridge_notes.push((step_id, summary));
@@ -1128,6 +1172,7 @@ async fn drive_working_phase(
                     command,
                 } => {
                     view.finish_thinking();
+                    view.status_flash = None;
                     if let Some(existing) = view.steps.iter_mut().find(|s| s.id == id) {
                         existing.tool = tool;
                         existing.intent = intent;
@@ -1161,6 +1206,7 @@ async fn drive_working_phase(
                     ok,
                     preview,
                 } => {
+                    view.status_flash = None;
                     if let Some(existing) = view.steps.iter_mut().find(|s| s.id == id) {
                         existing.tool = tool;
                         existing.intent = intent;
@@ -1197,6 +1243,27 @@ async fn drive_working_phase(
                     vex.set_mood(MascotMood::Confirm, *pal);
                     vex.set_confirm_bias(ConfirmBias::Approve, *pal);
                     pending_confirm_id = Some(id);
+                    view.show_details = false;
+                    view.inspector_scroll = None;
+                    view.status_flash = None;
+                    if !view.steps.iter().any(|s| s.id == id) {
+                        view.steps.push(StepView {
+                            id,
+                            tool: ToolBadge::Bash,
+                            intent: intent.clone(),
+                            command: Some(command.clone()),
+                            status: StepStatus::Running,
+                            completed_age_ms: None,
+                            completed_at: None,
+                        });
+                    }
+                    if !view
+                        .trace
+                        .iter()
+                        .any(|e| matches!(e, TraceEntry::Step(sid) if *sid == id))
+                    {
+                        view.trace.push(TraceEntry::Step(id));
+                    }
                     let mut cf = ConfirmView::new(intent, command, risk, diff_preview);
                     cf.tick = (vex.time / SPINNER_DIV) as u64;
                     cf.time = vex.time;
@@ -1268,29 +1335,25 @@ async fn drive_working_phase(
                 match ev {
                     Event::Key(k) if k.kind == KeyEventKind::Press => {
                         if matches_action(&k, Action::CycleEffort) {
-                            config.effort = config.effort.next();
+                            let next = view.effort.next();
+                            options.effort_override = None;
+                            config.effort = next;
                             let _ = config.save();
-                            view.effort = config.effort;
-                            let _ = handle
-                                .steer_tx
-                                .send(SteeringMessage::SetEffort(config.effort));
-                            *notice = Some((
-                                format!("effort · {}", config.effort.short_label()),
-                                Instant::now(),
-                            ));
+                            view.effort = next;
+                            let _ = handle.steer_tx.send(SteeringMessage::SetEffort(next));
+                            *notice =
+                                Some((format!("effort · {}", next.short_label()), Instant::now()));
                             continue;
                         }
                         if matches_action(&k, Action::CycleMode) {
-                            config.confirm_mode = config.confirm_mode.next();
+                            let next = view.mode.next();
+                            options.confirm_mode_override = None;
+                            config.confirm_mode = next;
                             let _ = config.save();
-                            view.mode = config.confirm_mode;
-                            let _ = handle
-                                .steer_tx
-                                .send(SteeringMessage::SetConfirmMode(config.confirm_mode));
-                            *notice = Some((
-                                format!("mode · {}", config.confirm_mode.short_label()),
-                                Instant::now(),
-                            ));
+                            view.mode = next;
+                            let _ = handle.steer_tx.send(SteeringMessage::SetConfirmMode(next));
+                            *notice =
+                                Some((format!("mode · {}", next.short_label()), Instant::now()));
                             continue;
                         }
                         let guiding = view.pending_confirm.as_ref().is_some_and(|c| c.guiding);
@@ -1434,7 +1497,7 @@ async fn drive_working_phase(
                             && cf.guiding
                         {
                             for ch in text.chars() {
-                                if ch != '\r' && ch != '\n' {
+                                if !ch.is_control() {
                                     insert_char_at(&mut cf.guide_input, cf.guide_cursor, ch);
                                     cf.guide_cursor += 1;
                                 }
@@ -1454,7 +1517,18 @@ async fn drive_working_phase(
                 Event::Key(k) if k.kind == KeyEventKind::Press => {
                     if matches_action(&k, Action::OpenSettings) {
                         if let Some(new_cfg) = run_settings_overlay(term, config, vex).await? {
+                            let old = config.clone();
                             *config = new_cfg;
+                            let settings_changed = *config != old;
+                            if config.model != old.model {
+                                options.model_override = None;
+                            }
+                            if config.effort != old.effort {
+                                options.effort_override = None;
+                            }
+                            if config.confirm_mode != old.confirm_mode {
+                                options.confirm_mode_override = None;
+                            }
                             *theme = Theme::by_name(&config.theme);
                             *pal = mascot_palette();
                             view.model_label = short_model_name(
@@ -1475,35 +1549,32 @@ async fn drive_working_phase(
                                     .steer_tx
                                     .send(SteeringMessage::SetConfirmMode(next_mode));
                             }
-                            *notice = Some(("settings saved".to_string(), Instant::now()));
+                            if settings_changed {
+                                *notice = Some(("settings saved".to_string(), Instant::now()));
+                            }
                             last_frame = Instant::now();
                         }
                         continue;
                     }
                     if matches_action(&k, Action::CycleEffort) {
-                        config.effort = config.effort.next();
+                        let next = view.effort.next();
+                        options.effort_override = None;
+                        config.effort = next;
                         let _ = config.save();
-                        view.effort = config.effort;
-                        let _ = handle
-                            .steer_tx
-                            .send(SteeringMessage::SetEffort(config.effort));
-                        *notice = Some((
-                            format!("effort · {}", config.effort.short_label()),
-                            Instant::now(),
-                        ));
+                        view.effort = next;
+                        let _ = handle.steer_tx.send(SteeringMessage::SetEffort(next));
+                        *notice =
+                            Some((format!("effort · {}", next.short_label()), Instant::now()));
                         continue;
                     }
                     if matches_action(&k, Action::CycleMode) {
-                        config.confirm_mode = config.confirm_mode.next();
+                        let next = view.mode.next();
+                        options.confirm_mode_override = None;
+                        config.confirm_mode = next;
                         let _ = config.save();
-                        view.mode = config.confirm_mode;
-                        let _ = handle
-                            .steer_tx
-                            .send(SteeringMessage::SetConfirmMode(config.confirm_mode));
-                        *notice = Some((
-                            format!("mode · {}", config.confirm_mode.short_label()),
-                            Instant::now(),
-                        ));
+                        view.mode = next;
+                        let _ = handle.steer_tx.send(SteeringMessage::SetConfirmMode(next));
+                        *notice = Some((format!("mode · {}", next.short_label()), Instant::now()));
                         continue;
                     }
                     if matches_action(&k, Action::ToggleInspector) {
@@ -1681,7 +1752,7 @@ async fn drive_working_phase(
                 Event::Paste(text) => {
                     view.composer_popup = AtPopupState::default();
                     for ch in text.chars() {
-                        if ch != '\r' {
+                        if ch == '\n' || !ch.is_control() {
                             insert_char_at(&mut view.composer, view.composer_cursor, ch);
                             view.composer_cursor += 1;
                         }
@@ -1730,9 +1801,8 @@ fn draw_working(term: &mut InlineTerminal, view: &WorkingView, vex: &mut VexEngi
     let (term_w, term_rows) = InlineTerminal::terminal_size();
     let h = compute_working_height(term_w, term_rows, view);
     let cursor_pos = working_composer_cursor(term_w, term_rows, view);
-    let v = view.clone();
     let _ = term.draw(h, cursor_pos, |buf| {
-        render_working(buf.area, buf, &v, vex, theme);
+        render_working(buf.area, buf, view, vex, theme);
     });
 }
 

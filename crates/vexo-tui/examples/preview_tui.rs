@@ -90,6 +90,8 @@ fn make_input_view(text: &str, is_followup: bool) -> InputView {
         effort: EffortLevel::Medium,
         last_steps: Vec::new(),
         last_answer: Vec::new(),
+        chat_history: Vec::new(),
+        chat_cache: std::cell::RefCell::new(None),
         last_elapsed_ms: None,
         total_turns: 0,
         show_details: false,

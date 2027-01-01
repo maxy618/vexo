@@ -33,7 +33,7 @@ impl AgentWatchdog {
             return base_max.max(8);
         }
         let scaled = 12 + todos.len() * 4;
-        base_max.max(scaled).min(64)
+        base_max.max(scaled).min(96)
     }
 
     /// Inspects the turn just completed and returns a concrete wake-up reminder if stuck.
@@ -46,6 +46,7 @@ impl AgentWatchdog {
         start_idx: usize,
         todos: &[vexo_protocol::TodoItem],
         has_web: bool,
+        mutated_this_turn: bool,
         escalation_available: bool,
     ) -> WatchdogAction {
         if steps.len() <= start_idx {
@@ -56,7 +57,7 @@ impl AgentWatchdog {
         let mut fp_this_turn: Option<String> = None;
         let mut any_failed = false;
         let mut edit_failed = false;
-        let mut had_mutation = false;
+        let mut had_mutation = mutated_this_turn;
 
         for s in turn_steps {
             if s.tool == "todo" {
@@ -94,16 +95,19 @@ impl AgentWatchdog {
             return WatchdogAction::None;
         };
 
-        let count_for_fp = self.fingerprint_streak.entry(fp.clone()).or_insert(0);
-        *count_for_fp += 1;
-        let fp_streak = *count_for_fp;
-
+        if had_mutation {
+            self.fingerprint_streak.clear();
+        }
         if self.last_fingerprint.as_deref() == Some(fp.as_str()) {
             self.consecutive_same += 1;
         } else {
+            self.fingerprint_streak.clear();
             self.last_fingerprint = Some(fp.clone());
             self.consecutive_same = 1;
         }
+        let count_for_fp = self.fingerprint_streak.entry(fp.clone()).or_insert(0);
+        *count_for_fp += 1;
+        let fp_streak = *count_for_fp;
 
         if any_failed {
             self.consecutive_failures += 1;
@@ -222,12 +226,13 @@ impl AgentWatchdog {
 }
 
 fn normalize_target(step: &TraceStep) -> String {
-    let raw = step
-        .command
-        .as_deref()
-        .unwrap_or(&step.intent)
-        .trim()
-        .to_ascii_lowercase();
+    let raw = if step.tool == "code" {
+        format!("{} {}", step.intent, step.command.as_deref().unwrap_or(""))
+    } else {
+        step.command.as_deref().unwrap_or(&step.intent).to_string()
+    }
+    .trim()
+    .to_ascii_lowercase();
     // Keep first 6 tokens to group near-identical probes.
     let collapsed: Vec<&str> = raw.split_whitespace().take(6).collect();
     let base = collapsed.join(" ");
@@ -331,7 +336,7 @@ mod tests {
                 false,
                 "TypeError: bad arg",
             ));
-            action = w.inspect_turn(turn, 24, &steps, idx, &[], false, true);
+            action = w.inspect_turn(turn, 24, &steps, idx, &[], false, false, true);
             if matches!(action, WatchdogAction::RealityCheck(_)) {
                 break;
             }
@@ -359,7 +364,7 @@ mod tests {
                 "TypeError: bad arg",
             ));
             if matches!(
-                w.inspect_turn(turn, 24, &steps, idx, &[], false, true),
+                w.inspect_turn(turn, 24, &steps, idx, &[], false, false, true),
                 WatchdogAction::RealityCheckAndEscalate(_)
             ) {
                 escalated = true;
@@ -393,7 +398,7 @@ mod tests {
         for turn in 0..12 {
             let steps = vec![step("bash", &format!("echo step-{turn}"), true, "ok")];
             if let WatchdogAction::RealityCheck(msg) =
-                w.inspect_turn(turn, 24, &steps, 0, &todos, false, false)
+                w.inspect_turn(turn, 24, &steps, 0, &todos, false, false, false)
                 && msg.contains("stuck on todo 'Hard codec'")
             {
                 hit = true;
@@ -405,11 +410,11 @@ mod tests {
         let mut w2 = AgentWatchdog::new();
         let mut s1 = vec![step("file", "edit a.py", false, "target text not found")];
         assert_eq!(
-            w2.inspect_turn(0, 24, &s1, 0, &[], false, false),
+            w2.inspect_turn(0, 24, &s1, 0, &[], false, false, false),
             WatchdogAction::None
         );
         s1.push(step("file", "edit a.py", false, "target text not found"));
-        let act = w2.inspect_turn(2, 24, &s1, 1, &[], false, false);
+        let act = w2.inspect_turn(2, 24, &s1, 1, &[], false, false, false);
         match act {
             WatchdogAction::RealityCheck(m) => assert!(m.contains("config_set")),
             other => panic!("expected edit miss nudge, got {other:?}"),
@@ -429,7 +434,7 @@ mod tests {
                 true,
                 "ok output",
             ));
-            let act = w.inspect_turn(turn, 24, &steps, idx, &[], false, false);
+            let act = w.inspect_turn(turn, 24, &steps, idx, &[], false, false, false);
             if matches!(act, WatchdogAction::RealityCheck(_)) {
                 hit = Some(act);
                 break;
@@ -457,7 +462,7 @@ mod tests {
                 true,
                 &format!("out-{turn}"),
             ));
-            let act = w.inspect_turn(turn, 24, &steps, idx, &[], false, false);
+            let act = w.inspect_turn(turn, 24, &steps, idx, &[], false, false, false);
             if matches!(act, WatchdogAction::RealityCheck(_)) {
                 hit = Some(act);
                 break;

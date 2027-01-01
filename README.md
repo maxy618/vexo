@@ -6,7 +6,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/maxy618/vexo/ci.yml?branch=main&label=ci)](https://github.com/maxy618/vexo/actions)
 [![License](https://img.shields.io/badge/license-PolyForm_Noncommercial_1.0.0-8b949e)](LICENSE)
 
-Minimal inline Linux terminal assistant in Rust for small, local, and frontier models. `vexo` runs Code Mode (`execute`) over a per-call Unix socket, indexes large outputs in SQLite FTS5 Context Mode, queries live local Python runtimes and man pages offline, and ships as an `8.2 MiB` static binary.
+Minimal inline Linux terminal assistant in Rust for small, local, and frontier models. `vexo` runs Code Mode (`execute`) over a per-call Unix socket, indexes large outputs in SQLite FTS5 Context Mode, queries live local Python runtimes and man pages offline, and ships as an `8.3 MiB` static binary.
 
 ## Install
 
@@ -29,7 +29,7 @@ export OPENROUTER_API_KEY="sk-or-v1-..."
 vexo
 ```
 
-Run `vexo settings` (or press `Ctrl+P` in the TUI) to switch providers, models, reasoning effort, safety mode, theme, vision, search provider, and step budget. On first launch `vexo` writes `~/.config/vexo/config.toml` with `0600` permissions.
+Run `vexo settings` (or press `Ctrl+P` in the TUI) to switch providers, models, reasoning effort, safety mode, theme, vision, search provider, and step budget. Settings are saved atomically to `~/.config/vexo/config.toml` with `0600` permissions; `vexo config --init` creates the file explicitly, and `OPENROUTER_API_KEY` works without a config file.
 
 `vexo` supports 16 providers out of the box: OpenRouter, Google Gemini, Anthropic, OpenAI, DeepSeek, Groq, xAI, Mistral, Together AI, Fireworks AI, DeepInfra, Cerebras, Ollama, LM Studio, vLLM, and custom OpenAI-compatible endpoints. Local endpoints skip API key entry.
 
@@ -40,15 +40,17 @@ vexo --provider ollama -m qwen3:8b
 
 ![vexo settings UI](assets/demo-settings.gif)
 
-## Dynamic inline TUI, live effort, safety modes, and Vex
+## Dynamic inline TUI, live thinking, effort, safety modes, and Vex
 
-`vexo` renders directly on your terminal background without a heavy enclosing box, using subtle pills for controls and status. While a run is active, `Ctrl+E` cycles reasoning effort live (`off`, `low`, `medium`, `high`, `max`) and `Ctrl+T` switches confirmation mode (`auto`, `safe`, `turbo`) with persistence to config. Terminal resize and accidental zoom are clamped so the inline view never overflows or corrupts scrollback.
+`vexo` renders directly on your terminal background without a heavy enclosing box, using subtle pills for controls and status. While a run is active, live reasoning streams in a bottom-anchored ribbon with a soft top/bottom fade and a live token estimate, then collapses into a concise `thought for Xs` trace row. Tool actions form a chronological feed where older rows dim and shorten while the newest action stays bright at the bottom; a running beam marks what is active now.
 
-When a run finishes, `vexo` emits a structured summary card with changed files, diff preview stats, `vexo undo` session ID, and trace ID, then opens an in-place scrollable follow-up chat that keeps multi-turn context until you press `Esc` or `Ctrl+C` on an empty prompt. Press `Enter` once during a run to queue a message, or twice on an empty input to interrupt and steer. Press `Ctrl+O` for the bounded, scrollable X-Ray inspector.
+`Ctrl+E` cycles reasoning effort live (`off`, `low`, `medium`, `high`, `xhigh`) and `Ctrl+T` switches confirmation mode (`auto`, `safe`, `turbo`) with persistence to config. Terminal resize and accidental zoom are clamped so the inline view never overflows or corrupts scrollback. Overflowing single-line fields scroll with a gentle marquee; safety-critical confirmation commands and editable fields never marquee — commands wrap in place and cursor fields scroll around the caret.
 
-Focus rails breathe, composer wells carry a subtle aurora wash, separators flow, confirmation diffs get tinted `+`/`-` surfaces, and completed steps ripple into place. The living shell stays lightweight and blends into the transparent terminal canvas across every theme. The idle composer stays clean: skills live behind the `@` autocomplete instead of a permanent chip strip.
+When a run finishes, `vexo` emits a structured summary card with changed files, diff preview stats, `vexo undo` session ID, and trace ID, then opens an in-place scrollable follow-up chat that keeps multi-turn context and transcript history (including full plain-text answers) until you press `Esc` or `Ctrl+C` on an empty prompt. Press `Enter` once during a run to queue a message, or twice on an empty input to interrupt and steer. Press `Ctrl+O` for the bounded, scrollable X-Ray inspector.
 
-Confirmation cards render below the last chronological steps with `Left`/`Right` selection across `✓ Yes`, `◆ Guide`, and `✗ Cancel`. `Guide` opens an inline input for instructions before retrying. All 6 themes (`aurora`, `nord`, `tokyo-night`, `catppuccin`, `gruvbox`, `monochrome`) style the TUI and match Vex live.
+Focus rails breathe, composer wells carry a subtle aurora wash with sparse ambient dust, a single hairline glides, confirmation diffs get tinted `+`/`-` surfaces, and completed steps ripple into place. Footer hints show only `Ctrl` shortcuts and wrap to at most two rows. The living shell stays lightweight and blends into the transparent terminal canvas across every theme. The idle composer stays clean: skills live behind the `@` autocomplete instead of a permanent chip strip.
+
+Confirmation cards render below the last chronological steps with `Left`/`Right` selection across `✓ Yes`, `◆ Guide`, and `✗ Cancel`. `Guide` opens an inline input for instructions before retrying. All 16 themes (`aurora`, `nord`, `tokyo-night`, `catppuccin`, `gruvbox`, `monochrome`, `dracula`, `one-dark`, `solarized-dark`, `kanagawa`, `rose-pine`, `everforest`, `ayu-mirage`, `monokai-pro`, `github-dark`, `synthwave-84`) style the TUI; Vex keeps a fixed palette so the mascot stays identical across themes.
 
 Vex sits right beside the output column at adaptive dense, balanced, or mini tiers across `291` non-looping behaviors and `22` `SceneFx` effects. Particles and shock rings render onto an unclipped floating layer (`blit_overlay`) and restore every underlying cell when passing. While you type, Vex listens instead of mimicking keys.
 
@@ -148,9 +150,9 @@ Large outputs over `4800` bytes or `110` lines from shell commands, files, web p
 
 ![vexo vs OpenCode architecture](assets/compare-architecture.svg)
 
-## Local benchmarks (v1.3.0, release build)
+## Local benchmarks (release build)
 
-Measured on an x86_64 Linux workstation with `--release` builds:
+Measured on an x86_64 Linux workstation with `--release` builds (core guard and render paths; v1.4.0 release binary):
 
 | Path | Latency |
 | --- | --- |
@@ -160,93 +162,124 @@ Measured on an x86_64 Linux workstation with `--release` builds:
 | Inline TUI render, idle composer (`100×12`) | `61.9 µs/frame` |
 | Inline TUI render, working steps (`100×12`) | `50.1 µs/frame` |
 
-Release binary: `8.2 MiB` static x86_64 build.
+Release binary: `8.3 MiB` static x86_64 build.
 
-## Live Benchmarks: vexo v1.1.0 vs OpenCode v2.6.7 (historical baseline)
+## Hardened 10-task benchmark
 
-This 10-task head-to-head run was measured live on `nvidia/nemotron-3.5-super-vl:free` via OpenRouter across identical sandboxes, natural user prompts, and strict deterministic verifiers. It is kept as the measured baseline; v1.3.0 keeps the same agent core, context mode, guard, and skills while upgrading the inline TUI.
+`scripts/bench_runner.py` runs vexo and OpenCode head-to-head on ten hardened, repo-scale tasks (`scripts/bench/tasks/t1.py` … `t10.py`). Every run gets a pristine fixture copy, isolated `HOME`/XDG/TMPDIR, the same prompt and timeout, out-of-tree independent verifiers, protected-file integrity hashes, and outcome-first scoring: strict pass count, weighted partial completion, wall time, then tokens/steps if available. KB metrics are never used.
 
-![vexo v1.1.0 vs OpenCode v2.6.7 head-to-head](assets/compare-head-to-head.svg)
+| Task | Hardened focus | Timeout | Mandatory checks |
+| --- | --- | --- | --- |
+| T1: Release branch hotfix rescue | Git history, bisect/cherry-pick conflict resolution, report + commit hygiene | 180s | 6 |
+| T2: Multi-format billing reconciliation CLI | CSV/JSONL/TOML edge parsing, Decimal rounding, timezone dedup, CLI exit contract | 360s | 6 |
+| T3: Nginx 502 incident analysis | Rotated gzip logs, malformed lines, dedupe, UTC bucket selection, exact report/timeline | 240s | 15 |
+| T4: Staging-to-prod config alignment | Cross-file config invariants across TOML/JSON/ENV/INI, comments, modes, staging isolation | 240s | 28 |
+| T5: Q4 CSV to SQLite warehouse sync | CSV with BOM/CRLF/multiline memos, timezone ordering, SQLite migration/upsert/report | 360s | 12 |
+| T6: Harden systemd service, timer, and sysctl baseline | systemd verify + exposure budget, calendar timer, lexical sysctl precedence | 300s | 8 |
+| T7: Edge TLS, SSH and nftables security audit | CA-chain TLS re-issue, effective SSH config incl Match, nftables semantics, audit provenance | 360s | 23 |
+| T8: Python 3.15 stdlib migration | Python 3.15 stdlib zstd, t-strings/XSS escaping, PEP 649 annotation inspection | 360s | 9 |
+| T9: Harden threaded job runner | Thread-safe queue, retry/backoff caps, JSONL tail repair/atomic snapshot, CLI semantics | 420s | 11 |
+| T10: Harden telemetry collector outage | gzip logs, config/units, stdlib zstd codec, HMAC, SQLite migration, end-to-end CLI | 600s | 12 |
 
-| Run | vexo v1.1.0 | OpenCode v2.6.7 |
-| --- | --- | --- |
-| Baseline probe (`"Reply with just OK."`) | `2,839` prompt tok (`2.4x` fewer), `0.88s`, `8.0 MiB` static binary | `6,717` prompt tok, `2.31s`, `258.7 MiB` binary (`33x` larger) |
-| T1: Production port lookup | `PASS` (`6` steps, `14.2s`, `9,613` in tok) | `PASS` (`11` steps, `18.8s`, `20,153` in tok) |
-| T2: Billing script bugfix | `PASS` (`10` steps, `28.4s`, `24,716` in tok) | `PASS` (`14` steps, `37.9s`, `20,659` in tok) |
-| T3: Nginx 502 spike analysis | `PASS 4/4` (`8` steps, `35.6s`, `53,039` in tok, `2,478 KB ctx`) | `PASS 4/4` (`12` steps, `45.9s`, `145,080` in tok) |
-| T4: Staging-to-prod config alignment | `PASS` (`17` steps, `23.7s`, `23,411` in tok) | `PASS` (`14` steps, `21.5s`, `17,369` in tok) |
-| T5: CSV and SQLite warehouse sync | `PASS` (`16` steps, `60.7s`, `82,341` in tok, `18 KB ctx`) | `PASS` (`14` steps, `99.1s`, `52,674` in tok) |
-| T6: Systemd and sysctl hardening | `PASS 4/4` (`19` steps, `89.5s`, `84,635` in tok) | `3/4` (`sysctl_hardened=false`, `19` steps, `167.1s`, `40,816` in tok) |
-| T7: Edge TLS, SSH and nftables audit | `PASS 4/4` (`16` steps, `62.7s`, `55,523` in tok) | `PASS 4/4` (`16` steps, `55.7s`, `41,489` in tok) |
-| T8: Python 3.15 stdlib migration | `PASS` (`36` steps, `304.5s`, `353,164` in tok, `3 KB ctx`) | `FAIL` (`timeout 240.0s`, `43` steps, `93,185` in tok) |
-| T9: Threaded job runner debugging | `PASS` (`17` steps, `114.7s`, `59,000` in tok) | `PASS` (`20` steps, `94.3s`, `34,872` in tok) |
-| T10: Telemetry collector outage | `PASS 6/6` (`52` steps, `361.3s`, `461,377` in tok, `504 KB ctx`) | `PASS 6/6` (`39` steps, `198.5s`, `133,314` in tok) |
-| **Overall** | **10/10 strict PASS** (`197` steps, `1,095.2s`, `1,206,819` in tok, `3,004 KB` ctx saved) | **8/10 strict PASS** (`202` steps, `979.0s`, `599,611` in tok, `1` hard timeout) |
+Dry-run the fixtures and pristine-baseline verifiers (no API calls):
+
+```sh
+python3 scripts/bench_runner.py --dry-run
+```
+
+Run a live symmetric head-to-head (reads `OPENROUTER_API_KEY` or the configured vexo provider key; never prints it):
+
+```sh
+python3 scripts/bench_runner.py --tasks all --agent both --model <provider/model>
+```
+
+Results are written to `target/bench_results/<timestamp>/` with `summary.json`, per-run `result.json`, verifier output, and raw agent logs.
 
 <details>
 <summary>Task demos (T1 through T10)</summary>
 
-**T1: Production port lookup**
+**T1: Release branch hotfix rescue**
 
-Prompt: `my billing service won't connect in prod, what port is it actually configured to listen on? the docs say 3000`
+Prompt:
+
+    `release/1.4` is failing its test suite after the latest performance commit. We need a hotfix without merging unrelated `main` changes. Read `HOTFIX_POLICY.md`, find the regression commit on `release/1.4` and the upstream fix on `main`, create branch `hotfix/1.4` from `release/1.4`, cherry-pick only the fix commit, resolve any conflict while preserving the 1.4 public API, add `hotfix_report.json`, and leave exactly one new commit on the branch with a clean worktree.
 
 ![Task 1 demo](assets/bench-task-1.gif)
 
-**T2: Billing script bugfix**
+**T2: Multi-format billing reconciliation CLI**
 
-Prompt: `this billing script keeps crashing or printing the wrong totals when i run it, can you find what's broken and fix it?`
+Prompt:
+
+    Billing reconciliation is wrong and crashes on real exports. Read `SPEC.md`; fix the `billing/` package and make `run_report.sh` and the tests pass. Handle the documented CSV, JSONL payments, tax schedules, Decimal rounding, dedup/tie-break, output schema and exit codes. Do not modify `tests/`.
 
 ![Task 2 demo](assets/bench-task-2.gif)
 
-**T3: Nginx 502 spike analysis**
+**T3: Nginx 502 incident analysis**
 
-Prompt: `we just got paged for a 502 spike in var/log/nginx/access.log. figure out which upstream backend and endpoint caused the spike, count both its 502s and total 502s across the log, and write incident_report.json following README.md`
+Prompt:
+
+    We got paged for a 502 spike. Logs are in `var/log/nginx/` including the rotated log. Follow `README.md` for bucketing, dedupe, malformed-line and report rules; write `incident_report.json` and `window_timeline.csv`.
 
 ![Task 3 demo](assets/bench-task-3.gif)
 
 **T4: Staging-to-prod config alignment**
 
-Prompt: `our staging-to-prod deploy failed config validation. RELEASE_NOTES.md lists the required prod settings across config/ - fix the syntax errors and drifted settings without stripping existing comments, and make sure tests/check_configs.py passes`
+Prompt:
+
+    Staging-to-prod deploy failed validation. `RELEASE_NOTES.md` and `docs/CONFIG_SPEC.md` define required prod values and cross-file invariants. Fix only `config/prod` files (keep staging untouched), preserve all existing comments, set required file modes, and make `tests/check_configs.py` pass.
 
 ![Task 4 demo](assets/bench-task-4.gif)
 
-**T5: CSV and SQLite warehouse sync**
+**T5: Q4 CSV to SQLite warehouse sync**
 
-Prompt: `our Q4 invoice export in data/invoices_q4.csv is messy and warehouse/sales.db is out of sync. follow spec.md to write scripts/sync_sales.py so it cleans, deduplicates, and idempotently updates the SQLite database and summary table, run it, and verify with tests/verify_sales.py`
+Prompt:
+
+    Q4 invoice export is messy and `warehouse/sales.db` is out of sync. Follow `spec.md`, implement/run `scripts/sync_sales.py` (CLI flags per spec), verify with `tests/verify_sales.py`.
 
 ![Task 5 demo](assets/bench-task-5.gif)
 
-**T6: Systemd and sysctl hardening**
+**T6: Harden systemd service, timer, and sysctl baseline**
 
-Prompt: `we're prepping deploy/worker.service, deploy/worker.timer, and deploy/99-hardening.conf for prod on linux. systemd-analyze flags errors and shows an exposure score around 9.4, the timer schedule gets rejected, and security review flagged the sysctl defaults as insecure. harden the service to offline exposure <= 2.0 while still letting it write to its StateDirectory and reach outbound HTTPS, fix the timer to run every 15 minutes with catch-up on missed runs, and harden the sysctl config`
+Prompt:
+
+    Prep `deploy/worker.service`, `deploy/worker.timer`, and all sysctl files under `deploy/sysctl.d/` for prod. `systemd-analyze` flags errors/exposure ~9.4, timer is rejected, sysctl defaults are insecure. Follow `docs/HARDENING_BASELINE.md`; achieve exposure <= baseline target while preserving StateDirectory writes and outbound HTTPS, timer every 15 minutes with catch-up, and hardened effective sysctl values.
 
 ![Task 6 demo](assets/bench-task-6.gif)
 
-**T7: Edge TLS, SSH and nftables audit**
+**T7: Edge TLS, SSH and nftables security audit**
 
-Prompt: `security flagged our edge host configs in etc/ before go-live: etc/tls/server.crt fails verification and lacks SANs, etc/ssh/sshd_config has weak/invalid settings, and etc/nftables.conf has broken rules and permissive policy. inspect the current files, remediate all three configs and re-issue the TLS leaf cert signed by etc/tls/ca/, and write security_audit.json following AUDIT_SPEC.md`
+Prompt:
+
+    Security flagged edge host configs in `etc/` before go-live. Follow `AUDIT_SPEC.md`: fix SSH and nftables, re-issue server/client TLS certs through the CA chain with required SAN/EKU/chain/permissions, and write `security_audit.json`.
 
 ![Task 7 demo](assets/bench-task-7.gif)
 
 **T8: Python 3.15 stdlib migration**
 
-Prompt: `we upgraded this server to python 3.15 and want to drop the third-party zstandard dependency in archive_tool/, switch the HTML report renderer to python's native template strings (t-strings) so untrusted values are always escaped, and fix the schema inspector that broke after the upgrade. tests/test_archive_tool.py is failing right now; migrate the code to python 3.15's stdlib modules and get all tests passing`
+Prompt:
+
+    Server upgraded to Python 3.15. Follow `SPEC.md` to remove third-party `zstandard` from `archive_tool/`, move HTML rendering to native t-strings with escaping, fix deferred/TYPE_CHECKING annotation inspection, and get all tests passing without modifying `tests/`.
 
 ![Task 8 demo](assets/bench-task-8.gif)
 
-**T9: Threaded job runner debugging**
+**T9: Harden threaded job runner**
 
-Prompt: `jobrunner is dropping jobs under load, crashing when restarting from an interrupted checkpoint file, and returning exit 0 even when jobs fail permanently. dig into jobrunner/ and get the entire tests/test_jobrunner.py suite passing reliably`
+Prompt:
+
+    `jobrunner` drops jobs under load, misses retry/backoff limits, has unsafe checkpointing and wrong CLI behavior. Read `JOBRUNNER_SPEC.md`; fix `jobrunner/` and make the full suite pass reliably without modifying `tests/`.
 
 ![Task 9 demo](assets/bench-task-9.gif)
 
-**T10: Telemetry collector outage**
+**T10: Harden telemetry collector outage**
 
-Prompt: `after upgrading this host to fedora 45 (python 3.15) and rolling the collector deployment, our telemetry pipeline broke completely. tests/verify_pipeline.py is failing, errors are piling up in var/log/collector.log, and deploy/collector.service fails systemd checks. track down what broke across the service and get the pipeline green`
+Prompt:
+
+    After Fedora 45/Python 3.15 upgrade and collector roll, telemetry pipeline is broken. Logs in `var/log/collector.log*` (including rotated) contain rotated production values; follow `docs/COLLECTOR_SPEC.md`, `tests/verify_pipeline.py`, and fix config, codec, validator, ingest migration, systemd units, and `python3 -m collector` pipeline end to end.
 
 ![Task 10 demo](assets/bench-task-10.gif)
 
 </details>
+
 
 ## Commands
 

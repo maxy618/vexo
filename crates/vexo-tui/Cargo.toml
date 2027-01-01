@@ -12,6 +12,7 @@ crossterm = { workspace = true }
 ratatui = { workspace = true }
 tokio = { workspace = true }
 unicode-width = { workspace = true }
+unicode-segmentation = { workspace = true }
 vexo-core = { path = "../vexo-core" }
 vexo-fx = { path = "../vexo-fx" }
 vexo-protocol = { path = "../vexo-protocol" }

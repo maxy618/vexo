@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use vexo_fx::{FxPalette, MascotMood, Rgba, shaders::rail_style_on};
 
-use crate::text::marquee_view;
+use crate::text::truncate_width;
 use crate::theme::Theme;
 
 const WHITE: Color = Color::Rgb(255, 255, 255);
@@ -307,10 +307,7 @@ pub fn paint_diff_row(
     let text_x = x0 + 4;
     let text_w = width.saturating_sub(6) as usize;
     if text_x < area.x + area.width && text_w > 0 {
-        let seed = line
-            .bytes()
-            .fold(41u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
-        let shown = marquee_view(line.trim(), text_w, time, seed);
+        let shown = truncate_width(line.trim(), text_w);
         buf.set_stringn(
             text_x,
             y,

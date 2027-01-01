@@ -378,15 +378,26 @@ def render_tui_demo(
     base_img, tui_y = make_base()
 
     raw_durs = data["durations"]
-    for idx, frame in enumerate(data["frames"]):
-        if frame_stride > 1 and idx % frame_stride != 0:
-            continue
+    raw_frames = data["frames"]
+    stride = max(1, frame_stride)
+    kept = list(range(0, len(raw_frames), stride))
+    for pos, idx in enumerate(kept):
+        frame = raw_frames[idx]
         img = base_img.copy()
         draw = ImageDraw.Draw(img)
         paint_buffer(draw, frame["buf"], pad_x, tui_y, fonts, cell_w, cell_h)
-        # Match real terminal timing: each captured frame carries its own
-        # duration; with stride>1 the kept frame covers the skipped frames.
-        base_dur = raw_durs[idx] * frame_stride if frame_stride > 1 else raw_durs[idx]
+        # Match real terminal timing: when frames carry the simulated app time,
+        # pace each kept frame by how much time passed until the next kept frame
+        # (the app advances 0.04s per 40ms tick, so 1s simulated == 1s wall clock).
+        base_dur = None
+        t0 = frame.get("time")
+        nxt = kept[pos + 1] if pos + 1 < len(kept) else None
+        if isinstance(t0, (int, float)) and nxt is not None:
+            t1 = raw_frames[nxt].get("time")
+            if isinstance(t1, (int, float)) and t1 > t0 and (t1 - t0) < 5.0:
+                base_dur = int(round((t1 - t0) * 1000))
+        if base_dur is None:
+            base_dur = sum(raw_durs[idx : idx + stride])
         dur = max(base_dur, 60)
         frames.append(img)
         durations.append(dur)
@@ -441,7 +452,7 @@ def build_settings_gif():
         ],
         [],
         [],
-        summary_hold_ms=2200,
+        summary_hold_ms=1800,
         font_size=15,
         frame_stride=2,
         paced_ms=130,
@@ -500,7 +511,7 @@ def build_inline_fix_gif():
         ],
         shell,
         summary,
-        summary_hold_ms=4200,
+        summary_hold_ms=2800,
         font_size=15,
         frame_stride=2,
         paced_ms=140,
@@ -546,7 +557,7 @@ def build_research_todo_gif():
         ],
         [],
         summary,
-        summary_hold_ms=4200,
+        summary_hold_ms=2800,
         font_size=15,
         frame_stride=2,
         paced_ms=140,
@@ -588,7 +599,7 @@ def build_context_fts_gif():
         ],
         [],
         summary,
-        summary_hold_ms=4200,
+        summary_hold_ms=2800,
         font_size=15,
         frame_stride=2,
         paced_ms=145,
@@ -613,7 +624,7 @@ def build_safety_confirm_gif():
         ],
         [],
         summary,
-        summary_hold_ms=2200,
+        summary_hold_ms=1800,
         font_size=15,
         frame_stride=2,
         paced_ms=165,
@@ -637,7 +648,7 @@ def build_self_update_gif():
         ],
         [],
         [],
-        summary_hold_ms=2000,
+        summary_hold_ms=1600,
         font_size=15,
         frame_stride=1,
         paced_ms=95,
@@ -680,7 +691,7 @@ def build_code_mode_gif():
         ],
         [],
         summary,
-        summary_hold_ms=4800,
+        summary_hold_ms=3000,
         font_size=15,
         frame_stride=2,
         paced_ms=140,
@@ -796,7 +807,7 @@ def build_skills_autocomplete_gif():
         ],
         [],
         summary,
-        summary_hold_ms=4000,
+        summary_hold_ms=2600,
         font_size=15,
         frame_stride=2,
         paced_ms=135,
@@ -917,7 +928,7 @@ def build_live_steer_inspector_gif():
         ],
         [],
         summary,
-        summary_hold_ms=3800,
+        summary_hold_ms=2500,
         font_size=15,
         frame_stride=2,
         paced_ms=135,
@@ -1007,22 +1018,24 @@ def render_task_gifs(use_stubs: bool = False):
         frames = []
         durations = []
         raw_durs = data["durations"]
-        for idx, frame in enumerate(data["frames"]):
-            if idx % 2 != 0:
-                continue
+        raw_frames = data["frames"]
+        kept = list(range(0, len(raw_frames), 2))
+        for pos, idx in enumerate(kept):
+            frame = raw_frames[idx]
             img = base_img.copy()
             draw = ImageDraw.Draw(img)
             paint_buffer(draw, frame["buf"], pad_x, tui_y, fonts, cell_w, cell_h)
-            phase = frame.get("phase", "")
-            dur = max(raw_durs[idx] * 2 if idx < len(raw_durs) else 170, 170)
-            if phase == "prompt":
-                dur = 165
-            elif phase == "celebrate":
-                dur = 150
-            elif phase == "error":
-                dur = 165
+            base_dur = None
+            t0 = frame.get("time")
+            nxt = kept[pos + 1] if pos + 1 < len(kept) else None
+            if isinstance(t0, (int, float)) and nxt is not None:
+                t1 = raw_frames[nxt].get("time")
+                if isinstance(t1, (int, float)) and t1 > t0 and (t1 - t0) < 5.0:
+                    base_dur = int(round((t1 - t0) * 1000))
+            if base_dur is None:
+                base_dur = raw_durs[idx] * 2 if idx < len(raw_durs) else 150
             frames.append(img)
-            durations.append(dur)
+            durations.append(max(base_dur, 60))
 
         sum_img = draw_window(win_w, win_h, f"maxim@linux: task {tier}", fonts)
         sdraw = ImageDraw.Draw(sum_img)
@@ -1047,7 +1060,7 @@ def render_task_gifs(use_stubs: bool = False):
             fill=SUCCESS,
         )
         frames.append(sum_img)
-        durations.append(4400)
+        durations.append(2000)
 
         gif_name = f"bench-task-{tier}.gif"
         save_gif(frames, ASSETS / gif_name, durations, colors=120)
@@ -1081,7 +1094,363 @@ def detect_release_mb(vex_mb: float) -> float:
     return vex_mb
 
 
+def _brief_agent(agents: dict, results_dir: Path, tid: str, name: str) -> dict:
+    a = agents.get(name) or {}
+    valid = int(a.get("valid_runs") or 0)
+    strict_rate = float(a.get("strict_rate") or 0.0)
+    partial = float(a.get("mean_partial") or 0.0)
+    elapsed = a.get("median_elapsed_ms")
+    tokens_in = a.get("tokens_in")
+    tokens_out = a.get("tokens_out")
+    steps = a.get("median_steps")
+    failure = ""
+    run_dir = results_dir / "runs" / tid / name
+    for rp in sorted(run_dir.glob("r*/result.json")):
+        try:
+            rj = json.loads(rp.read_text())
+            failure = rj.get("failure_class", "")
+            if steps is None:
+                steps = rj.get("steps")
+            tok = rj.get("tokens")
+            if isinstance(tok, list) and len(tok) == 2:
+                if tokens_in is None:
+                    tokens_in = tok[0]
+                if tokens_out is None:
+                    tokens_out = tok[1]
+            break
+        except Exception:
+            pass
+    if valid == 0:
+        label = "NO RUN"
+    elif strict_rate >= 1.0:
+        label = "PASS"
+    elif failure == "AGENT_TIMEOUT":
+        label = "TIMEOUT"
+    elif failure == "INTEGRITY_FAIL":
+        label = "INTEGRITY"
+    else:
+        label = f"{round(partial * 100)}%"
+    return {
+        "valid": valid,
+        "strict_rate": strict_rate,
+        "strict_passes": int(a.get("strict_passes") or 0),
+        "partial": partial,
+        "elapsed": int(elapsed) if isinstance(elapsed, (int, float)) else None,
+        "elapsed_sum": int(a.get("sum_elapsed_ms") or 0),
+        "tokens_in": int(tokens_in) if isinstance(tokens_in, (int, float)) else None,
+        "tokens_out": int(tokens_out) if isinstance(tokens_out, (int, float)) else None,
+        "steps": int(steps) if isinstance(steps, (int, float)) else None,
+        "label": label,
+        "failure": failure,
+        "strict": valid > 0 and strict_rate >= 1.0,
+    }
+
+
+def _task_meta(tid: str):
+    import importlib.util
+
+    path = ROOT / "scripts" / "bench" / "tasks" / f"{tid}.py"
+    if not path.exists():
+        return tid.upper(), tid.upper()
+    spec = importlib.util.spec_from_file_location(f"_meta_{tid}", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return getattr(mod, "TITLE", tid), getattr(mod, "PROMPT", "")
+
+
+def _fmt_k(v):
+    if v is None:
+        return "-"
+    if v >= 1_000_000:
+        return f"{v / 1_000_000:.1f}M"
+    if v >= 1000:
+        return f"{v / 1000:.0f}k"
+    return str(v)
+
+
+def build_benchmark_svgs_from_results(results_dir: Path, vex_mb: float) -> None:
+    import shutil
+
+    summary = json.loads((results_dir / "summary.json").read_text())
+    tasks = summary.get("tasks") or {}
+    model = summary.get("model") or "unknown"
+    oc_path = shutil.which("opencode")
+    oc_mb = (
+        Path(oc_path).stat().st_size / (1024 * 1024)
+        if oc_path and Path(oc_path).exists()
+        else 258.7
+    )
+    oc_ver = "OpenCode"
+    try:
+        p = subprocess.run([oc_path or "opencode", "--version"], capture_output=True, text=True, timeout=5)
+        if p.stdout.strip():
+            oc_ver = p.stdout.strip().splitlines()[-1]
+    except Exception:
+        pass
+    rows_svg = []
+    v_pass = o_pass = 0
+    v_steps_tot = o_steps_tot = 0
+    v_ms_tot = o_ms_tot = 0
+    v_tok_tot = o_tok_tot = 0
+    v_part_sum = o_part_sum = 0.0
+    for idx in range(1, 11):
+        tid = f"t{idx}"
+        entry = tasks.get(tid) or {}
+        agents = entry.get("agents") or {}
+        v = _brief_agent(agents, results_dir, tid, "vexo")
+        o = _brief_agent(agents, results_dir, tid, "opencode")
+        title, _prompt = _task_meta(tid)
+        cy = 106 + (idx - 1) * 64
+        v_pass += int(v["strict"])
+        o_pass += int(o["strict"])
+        v_steps_tot += v["steps"] or 0
+        o_steps_tot += o["steps"] or 0
+        v_ms_tot += v["elapsed"] or 0
+        o_ms_tot += o["elapsed"] or 0
+        v_tok_tot += v["tokens_in"] or 0
+        o_tok_tot += o["tokens_in"] or 0
+        v_part_sum += v["partial"]
+        o_part_sum += o["partial"]
+
+        v_col = "#56d392" if v["strict"] else "#eeba58"
+        o_col = "#56d392" if o["strict"] else "#eeba58"
+        v_bg = "#123326" if v["strict"] else "#2e2412"
+        o_bg = "#123326" if o["strict"] else "#2e2412"
+        v_sub = (
+            f"{v['steps'] or '-'}st · {(v['elapsed'] or 0)/1000:.1f}s · "
+            f"{_fmt_k(v['tokens_in'])} in tok"
+        )
+        o_sub = (
+            f"{o['steps'] or '-'}st · {(o['elapsed'] or 0)/1000:.1f}s"
+            + (" · timed out" if o["failure"] == "AGENT_TIMEOUT" else "")
+        )
+        rows_svg.append(
+            f'''  <g>
+    <rect x="28" y="{cy}" width="904" height="56" rx="11" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+    <rect x="28" y="{cy + 9}" width="4" height="38" rx="2" fill="#56d4dd"/>
+    <rect x="42" y="{cy + 16}" width="40" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="62" y="{cy + 31}" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">T{idx}</text>
+    <text x="94" y="{cy + 24}" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">{_xml(title[:48])}</text>
+    <text x="94" y="{cy + 43}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">{_xml(v_sub[:64])}</text>
+
+    <rect x="428" y="{cy + 15}" width="124" height="26" rx="13" fill="{v_bg}" stroke="{v_col}" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="490" y="{cy + 32}" text-anchor="middle" fill="{v_col}" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">vexo {_xml(v['label'])}</text>
+
+    <rect x="562" y="{cy + 15}" width="122" height="26" rx="13" fill="{o_bg}" stroke="{o_col}" stroke-opacity="0.8" stroke-width="1.1"/>
+    <text x="623" y="{cy + 32}" text-anchor="middle" fill="{o_col}" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">OC {_xml(o['label'])}</text>
+    <text x="696" y="{cy + 24}" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">{_xml(o_sub[:40])}</text>
+    <text x="696" y="{cy + 42}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">{_fmt_k(o['tokens_in'])} in tok · {o['partial']*100:.0f}% partial</text>
+  </g>'''
+        )
+    svg_height = 108 + 10 * 64 + 106
+    sum_y = 756
+    title = f"Hardened 10-Task Benchmark: vexo v{VERSION} vs {oc_ver}"
+    sub = f"Model: {model} · identical isolated sandboxes, hidden verifiers, protected-input integrity checks"
+    overall = summary.get("overall") or {}
+    wa = overall.get("agents") or {}
+    va = wa.get("vexo") or {}
+    oa = wa.get("opencode") or {}
+    v_strict_txt = f"{va.get('strict_passes', v_pass)}/{va.get('valid_runs', 10)} strict · {va.get('strict_rate_mean', 0)*100:.0f}%"
+    o_strict_txt = f"{oc_ver}: {oa.get('strict_passes', o_pass)}/{oa.get('valid_runs', 10)} strict · {oa.get('strict_rate_mean', 0)*100:.0f}% pass rate"
+    svg4 = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 {svg_height}" width="960" height="{svg_height}">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0c1017"/><stop offset="55%" stop-color="#111722"/><stop offset="100%" stop-color="#0e141d"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="{svg_height}" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="958" height="{svg_height - 2}" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
+
+  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">{_xml(title)}</text>
+  <text x="32" y="63" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">{_xml(sub)}</text>
+
+  <text x="94" y="93" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">HARDENED TASK (T1-T10) + VEXO TRACE</text>
+  <text x="490" y="93" text-anchor="middle" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">VEXO v{VERSION}</text>
+  <text x="623" y="93" text-anchor="middle" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">OPENCODE</text>
+  <text x="696" y="93" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="700">OPENCODE USAGE</text>
+
+{chr(10).join(rows_svg)}
+
+  <rect x="28" y="{sum_y}" width="904" height="80" rx="12" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
+  <text x="44" y="{sum_y + 28}" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">vexo: {_xml(v_strict_txt)}</text>
+  <text x="44" y="{sum_y + 50}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2">{_xml(o_strict_txt)}</text>
+
+  <text x="258" y="{sum_y + 28}" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{v_part_sum/10*100:.0f}% vs {o_part_sum/10*100:.0f}% partial</text>
+  <text x="258" y="{sum_y + 50}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2">weighted verifier completion</text>
+
+  <text x="478" y="{sum_y + 28}" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{v_ms_tot/1000:.0f}s vs {o_ms_tot/1000:.0f}s wall</text>
+  <text x="478" y="{sum_y + 50}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2">{v_steps_tot} vs {o_steps_tot} steps · sum across tasks</text>
+
+  <text x="708" y="{sum_y + 28}" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{_fmt_k(v_tok_tot)} vs {_fmt_k(o_tok_tot)} in tok</text>
+  <text x="708" y="{sum_y + 50}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2">informational only (never KB metrics)</text>
+</svg>
+'''
+    (ASSETS / "compare-head-to-head.svg").write_text(svg4)
+
+    # Footprint + outcome summary SVG
+    v_strict_rate = float(va.get("strict_rate_mean") or 0.0)
+    o_strict_rate = float(oa.get("strict_rate_mean") or 0.0)
+    v_partial = float(va.get("mean_partial") or 0.0)
+    o_partial = float(oa.get("mean_partial") or 0.0)
+    svg1 = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" width="960" height="470">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0c1017"/><stop offset="55%" stop-color="#111722"/><stop offset="100%" stop-color="#0e141d"/>
+    </linearGradient>
+    <linearGradient id="gCyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#56d4dd"/><stop offset="100%" stop-color="#56d392"/>
+    </linearGradient>
+    <linearGradient id="gAmber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#8b949e"/><stop offset="100%" stop-color="#eeba58"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="470" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="958" height="468" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
+
+  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">Footprint &amp; Outcomes: vexo v{VERSION} vs {_xml(oc_ver)}</text>
+  <text x="32" y="63" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Release build on Linux · hardened 10-task suite with independent verifiers</text>
+
+  <rect x="32" y="84" width="434" height="126" rx="12" fill="#131b26" stroke="#56d4dd" stroke-opacity="0.7" stroke-width="1.4"/>
+  <text x="50" y="110" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">VEXO v{VERSION} (RUST · INLINE TUI · LOCAL FTS5)</text>
+  <text x="50" y="146" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="26" font-weight="700">{vex_mb:.1f} MiB <tspan font-size="14" fill="#8b949e">static binary</tspan></text>
+  <text x="50" y="174" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Code Mode · 16 themes · fixed-palette Vex · 8 Linux skills</text>
+  <text x="50" y="194" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">single process · no Node/Bun runtime · local SQLite FTS5</text>
+
+  <rect x="494" y="84" width="434" height="126" rx="12" fill="#131b26" stroke="#eeba58" stroke-opacity="0.65" stroke-width="1.4"/>
+  <text x="512" y="110" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">{_xml(oc_ver.upper())} · BUN RUNTIME</text>
+  <text x="512" y="146" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="26" font-weight="700">{oc_mb:.0f} MiB <tspan font-size="14" fill="#8b949e">runtime install</tspan></text>
+  <text x="512" y="174" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">full client/server workspace</text>
+  <text x="512" y="194" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">separate background server and session storage</text>
+
+  <rect x="32" y="226" width="896" height="196" rx="12" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
+  <text x="50" y="252" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">Hardened 10-task outcomes (outcome-first scoring)</text>
+  <text x="50" y="286" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">strict pass rate</text>
+  <rect x="168" y="274" width="{int(520 * v_strict_rate)}" height="16" rx="5" fill="url(#gCyan)"/>
+  <rect x="168" y="294" width="{int(520 * o_strict_rate)}" height="16" rx="5" fill="url(#gAmber)"/>
+  <text x="700" y="287" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">vexo {v_strict_rate*100:.0f}%</text>
+  <text x="700" y="307" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">OC {o_strict_rate*100:.0f}%</text>
+
+  <text x="50" y="342" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">weighted partial score</text>
+  <rect x="168" y="330" width="{int(520 * v_partial)}" height="16" rx="5" fill="url(#gCyan)"/>
+  <rect x="168" y="350" width="{int(520 * o_partial)}" height="16" rx="5" fill="url(#gAmber)"/>
+  <text x="700" y="343" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">vexo {v_partial*100:.0f}%</text>
+  <text x="700" y="363" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">OC {o_partial*100:.0f}%</text>
+
+  <text x="50" y="398" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Scoring order: strict pass count, weighted partial completion, wall time, then tokens/steps when available.</text>
+</svg>
+'''
+    (ASSETS / "compare-footprint.svg").write_text(svg1)
+
+    # Context mode static diagram, updated for the new T10 fixture.
+    raw_kb = 428
+    log_path = results_dir / "pristine" / "t10" / "var" / "log" / "collector.log"
+    if log_path.exists():
+        raw_kb = round(log_path.stat().st_size / 1024)
+    svg2 = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0c1017"/><stop offset="55%" stop-color="#111722"/><stop offset="100%" stop-color="#0e141d"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="440" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="958" height="438" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
+
+  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">SQLite FTS5 Context Mode: Large Outputs Stay Out of the Prompt</text>
+  <text x="32" y="63" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">Target dataset: production collector.log in Task 10 (Telemetry collector outage)</text>
+
+  <rect x="32" y="86" width="276" height="94" rx="12" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+  <text x="48" y="112" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">RAW LOG ON DISK</text>
+  <text x="48" y="145" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="700">{raw_kb} KiB</text>
+  <text x="48" y="165" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">rotated + current log files</text>
+
+  <rect x="324" y="86" width="280" height="94" rx="12" fill="#141b25" stroke="#56d4dd" stroke-opacity="0.65" stroke-width="1.3"/>
+  <text x="340" y="112" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">DIGEST PASSED TO MODEL</text>
+  <text x="340" y="145" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="700">compact ctx_N</text>
+  <text x="340" y="165" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">errors + head + lossless tail + FTS5 handle</text>
+
+  <rect x="620" y="86" width="308" height="94" rx="12" fill="#141b25" stroke="#56d392" stroke-opacity="0.65" stroke-width="1.3"/>
+  <text x="636" y="112" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">RETRIEVAL ON DEMAND</text>
+  <text x="636" y="145" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="700">ctx_search</text>
+  <text x="636" y="165" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">BM25-ranked snippets with global line numbers</text>
+
+  <rect x="32" y="198" width="896" height="48" rx="10" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
+  <text x="48" y="227" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">window load</text>
+  <rect x="166" y="209" width="478" height="26" rx="6" fill="#eeba58" opacity="0.85"/>
+  <text x="184" y="226" fill="#0d1117" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">raw {raw_kb} KiB logs straight into context</text>
+  <rect x="660" y="209" width="254" height="26" rx="6" fill="#56d4dd"/>
+  <text x="676" y="226" fill="#0d1117" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">vexo FTS5 digest + handle</text>
+
+  <rect x="32" y="266" width="200" height="74" rx="12" fill="#141b25" stroke="#56d4dd" stroke-width="1.4"/>
+  <text x="48" y="296" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Tool / Web / Shell</text>
+  <text x="48" y="316" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">FTS5 + Code Mode bridge</text>
+
+  <text x="240" y="308" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">&#x2192;</text>
+
+  <rect x="266" y="266" width="214" height="74" rx="12" fill="#141b25" stroke="#56d392" stroke-width="1.4"/>
+  <text x="282" y="296" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">In-Memory SQLite FTS5</text>
+  <text x="282" y="316" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">porter unicode61, BM25 rank</text>
+
+  <text x="488" y="308" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">&#x2192;</text>
+
+  <rect x="514" y="266" width="200" height="74" rx="12" fill="#141b25" stroke="#56d4dd" stroke-width="1.4"/>
+  <text x="530" y="296" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Small / Free LLM</text>
+  <text x="530" y="316" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">fits long logs in context</text>
+
+  <text x="722" y="308" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18">&#x2192;</text>
+
+  <rect x="748" y="266" width="180" height="74" rx="12" fill="#141b25" stroke="#eeba58" stroke-width="1.4"/>
+  <text x="764" y="296" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">Collapsed Card</text>
+  <text x="764" y="316" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">details stay inspectable</text>
+
+  <text x="32" y="378" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">Large tool outputs index locally; errors and lossless tails stay visible while details remain one ctx_search away.</text>
+  <text x="32" y="404" fill="#606a77" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Context Mode is a context-budget aid, not a benchmark score shortcut.</text>
+</svg>
+'''
+    (ASSETS / "compare-context-mode.svg").write_text(svg2)
+
+    cards = [
+        ("01", "Inline TUI + Live Thinking + Vex", f"Transparent inline shell, live reasoning ribbon, chronological trace feed, buildable marquee, 16 themes, fixed-palette Vex.", "Opens an alternate-screen or server-backed workspace."),
+        ("02", "Code Mode + Parallel Reads + Auto-Loaded Skills", "Unix-socket Python/Bash chains, concurrent read-only batch calls, zero-turn skill auto-load, 8 Linux @skills.", "Single-tool calls per turn; raw logs overflow context."),
+        ("03", "Shadow Sandbox + Transactional Undo", "Rootless reflink/overlay/copy sandbox, SQLite undo with SHA-256 blobs, format-preserving config_set.", "No built-in rootless shadow diff or step-level undo."),
+        ("04", "Offline Docs + Live Runtime + Rust Binary", f"Local man pages + live Python stdlib introspection, AT-SPI2 UI map, 2-choice updater in one {vex_mb:.1f} MiB binary.", f"{oc_mb:.0f} MiB Node/Bun runtime install."),
+    ]
+    card_svg = []
+    for idx, (num, ctitle, vtext, otext) in enumerate(cards):
+        cy = 92 + idx * 96
+        card_svg.append(
+            f'''  <g>
+    <rect x="28" y="{cy}" width="904" height="84" rx="12" fill="#141b25" stroke="#2a3444" stroke-width="1.2"/>
+    <rect x="44" y="{cy + 18}" width="38" height="22" rx="6" fill="#173038" stroke="#56d4dd" stroke-opacity="0.6" stroke-width="1"/>
+    <text x="63" y="{cy + 33}" text-anchor="middle" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">{num}</text>
+    <text x="96" y="{cy + 29}" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700">{_xml(ctitle)}</text>
+    <text x="96" y="{cy + 50}" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">vexo: {_xml(vtext)}</text>
+    <text x="96" y="{cy + 69}" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">OpenCode: {_xml(otext)}</text>
+  </g>'''
+        )
+    svg3 = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 492" width="960" height="492">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0c1017"/><stop offset="55%" stop-color="#111722"/><stop offset="100%" stop-color="#0e141d"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="492" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="958" height="490" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
+  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">Why vexo v{VERSION} Differs from OpenCode and Heavy Coding Agents</text>
+  <text x="32" y="64" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">Built around the daily Linux terminal workflow, small local/free models, and single-process simplicity</text>
+{chr(10).join(card_svg)}
+</svg>
+'''
+    (ASSETS / "compare-architecture.svg").write_text(svg3)
+    print(f"Wrote 4 hardened benchmark SVGs from {results_dir} (vexo {v_pass}/10, OpenCode {o_pass}/10)")
+
+
 def build_comparison_svgs(use_stubs: bool = False):
+    results_env = os.environ.get("VEXO_BENCH_RESULTS", "").strip()
+    if results_env and (Path(results_env) / "summary.json").exists():
+        rel = ROOT / "target/release/vexo"
+        vmb = rel.stat().st_size / (1024 * 1024) if rel.exists() else 8.3
+        build_benchmark_svgs_from_results(Path(results_env), vmb)
+        return
     bv = load_json(SCRATCH / "baseline_vexo.json", {}) or {}
     bo = load_json(SCRATCH / "baseline_opencode.json", {}) or {}
     vex_traces = [load_json(SCRATCH / f"live_trace_t{i}.json", {}) or {} for i in range(1, 11)]
@@ -1442,7 +1811,8 @@ def main():
     build_skill_fx_showcase_gif()
     build_live_steer_inspector_gif()
     render_task_gifs(use_stubs=use_stubs)
-    build_comparison_svgs(use_stubs=use_stubs)
+    if os.environ.get("VEXO_SKIP_COMPARE_SVGS", "").strip() != "1":
+        build_comparison_svgs(use_stubs=use_stubs)
     print(
         f"Rendered v{VERSION} banner, GIFs, and 4 comparison SVGs (stubs={use_stubs})"
     )

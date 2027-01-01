@@ -3,44 +3,26 @@
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0c1017"/><stop offset="55%" stop-color="#111722"/><stop offset="100%" stop-color="#0e141d"/>
     </linearGradient>
-    <linearGradient id="gCyan" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#56d4dd"/><stop offset="100%" stop-color="#56d392"/>
-    </linearGradient>
-    <linearGradient id="gAmber" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#8b949e"/><stop offset="100%" stop-color="#eeba58"/>
-    </linearGradient>
   </defs>
   <rect width="960" height="430" rx="16" fill="url(#bg)"/>
   <rect x="1" y="1" width="958" height="428" rx="15" fill="none" stroke="#293241" stroke-width="1.5"/>
-
-  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">Baseline Footprint: vexo v1.1.0 vs OpenCode v2.6.7</text>
-  <text x="32" y="63" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Measured live on nvidia/nemotron-3.5-super-vl:free with the minimal probe "Reply with just OK."</text>
-
-  <rect x="32" y="84" width="434" height="114" rx="12" fill="#131b26" stroke="#56d4dd" stroke-opacity="0.7" stroke-width="1.4"/>
-  <text x="50" y="110" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">VEXO v1.1.0 (RUST · CODE MODE · INLINE TUI)</text>
-  <text x="50" y="146" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="26" font-weight="700">2,839 <tspan font-size="14" fill="#8b949e">prompt tokens</tspan></text>
-  <text x="50" y="176" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">8.0 MiB static binary  ·  &lt; 1.9K est sys+tools cap</text>
-
-  <rect x="494" y="84" width="434" height="114" rx="12" fill="#131b26" stroke="#eeba58" stroke-opacity="0.65" stroke-width="1.4"/>
-  <text x="512" y="110" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">OPENCODE V2.6.7 · BUN BINARY</text>
-  <text x="512" y="146" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="28" font-weight="700">6,717 <tspan font-size="14" fill="#8b949e">prompt tokens</tspan></text>
-  <text x="512" y="176" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="400">258.7 MiB binary (33x larger)  ·  full server</text>
-
-  <rect x="32" y="216" width="896" height="88" rx="12" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
-  <text x="50" y="244" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">Baseline context tokens per request</text>
-  <text x="50" y="274" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">vexo</text>
-  <rect x="166" y="262" width="219" height="16" rx="5" fill="url(#gCyan)"/>
-  <text x="395" y="275" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">2,839 tok (2.4x fewer)</text>
-  <text x="50" y="294" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">OpenCode</text>
-  <rect x="166" y="282" width="520" height="16" rx="5" fill="url(#gAmber)"/>
-  <text x="696" y="295" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">6,717 tok</text>
-
-  <rect x="32" y="318" width="896" height="88" rx="12" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
-  <text x="50" y="346" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">Installed binary footprint</text>
-  <text x="50" y="376" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">vexo</text>
-  <rect x="166" y="364" width="15" height="16" rx="5" fill="#56d392"/>
-  <text x="191" y="377" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">8.0 MiB (v1.1.0 static release)</text>
-  <text x="50" y="396" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">OpenCode</text>
-  <rect x="166" y="384" width="520" height="16" rx="5" fill="#8b949e"/>
-  <text x="696" y="397" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">258.7 MiB</text>
+  <text x="32" y="42" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">Inline Footprint: vexo v1.4.0 vs OpenCode v2.7.0</text>
+  <text x="32" y="63" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">One static binary and no separate runtime for the daily Linux terminal workflow</text>
+  <rect x="32" y="84" width="434" height="126" rx="12" fill="#131b26" stroke="#56d4dd" stroke-opacity="0.7" stroke-width="1.4"/>
+  <text x="50" y="110" fill="#56d4dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">VEXO v1.4.0 (RUST · SINGLE PROCESS)</text>
+  <text x="50" y="146" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="26" font-weight="700">8.3 MiB <tspan font-size="14" fill="#8b949e">static binary</tspan></text>
+  <text x="50" y="174" fill="#56d392" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Code Mode · local SQLite FTS5 · inline TUI · 16 themes</text>
+  <text x="50" y="194" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">shared Vex palette · live thinking + chronological trace · 8 Linux skills</text>
+  <rect x="494" y="84" width="434" height="126" rx="12" fill="#131b26" stroke="#eeba58" stroke-opacity="0.65" stroke-width="1.4"/>
+  <text x="512" y="110" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">OPENCODE V2.7.0 · BUN RUNTIME</text>
+  <text x="512" y="146" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="26" font-weight="700">262 MiB <tspan font-size="14" fill="#8b949e">runtime install</tspan></text>
+  <text x="512" y="174" fill="#eeba58" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">full client/server workspace</text>
+  <text x="512" y="194" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">background server, session storage, plugin runtime</text>
+  <rect x="32" y="226" width="896" height="172" rx="12" fill="#121822" stroke="#252f3d" stroke-width="1.2"/>
+  <text x="50" y="254" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">Built for local models and the Linux terminal</text>
+  <text x="50" y="284" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">· Pure-Rust command guard with AST analysis, no model files or network calls</text>
+  <text x="50" y="306" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">· Code Mode chains, parallel read-only batches, auto-loaded skills, local FTS5 context</text>
+  <text x="50" y="328" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">· Rootless shadow sandbox, transactional undo, format-preserving config edits</text>
+  <text x="50" y="350" fill="#c9d3e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">· 16 providers, 8 Linux skills, offline docs + live Python runtime introspection</text>
+  <text x="50" y="376" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Hardened 10-task outcome benchmark and verifiers live in scripts/bench_runner.py</text>
 </svg>

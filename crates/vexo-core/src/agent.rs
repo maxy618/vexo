@@ -166,6 +166,7 @@ async fn run_agent_loop(
     let mut watchdog = AgentWatchdog::new();
     let mut active_contract: Option<VerificationContract> = None;
     let mut contract_attempts: usize = 0;
+    let mut contract_last_failure: Option<String> = None;
     let mut use_escalation_once = false;
     let skill_registry = SkillRegistry::load_default();
     let mut loaded_skills: Vec<String> = Vec::new();
@@ -229,11 +230,21 @@ async fn run_agent_loop(
             auto_matched_skill = Some(m.name.clone());
         }
     }
+    let project_instructions = load_project_instructions(&cwd_now);
+    let spec_hint = prompt::spec_documents_hint(&cwd_now);
+    let instruction_block = if project_instructions.is_empty() && spec_hint.is_empty() {
+        String::new()
+    } else {
+        format!("{spec_hint}{project_instructions}\n\n")
+    };
     let mut user_msg = if host_line.is_empty() {
-        format!("[{env_hdr}]\n\n{}{skill_directives}", request.prompt)
+        format!(
+            "[{env_hdr}]\n\n{instruction_block}{}{skill_directives}",
+            request.prompt
+        )
     } else {
         format!(
-            "[{env_hdr} | {host_line}]\n\n{}{skill_directives}",
+            "[{env_hdr} | {host_line}]\n\n{instruction_block}{}{skill_directives}",
             request.prompt
         )
     };
@@ -271,6 +282,9 @@ async fn run_agent_loop(
     let mut fail_nudges: usize = 0;
     let mut web_doc_nudges: usize = 0;
     let mut reactive_doc_nudges: usize = 0;
+    let mut dirty_edits = false;
+    let mut verified_after_edit = false;
+    let mut verify_nudges: usize = 0;
     let mut queued_steering: Vec<String> = Vec::new();
     let mut last_turn_failed = false;
     let prompt_looks_actionable = looks_actionable(&request.prompt);
@@ -304,7 +318,8 @@ async fn run_agent_loop(
             messages.push(ChatMessage::user(user_followup));
         }
 
-        compact_old_tool_messages(&mut messages);
+        compact_old_tool_messages(&mut messages, &mut ctx_store);
+        compact_old_assistant_tool_calls(&mut messages);
         compact_contract_tool_calls(&mut messages);
 
         let turn_model = if use_escalation_once && config.escalation_model.is_some() {
@@ -423,7 +438,16 @@ async fn run_agent_loop(
                 ));
                 continue;
             }
-            if turn == 0 && prompt_looks_actionable && no_tool_nudges < 1 {
+            if text.is_empty() {
+                let _ = event_tx.send(AgentEvent::Error(
+                    "Model returned an empty response repeatedly.".to_string(),
+                ));
+                return Ok(());
+            }
+            if turn == 0
+                && no_tool_nudges < 1
+                && (prompt_looks_actionable || !looks_conversational(&request.prompt))
+            {
                 no_tool_nudges += 1;
                 if !text.is_empty() {
                     messages.push(ChatMessage::assistant(Some(text.to_string()), None, None));
@@ -452,28 +476,53 @@ async fn run_agent_loop(
                 ));
                 continue;
             }
-            if let Some(ref c) = active_contract
-                && contract_attempts < 3
+            if active_contract.is_none() && dirty_edits && !verified_after_edit && verify_nudges < 1
             {
-                contract_attempts += 1;
-                let report = contract::run_contract(c).await;
-                if !report.all_passed {
-                    if !text.is_empty() {
-                        messages.push(ChatMessage::assistant(Some(text.to_string()), None, None));
-                    }
-                    messages.push(ChatMessage::user(format!(
-                        "Cannot finish yet: verification contract failed (attempt {contract_attempts}/3). Fix remaining criteria and verify again:\n{}",
-                        report.formatted_comparison
-                    )));
-                    continue;
+                verify_nudges += 1;
+                if !text.is_empty() {
+                    messages.push(ChatMessage::assistant(Some(text.to_string()), None, None));
                 }
-                let _ = event_tx.send(AgentEvent::StepFinished {
-                    id: step_seq,
-                    tool: ToolBadge::Todo,
-                    intent: "Verification contract passed".to_string(),
-                    ok: true,
-                    preview: "Contract PASS".to_string(),
-                });
+                messages.push(ChatMessage::user(
+                    "Files changed since the last successful verification. Run the project's tests, build, linter, or a concrete validation command now, fix any failures, and only then finish.",
+                ));
+                continue;
+            }
+            if let Some(ref c) = active_contract {
+                if contract_attempts < 3 {
+                    contract_attempts += 1;
+                    let report = contract::run_contract(c).await;
+                    if !report.all_passed {
+                        contract_last_failure = Some(report.formatted_comparison.clone());
+                        if !text.is_empty() {
+                            messages.push(ChatMessage::assistant(
+                                Some(text.to_string()),
+                                None,
+                                None,
+                            ));
+                        }
+                        messages.push(ChatMessage::user(format!(
+                            "Cannot finish yet: verification contract failed (attempt {contract_attempts}/3). Fix remaining criteria and verify again:\n{}",
+                            report.formatted_comparison
+                        )));
+                        continue;
+                    }
+                    contract_last_failure = None;
+                    let _ = event_tx.send(AgentEvent::StepFinished {
+                        id: step_seq,
+                        tool: ToolBadge::Todo,
+                        intent: "Verification contract passed".to_string(),
+                        ok: true,
+                        preview: "Contract PASS".to_string(),
+                    });
+                } else if contract_last_failure.is_some() {
+                    let _ = event_tx.send(AgentEvent::StepFinished {
+                        id: step_seq,
+                        tool: ToolBadge::Todo,
+                        intent: "Verification contract still failing".to_string(),
+                        ok: false,
+                        preview: "Contract FAIL".to_string(),
+                    });
+                }
             }
             if !text.is_empty() {
                 final_summary = Some(parse_plain_text_finish(text));
@@ -497,11 +546,15 @@ async fn run_agent_loop(
             Some(outcome.tool_calls.clone()),
         );
         assistant_msg.extra_content = outcome.extra_content.clone();
+        if !outcome.thinking_blocks.is_empty() {
+            assistant_msg = assistant_msg.with_thinking_blocks(outcome.thinking_blocks.clone());
+        }
         messages.push(assistant_msg);
 
         let mut asked_finish: Option<(String, FinishPayload)> = None;
         let mut had_non_finish_tool = false;
         let steps_before_turn = steps.len();
+        let changes_before_turn = file_changes.len();
         let mut turn_bad_args = false;
         let mut web_signal_this_turn = false;
         let mut was_interrupted_in_batch = false;
@@ -727,6 +780,13 @@ async fn run_agent_loop(
 
             let tool_result: Option<String> = match tool_name {
                 "finish" => {
+                    if asked_finish.is_some() {
+                        messages.push(ChatMessage::tool(
+                            call.id.clone(),
+                            "duplicate finish ignored; only the first finish in this turn counts.",
+                        ));
+                        continue;
+                    }
                     asked_finish = Some((
                         call.id.clone(),
                         FinishPayload {
@@ -973,9 +1033,13 @@ async fn run_agent_loop(
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .unwrap_or("");
-                    let target = args.get("target").and_then(Value::as_str);
-                    let replacement = match extract_edit_replacement(&args) {
-                        Ok(s) => s,
+                    let parsed_edit = (|| -> Result<(Option<String>, String), String> {
+                        let target = extract_edit_target(&args)?;
+                        let replacement = extract_edit_replacement(&args)?;
+                        Ok((target, replacement))
+                    })();
+                    let (target_owned, replacement) = match parsed_edit {
+                        Ok(v) => v,
                         Err(err) => {
                             *tool_counts.entry("file".to_string()).or_default() += 1;
                             steps.push(TraceStep {
@@ -997,23 +1061,16 @@ async fn run_agent_loop(
                             continue;
                         }
                     };
+                    let target = target_owned.as_deref();
                     let replace_all = args
                         .get("replace_all")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
-                    let has_locator = target.is_some_and(|t| !t.is_empty())
-                        || args
-                            .get("symbol")
-                            .and_then(Value::as_str)
-                            .is_some_and(|s| !s.trim().is_empty())
-                        || args.get("start_line").is_some();
                     let create = args.get("create").and_then(Value::as_bool).unwrap_or(false)
                         || args
                             .get("overwrite")
                             .and_then(Value::as_bool)
-                            .unwrap_or(false)
-                        || (!has_locator
-                            && (args.get("content").is_some() || replacement.contains('\n')));
+                            .unwrap_or(false);
 
                     if path.is_empty() {
                         Some("edit_file error: path is empty".to_string())
@@ -1343,8 +1400,33 @@ async fn run_agent_loop(
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(str::to_string);
+                    let contract_intent = "Saving verification contract".to_string();
+                    let _ = event_tx.send(AgentEvent::StepStarted {
+                        id: step_seq,
+                        tool: ToolBadge::Todo,
+                        intent: contract_intent.clone(),
+                        command: None,
+                    });
                     if criteria.is_empty() {
-                        Some("contract error: pass non-empty criteria array".to_string())
+                        let msg = "contract error: pass non-empty criteria array".to_string();
+                        let _ = event_tx.send(AgentEvent::StepFinished {
+                            id: step_seq,
+                            tool: ToolBadge::Todo,
+                            intent: contract_intent,
+                            ok: false,
+                            preview: msg.clone(),
+                        });
+                        Some(msg)
+                    } else if check_cmd.is_none() && check_python.is_none() {
+                        let msg = "contract error: pass check_cmd and/or check_python so the contract can actually be verified. A criteria-only contract is rejected.".to_string();
+                        let _ = event_tx.send(AgentEvent::StepFinished {
+                            id: step_seq,
+                            tool: ToolBadge::Todo,
+                            intent: contract_intent,
+                            ok: false,
+                            preview: msg.clone(),
+                        });
+                        Some(msg)
                     } else {
                         let n = criteria.len();
                         active_contract = Some(VerificationContract {
@@ -1353,12 +1435,14 @@ async fn run_agent_loop(
                             check_python,
                             created_turn: turn,
                         });
+                        contract_last_failure = None;
+                        contract_attempts = 0;
                         let _ = event_tx.send(AgentEvent::ContractUpdated(criteria));
                         let preview = format!("Saved {n} contract criteria (runs on finish)");
                         let _ = event_tx.send(AgentEvent::StepFinished {
                             id: step_seq,
                             tool: ToolBadge::Todo,
-                            intent: "Saving verification contract".to_string(),
+                            intent: contract_intent,
                             ok: true,
                             preview,
                         });
@@ -1481,9 +1565,23 @@ async fn run_agent_loop(
                     let timeout_secs = args
                         .get("timeout_secs")
                         .and_then(Value::as_u64)
-                        .unwrap_or(60);
+                        .unwrap_or(60)
+                        .clamp(5, 600);
 
+                    let _ = event_tx.send(AgentEvent::StepStarted {
+                        id: step_seq,
+                        tool: ToolBadge::Code,
+                        intent: intent.to_string(),
+                        command: Some(format!("execute {}", language.as_str())),
+                    });
                     if code.trim().is_empty() {
+                        let _ = event_tx.send(AgentEvent::StepFinished {
+                            id: step_seq,
+                            tool: ToolBadge::Code,
+                            intent: intent.to_string(),
+                            ok: false,
+                            preview: "Code is empty".to_string(),
+                        });
                         Some("execute error: code is empty".to_string())
                     } else {
                         let risk = safety::evaluate_code(language.as_str(), code, model_risk);
@@ -1634,8 +1732,26 @@ async fn run_agent_loop(
                         .get("risk")
                         .and_then(Value::as_str)
                         .and_then(ModelRisk::parse);
+                    let timeout_secs = args
+                        .get("timeout_secs")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(60)
+                        .clamp(5, 600);
 
+                    let _ = event_tx.send(AgentEvent::StepStarted {
+                        id: step_seq,
+                        tool: ToolBadge::Bash,
+                        intent: intent.to_string(),
+                        command: Some(command.to_string()),
+                    });
                     if command.is_empty() {
+                        let _ = event_tx.send(AgentEvent::StepFinished {
+                            id: step_seq,
+                            tool: ToolBadge::Bash,
+                            intent: intent.to_string(),
+                            ok: false,
+                            preview: "Command is empty".to_string(),
+                        });
                         Some("error: command is empty".to_string())
                     } else {
                         let risk = safety::evaluate_command(command, model_risk);
@@ -1682,6 +1798,7 @@ async fn run_agent_loop(
                                             &cwd_now,
                                             undo_store.as_ref(),
                                             undo_session_id,
+                                            timeout_secs,
                                         )
                                         .await
                                     }
@@ -1722,6 +1839,7 @@ async fn run_agent_loop(
                                     &cwd_now,
                                     undo_store.as_ref(),
                                     undo_session_id,
+                                    timeout_secs,
                                 )
                                 .await
                             }
@@ -1917,6 +2035,12 @@ async fn run_agent_loop(
                         .to_ascii_lowercase();
                     let risk = desktop::desktop_action_risk(&action);
                     let intent = format!("Desktop {action}");
+                    let _ = event_tx.send(AgentEvent::StepStarted {
+                        id: step_seq,
+                        tool: ToolBadge::Gui,
+                        intent: intent.clone(),
+                        command: Some(format!("desktop {action}")),
+                    });
                     let must_confirm = safety::needs_confirmation(risk, active_confirm_mode);
                     let mut decision = ConfirmDecision::Allow;
                     if must_confirm {
@@ -1953,12 +2077,6 @@ async fn run_agent_loop(
                         });
                         Some("desktop action cancelled by user".to_string())
                     } else {
-                        let _ = event_tx.send(AgentEvent::StepStarted {
-                            id: step_seq,
-                            tool: ToolBadge::Gui,
-                            intent: intent.clone(),
-                            command: Some(format!("desktop {action}")),
-                        });
                         let action_c = action.clone();
                         let args_c = args.clone();
                         let res: Result<String, String> =
@@ -2099,6 +2217,32 @@ async fn run_agent_loop(
             continue;
         }
 
+        let turn_changed_files = file_changes.len() > changes_before_turn;
+        if turn_changed_files {
+            dirty_edits = true;
+            verified_after_edit = false;
+            verify_nudges = 0;
+        }
+        for step in &steps[steps_before_turn..] {
+            let direct_edit = step.tool == "file"
+                && step.ok
+                && step
+                    .command
+                    .as_deref()
+                    .is_some_and(|c| c.starts_with("edit ") || c.starts_with("config_set "));
+            if direct_edit {
+                dirty_edits = true;
+                verified_after_edit = false;
+                verify_nudges = 0;
+            } else if step.ok
+                && (step.tool == "bash" || step.tool == "code")
+                && dirty_edits
+                && (step.tool != "code" || !turn_changed_files || step.output.contains("bash×"))
+            {
+                verified_after_edit = true;
+            }
+        }
+
         if had_non_finish_tool {
             last_turn_failed = turn_bad_args || turn_steps_failed(&steps, steps_before_turn);
         }
@@ -2112,13 +2256,16 @@ async fn run_agent_loop(
         }
 
         if had_non_finish_tool {
+            let web_this_turn =
+                web_signal_this_turn || steps[steps_before_turn..].iter().any(|s| s.tool == "web");
             let action = watchdog.inspect_turn(
                 turn,
                 effective_max,
                 &steps,
                 steps_before_turn,
                 &todos,
-                tool_counts.contains_key("web"),
+                web_this_turn,
+                turn_changed_files,
                 config.escalation_model.is_some(),
             );
             match action {
@@ -2172,32 +2319,51 @@ async fn run_agent_loop(
                 ));
                 continue;
             }
-            if let Some(ref c) = active_contract
-                && contract_attempts < 3
+            if active_contract.is_none() && dirty_edits && !verified_after_edit && verify_nudges < 1
             {
-                contract_attempts += 1;
-                let report = contract::run_contract(c).await;
-                if !report.all_passed {
+                verify_nudges += 1;
+                messages.push(ChatMessage::tool(
+                    finish_id,
+                    "finish deferred: files changed since the last successful verification. Run the project's tests, build, linter, or a concrete validation command now, fix failures, then finish again.",
+                ));
+                continue;
+            }
+            if let Some(ref c) = active_contract {
+                if contract_attempts < 3 {
+                    contract_attempts += 1;
+                    let report = contract::run_contract(c).await;
+                    if !report.all_passed {
+                        contract_last_failure = Some(report.formatted_comparison.clone());
+                        messages.push(ChatMessage::tool(
+                            finish_id.clone(),
+                            format!(
+                                "finish blocked by verification contract (attempt {contract_attempts}/3). Fix remaining criteria and verify again:\n{}",
+                                report.formatted_comparison
+                            ),
+                        ));
+                        continue;
+                    }
+                    contract_last_failure = None;
                     messages.push(ChatMessage::tool(
                         finish_id.clone(),
-                        format!(
-                            "finish blocked by verification contract (attempt {contract_attempts}/3). Fix remaining criteria and verify again:\n{}",
-                            report.formatted_comparison
-                        ),
+                        format!("Contract PASSED.\n{}", report.formatted_comparison),
                     ));
-                    continue;
+                    let _ = event_tx.send(AgentEvent::StepFinished {
+                        id: step_seq,
+                        tool: ToolBadge::Todo,
+                        intent: "Verification contract passed".to_string(),
+                        ok: true,
+                        preview: "Contract PASS".to_string(),
+                    });
+                } else if contract_last_failure.is_some() {
+                    let _ = event_tx.send(AgentEvent::StepFinished {
+                        id: step_seq,
+                        tool: ToolBadge::Todo,
+                        intent: "Verification contract still failing".to_string(),
+                        ok: false,
+                        preview: "Contract FAIL".to_string(),
+                    });
                 }
-                messages.push(ChatMessage::tool(
-                    finish_id.clone(),
-                    format!("Contract PASSED.\n{}", report.formatted_comparison),
-                ));
-                let _ = event_tx.send(AgentEvent::StepFinished {
-                    id: step_seq,
-                    tool: ToolBadge::Todo,
-                    intent: "Verification contract passed".to_string(),
-                    ok: true,
-                    preview: "Contract PASS".to_string(),
-                });
             }
             if last_turn_failed && fail_nudges < 2 {
                 fail_nudges += 1;
@@ -2259,11 +2425,19 @@ async fn run_agent_loop(
         }
     }
 
-    let payload = final_summary.unwrap_or_else(|| FinishPayload {
-        summary: "Reached step limit. Inspect details with vexo trace.".to_string(),
+    let mut payload = final_summary.unwrap_or_else(|| FinishPayload {
+        summary: "Reached step limit before verified completion. Inspect details with vexo trace."
+            .to_string(),
         details: Vec::new(),
         next_step: None,
     });
+    if let Some(failure) = contract_last_failure {
+        payload.summary = format!(
+            "UNVERIFIED — verification contract still failing after {contract_attempts} attempts. {}",
+            payload.summary
+        );
+        payload.details.insert(0, clip_str(failure.trim(), 300));
+    }
 
     let tool_counts_vec: Vec<(String, usize)> = tool_counts.into_iter().collect();
     let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -2330,20 +2504,14 @@ async fn execute_shell_and_track(
     cwd: &std::path::Path,
     undo_store: Option<&UndoStore>,
     undo_session_id: Option<i64>,
+    timeout_secs: u64,
 ) -> Option<String> {
-    let _ = event_tx.send(AgentEvent::StepStarted {
-        id: step_seq,
-        tool: ToolBadge::Bash,
-        intent: intent.clone(),
-        command: Some(command.to_string()),
-    });
-
     let tracked_undo = undo_store.zip(undo_session_id);
     let snap = tracked_undo.map(|_| PreStepSnapshot::capture(cwd));
     let step_undo_id =
         tracked_undo.and_then(|(store, sid)| store.begin_step(sid, step_seq, "bash", &intent).ok());
 
-    let result = tools::run_shell_command(command, 30).await;
+    let result = tools::run_shell_command(command, timeout_secs).await;
     let (ok, exit_code, raw_output) = match result {
         Ok(res) => (
             !res.timed_out && res.exit_code.unwrap_or(1) == 0,
@@ -2393,6 +2561,39 @@ async fn execute_shell_and_track(
     }
 }
 
+fn compact_old_assistant_tool_calls(messages: &mut [ChatMessage]) {
+    let len = messages.len();
+    if len <= 18 {
+        return;
+    }
+    let cutoff = len.saturating_sub(14);
+    for msg in &mut messages[..cutoff] {
+        if msg.role != "assistant" {
+            continue;
+        }
+        if let Some(calls) = msg.tool_calls.as_mut() {
+            for call in calls.iter_mut() {
+                if call.function.arguments.len() > 5000 && call.function.name != "finish" {
+                    call.function.arguments = "{\"_compacted\":true}".to_string();
+                }
+            }
+        }
+        if let Some(content) = msg.content.as_mut()
+            && content.len() > 3000
+        {
+            let tail: String = content
+                .chars()
+                .rev()
+                .take(600)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            *content = format!("[... earlier assistant text compacted ...]\n{tail}");
+        }
+    }
+}
+
 fn compact_contract_tool_calls(messages: &mut [ChatMessage]) {
     for msg in messages.iter_mut() {
         if let Some(calls) = msg.tool_calls.as_mut() {
@@ -2430,13 +2631,6 @@ async fn execute_code_mode_step(
     guard_approved: bool,
     out_file_changes: &mut Vec<FileChange>,
 ) -> Option<String> {
-    let _ = event_tx.send(AgentEvent::StepStarted {
-        id: step_seq,
-        tool: ToolBadge::Code,
-        intent: intent.clone(),
-        command: Some(format!("execute {}", language.as_str())),
-    });
-
     let mut mode_ctx = CodeModeContext {
         config,
         client,
@@ -2665,12 +2859,24 @@ fn turn_steps_failed(steps: &[TraceStep], start: usize) -> bool {
 }
 
 fn parse_tool_args(raw: &str) -> Result<Value, String> {
+    fn normalize(val: Value) -> Result<Value, String> {
+        match val {
+            Value::String(inner) => {
+                let nested: Value = serde_json::from_str(inner.trim())
+                    .map_err(|e| format!("invalid JSON string arguments ({e})"))?;
+                normalize(nested)
+            }
+            Value::Object(_) => Ok(val),
+            Value::Null => Ok(json!({})),
+            _ => Err("tool arguments must be a JSON object".to_string()),
+        }
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(json!({}));
     }
     if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-        return Ok(val);
+        return normalize(val);
     }
     let unwrapped = trimmed
         .strip_prefix("```json")
@@ -2679,22 +2885,62 @@ fn parse_tool_args(raw: &str) -> Result<Value, String> {
         .and_then(|s| s.strip_suffix("```"))
         .map(str::trim)
         .unwrap_or(trimmed);
-    serde_json::from_str::<Value>(unwrapped).map_err(|e| format!("invalid JSON ({e})"))
+    let val =
+        serde_json::from_str::<Value>(unwrapped).map_err(|e| format!("invalid JSON ({e})"))?;
+    normalize(val)
+}
+
+fn alias_string(args: &Value, keys: &[&str], label: &str) -> Result<Option<String>, String> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for key in keys {
+        let Some(val) = args.get(*key) else {
+            continue;
+        };
+        if val.is_null() {
+            continue;
+        }
+        let s = match val {
+            Value::String(s) => s.clone(),
+            v @ (Value::Object(_) | Value::Array(_)) => {
+                format!("{}\n", serde_json::to_string_pretty(v).unwrap_or_default())
+            }
+            v => v.to_string(),
+        };
+        found.push((key.to_string(), s));
+    }
+    if let Some((first_key, first)) = found.first() {
+        if let Some((other_key, _)) = found.iter().skip(1).find(|(_, v)| v != first) {
+            return Err(format!(
+                "edit_file error: conflicting {label} fields '{first_key}' and '{other_key}'. Pass only one."
+            ));
+        }
+        return Ok(Some(first.clone()));
+    }
+    Ok(None)
+}
+
+fn extract_edit_target(args: &Value) -> Result<Option<String>, String> {
+    Ok(alias_string(
+        args,
+        &["target", "old_string", "old_str", "old_text"],
+        "target",
+    )?
+    .filter(|s| !s.trim().is_empty()))
 }
 
 fn extract_edit_replacement(args: &Value) -> Result<String, String> {
-    let val = args.get("replacement").or_else(|| args.get("content"));
-    match val {
-        Some(Value::String(s)) => Ok(s.clone()),
-        Some(v @ (Value::Object(_) | Value::Array(_))) => Ok(format!(
-            "{}\n",
-            serde_json::to_string_pretty(v).unwrap_or_default()
-        )),
-        Some(Value::Null) | None => {
-            Err("edit_file error: missing 'replacement' string".to_string())
-        }
-        Some(v) => Ok(v.to_string()),
-    }
+    alias_string(
+        args,
+        &[
+            "replacement",
+            "new_string",
+            "new_str",
+            "new_text",
+            "content",
+        ],
+        "replacement",
+    )?
+    .ok_or_else(|| "edit_file error: missing 'replacement' string".to_string())
 }
 
 fn is_parallel_readonly_tool(name: &str) -> bool {
@@ -2866,7 +3112,55 @@ fn prepare_readonly_item(
     item
 }
 
-fn compact_old_tool_messages(messages: &mut [ChatMessage]) {
+fn load_project_instructions(cwd: &std::path::Path) -> String {
+    const MAX_INSTRUCTION_CHARS: usize = 8000;
+    let candidates = ["AGENTS.md", "CLAUDE.md", ".vexo/instructions.md"];
+    let mut found: Vec<(std::path::PathBuf, String)> = Vec::new();
+    let mut dirs: Vec<&std::path::Path> = Vec::new();
+    let mut cur = Some(cwd);
+    while let Some(d) = cur {
+        dirs.push(d);
+        cur = d.parent();
+    }
+    for filename in candidates {
+        for dir in &dirs {
+            let path = dir.join(filename);
+            if path.is_file()
+                && let Ok(text) = std::fs::read_to_string(&path)
+                && !text.trim().is_empty()
+            {
+                found.push((path, text));
+                break;
+            }
+        }
+    }
+    let mut out = String::new();
+    let mut used = 0usize;
+    for (path, text) in found {
+        let remaining = MAX_INSTRUCTION_CHARS.saturating_sub(used);
+        if remaining < 32 {
+            break;
+        }
+        let trimmed = text.trim();
+        let snippet: String = trimmed.chars().take(remaining).collect();
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(&format!(
+            "[Project instructions from {}]\n{}",
+            path.display(),
+            snippet
+        ));
+        used += snippet.chars().count();
+        if used >= MAX_INSTRUCTION_CHARS {
+            out.push_str("\n[project instructions truncated]");
+            break;
+        }
+    }
+    out
+}
+
+fn compact_old_tool_messages(messages: &mut [ChatMessage], ctx_store: &mut CtxStore) {
     let len = messages.len();
     if len <= 18 {
         return;
@@ -2893,11 +3187,20 @@ fn compact_old_tool_messages(messages: &mut [ChatMessage]) {
             .filter(|l| !l.is_empty())
             .collect();
         let first_line = non_empty.first().copied().unwrap_or("tool output");
-        let handle = content
+        let mut handle = content
             .split_whitespace()
             .find(|tok| tok.starts_with("ctx_"))
             .map(|t| t.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_'))
-            .unwrap_or("");
+            .unwrap_or("")
+            .to_string();
+        if handle.is_empty()
+            && let Ok((digest, true)) = ctx_store.ingest_if_large("compacted_output.txt", content)
+            && let Some(tok) = digest.split_whitespace().find(|t| t.starts_with("ctx_"))
+        {
+            handle = tok
+                .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .to_string();
+        }
         let mut condensed = String::new();
         if let Some(exit_part) = content
             .lines()
@@ -2907,7 +3210,7 @@ fn compact_old_tool_messages(messages: &mut [ChatMessage]) {
             condensed.push('\n');
         }
         condensed.push_str(&clip_str(first_line, 140));
-        if !handle.is_empty() && !condensed.contains(handle) {
+        if !handle.is_empty() && !condensed.contains(&handle) {
             condensed.push_str(&format!(" [{handle}]"));
         }
         if non_empty.len() > 1 {
@@ -2963,6 +3266,35 @@ fn prompt_has_runtime_upgrade_signal(prompt: &str) -> bool {
         "openssl",
     ];
     cues.iter().any(|c| lower.contains(c))
+}
+
+fn looks_conversational(prompt: &str) -> bool {
+    let p = prompt.trim().to_ascii_lowercase();
+    if p.is_empty() {
+        return true;
+    }
+    let greetings = [
+        "hi",
+        "hello",
+        "hey",
+        "thanks",
+        "thank you",
+        "привет",
+        "спасибо",
+        "здравствуй",
+    ];
+    if greetings
+        .iter()
+        .any(|g| p == *g || p.starts_with(&format!("{g} ")))
+        && !p.contains('/')
+        && !p.contains(".py")
+        && !p.contains(".conf")
+        && !p.contains(".json")
+    {
+        return true;
+    }
+    (p.starts_with("what is ") || p.starts_with("who are you") || p.starts_with("what can you do"))
+        && !p.contains('/')
 }
 
 fn looks_actionable(prompt: &str) -> bool {
@@ -3089,16 +3421,28 @@ fn parse_plain_text_finish(text: &str) -> FinishPayload {
         };
     }
 
-    let clean_one = |l: &str| -> String { l.trim_start_matches(['#', '-', '*', ' ']).to_string() };
-    let first = clean_one(raw_lines[0]);
+    fn strip_list_prefix(line: &str) -> String {
+        let t = line.trim();
+        let t = t
+            .strip_prefix("- ")
+            .or_else(|| t.strip_prefix("* "))
+            .or_else(|| t.strip_prefix("• "))
+            .or_else(|| t.strip_prefix("> "))
+            .unwrap_or(t);
+        let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits > 0 {
+            let rest = &t[digits..];
+            if let Some(r) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
+                return r.trim().to_string();
+            }
+        }
+        t.trim_start_matches(['#', ' ']).to_string()
+    }
+    let first = strip_list_prefix(raw_lines[0]);
     let (summary, detail_start) = if first.ends_with(':')
         || (first.chars().count() < 16 && !first.ends_with('.') && raw_lines.len() > 1)
     {
-        let second = raw_lines[1]
-            .trim_start_matches([
-                '#', '-', '*', ' ', '>', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', ')',
-            ])
-            .trim();
+        let second = strip_list_prefix(raw_lines[1]);
         (format!("{first} {second}"), 2usize)
     } else {
         (first, 1usize)
@@ -3106,8 +3450,8 @@ fn parse_plain_text_finish(text: &str) -> FinishPayload {
     let details: Vec<String> = raw_lines
         .into_iter()
         .skip(detail_start)
-        .take(3)
-        .map(clean_one)
+        .take(200)
+        .map(strip_list_prefix)
         .filter(|l| !l.is_empty())
         .collect();
 
@@ -3324,6 +3668,11 @@ mod tests {
             json!({"path": "a.txt"})
         );
         assert!(parse_tool_args("{broken json").is_err());
+        assert_eq!(
+            parse_tool_args("\"{\\\"path\\\":\\\"a.txt\\\"}\"").unwrap(),
+            json!({"path": "a.txt"})
+        );
+        assert!(parse_tool_args("[1,2]").is_err());
     }
 
     #[test]
@@ -3373,7 +3722,8 @@ mod tests {
             ChatMessage::assistant(None, None, None),
         ];
         assert_eq!(msgs.len(), 20);
-        compact_old_tool_messages(&mut msgs);
+        let mut ctx_store = CtxStore::new().unwrap();
+        compact_old_tool_messages(&mut msgs, &mut ctx_store);
         let old = msgs[3].content.as_deref().unwrap();
         assert!(old.len() < 450, "old len={}", old.len());
         assert!(old.contains("ctx_7"));
@@ -3404,7 +3754,8 @@ mod tests {
             msgs.push(ChatMessage::tool(format!("c{i}"), "z".to_string()));
         }
         assert!(msgs.len() > 18);
-        compact_old_tool_messages(&mut msgs);
+        let mut ctx_store = CtxStore::new().unwrap();
+        compact_old_tool_messages(&mut msgs, &mut ctx_store);
         assert_eq!(msgs[3].content.as_deref(), Some(docs_msg.as_str()));
     }
 
@@ -3545,5 +3896,31 @@ mod tests {
             msgs.last().unwrap().content.as_deref(),
             Some("latest follow-up")
         );
+    }
+    #[test]
+    fn edit_args_support_aliases_and_reject_conflicts() {
+        let aliased = json!({"old_string": "a", "new_string": "b"});
+        assert_eq!(extract_edit_target(&aliased).unwrap().as_deref(), Some("a"));
+        assert_eq!(extract_edit_replacement(&aliased).unwrap(), "b");
+        let conflict = json!({"target": "a", "old_string": "b", "replacement": "c"});
+        assert!(extract_edit_target(&conflict).is_err());
+        let conflict2 = json!({"replacement": "x", "new_string": "y"});
+        assert!(extract_edit_replacement(&conflict2).is_err());
+        assert!(extract_edit_replacement(&json!({"replacement": "x"})).is_ok());
+    }
+
+    #[test]
+    fn project_instruction_files_are_discovered_and_bounded() {
+        let dir = std::env::temp_dir().join(format!("vexo-instr-test-{}", std::process::id()));
+        let nested = dir.join("a/b");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(dir.join("AGENTS.md"), "root rules\n").unwrap();
+        std::fs::write(nested.join("CLAUDE.md"), "nested rules\n").unwrap();
+        let found = load_project_instructions(&nested);
+        assert!(found.contains("root rules"));
+        assert!(found.contains("nested rules"));
+        assert!(found.contains("AGENTS.md"));
+        assert!(found.chars().count() < 9000);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

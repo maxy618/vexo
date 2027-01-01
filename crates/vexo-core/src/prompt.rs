@@ -14,11 +14,66 @@ Rules:
 2. Batch aggressively: emit parallel read_file/search_system calls in one turn, or run one execute(language='python') chain (`import vexo`) to inspect, patch, and verify in one step.
 3. Skip todo() and contract() on simple lookups or 1-3 file fixes. Use todo() only for 4+ milestone tasks and contract() only for 4+ independent verification criteria.
 4. Never stop early. Fix source code, not existing tests unless explicitly asked. Fix every failed check until verified; stop blocked only with proof. Once verification passes, call finish() immediately without re-reading verified files.
-5. On unfamiliar errors, upgraded runtimes (e.g. Python 3.14+/systemd), or unsure flags, check search_system(mode="docs_local", ...) or web_search(deep=true) before editing or guessing.
-6. Use edit_file (target, symbol, start_line/end_line, or create=true to create/overwrite), config_set for comment-preserving config edits, and a 3-7 word intent. Use ctx_search on ctx_N handles.
-7. Built-in matched skills mount automatically as import vexo_skill in execute. Call skill(action="load") only for another skill.
-8. Call finish alone after verification with a 1-2 sentence summary in the user's language."#
+5. When the repo has a spec/policy/checklist file, read it fully, copy exact report schemas, key names, enum identifiers and CLI flags verbatim, and check off every explicit requirement—not just the visible tests. Never invent an alternate report structure.
+6. On unfamiliar errors, upgraded runtimes (e.g. Python 3.14+/systemd), or unsure flags, check search_system(mode="docs_local", ...) or web_search(deep=true) before editing or guessing.
+7. Use edit_file (target, symbol, start_line/end_line, or create=true to create/overwrite), config_set for comment-preserving config edits, and a 3-7 word intent. Use ctx_search on ctx_N handles.
+8. Built-in matched skills mount automatically as import vexo_skill in execute. Call skill(action="load") only for another skill.
+9. Call finish alone after verification with a 1-2 sentence summary in the user's language."#
         .to_string()
+}
+
+/// Lists local spec/policy documents (relative paths only) so the agent knows
+/// to treat their explicit schemas, flags and invariants as the contract.
+pub fn spec_documents_hint(cwd: &std::path::Path) -> String {
+    let cues = ["spec", "policy", "contract", "requirement", "baseline"];
+    let mut found: Vec<String> = Vec::new();
+    let mut consider = |path: &std::path::Path, rel: String| {
+        if found.len() >= 5 || found.iter().any(|f| f == &rel) {
+            return;
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if name.ends_with(".md") && cues.iter().any(|c| name.contains(c)) {
+            found.push(rel);
+        }
+    };
+    if let Ok(rd) = fs::read_dir(cwd) {
+        let mut top: Vec<_> = rd.flatten().collect();
+        top.sort_by_key(|e| e.file_name());
+        for ent in top {
+            let p = ent.path();
+            if p.is_file() {
+                let rel = ent.file_name().to_string_lossy().to_string();
+                consider(&p, rel);
+            } else if p.is_dir() {
+                let dir_name = ent.file_name().to_string_lossy().to_string();
+                if matches!(dir_name.as_str(), "docs" | "doc" | "spec")
+                    && let Ok(sub) = fs::read_dir(&p)
+                {
+                    let mut subv: Vec<_> = sub.flatten().collect();
+                    subv.sort_by_key(|e| e.file_name());
+                    for se in subv {
+                        let sp = se.path();
+                        if sp.is_file() {
+                            let rel = format!("{}/{}", dir_name, se.file_name().to_string_lossy());
+                            consider(&sp, rel);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if found.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Spec documents in this workspace (follow every explicit schema key, CLI flag, permission, ordering and error rule verbatim): {}\n\n",
+            found.join(", ")
+        )
+    }
 }
 
 pub fn environment_header() -> String {
@@ -195,6 +250,7 @@ pub fn tool_definitions() -> Value {
                     "properties": {
                         "intent": { "type": "string" },
                         "command": { "type": "string" },
+                        "timeout_secs": { "type": "integer" }
                     },
                     "required": ["intent", "command"]
                 }

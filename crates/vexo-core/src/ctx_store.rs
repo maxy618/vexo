@@ -151,9 +151,82 @@ impl CtxStore {
             ));
         }
 
+        let raw_terms: Vec<String> = query
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|t| t.len() >= 2)
+            .map(|t| t.to_ascii_lowercase())
+            .collect();
         let mut out = String::new();
         for (source_id, heading, content) in results {
-            out.push_str(&format!("--- [{source_id} | {heading}] ---\n{content}\n"));
+            out.push_str(&format!("--- [{source_id} | {heading}] ---\n"));
+            let base_line: usize = heading
+                .strip_prefix("lines ")
+                .and_then(|rest| rest.split('-').next())
+                .and_then(|n| n.parse::<usize>().ok())
+                .map(|n| n.saturating_sub(1))
+                .unwrap_or(0);
+            let lines: Vec<&str> = content.lines().collect();
+            let mut matched_any = false;
+            let mut emitted = 0usize;
+            let mut last_emitted: Option<usize> = None;
+            for (idx, line) in lines.iter().enumerate() {
+                let lower = line.to_ascii_lowercase();
+                let hit = raw_terms.iter().any(|t| lower.contains(t));
+                if !hit {
+                    continue;
+                }
+                matched_any = true;
+                let lo = idx.saturating_sub(2);
+                let hi = (idx + 3).min(lines.len());
+                for (j, l) in lines.iter().enumerate().take(hi).skip(lo) {
+                    if last_emitted.is_some_and(|k| j <= k) {
+                        continue;
+                    }
+                    out.push_str(&format!("  L{}: {l}\n", base_line + j + 1));
+                    last_emitted = Some(j);
+                    emitted += 1;
+                }
+                if emitted >= 28 || out.len() > 3500 {
+                    break;
+                }
+            }
+            if !matched_any {
+                for (j, l) in lines.iter().take(8).enumerate() {
+                    out.push_str(&format!("  L{}: {l}\n", base_line + j + 1));
+                }
+            } else if out.len() < 500 && emitted > 0 {
+                out.push_str("  [ctx_read(source, start_line, end_line) reads any range]\n");
+            }
+        }
+        Ok(out)
+    }
+
+    /// Read a 1-based inclusive line range from an indexed source.
+    pub fn read_lines(&self, source: &str, start_line: usize, end_line: usize) -> Result<String> {
+        if start_line == 0 || end_line < start_line {
+            anyhow::bail!("ctx_read error: invalid line range {start_line}-{end_line}");
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT heading, content FROM chunks WHERE source_id = ?1 ORDER BY chunk_idx",
+        )?;
+        let rows = stmt.query_map(params![source], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut lines: Vec<String> = Vec::new();
+        for row in rows {
+            let (_heading, content) = row?;
+            for line in content.lines() {
+                lines.push(line.to_string());
+            }
+        }
+        if lines.is_empty() {
+            anyhow::bail!("ctx_read error: no indexed source named '{source}'");
+        }
+        let start = start_line.min(lines.len());
+        let end = end_line.min(lines.len());
+        let mut out = format!("[{source} lines {start}-{end} of {}]\n", lines.len());
+        for (i, line) in lines[start - 1..end].iter().enumerate() {
+            out.push_str(&format!("{} | {line}\n", start + i));
         }
         Ok(out)
     }
@@ -240,15 +313,10 @@ fn is_interesting_line(line: &str) -> bool {
         || lower.contains("panic")
         || lower.contains("exception")
         || lower.contains("err_")
-        || lower.contains("migration note")
         || lower.contains("critical")
-        || lower.contains("overall exposure")
-        || lower.contains("score=")
-        || lower.contains("ran ")
-        || lower.contains("pipeline_ok")
-        || lower.contains("failed (")
-        || lower.contains("passed")
         || lower.contains("traceback")
+        || lower.contains("warning")
+        || lower.contains("assert")
 }
 
 fn clip(s: &str, max: usize) -> String {
@@ -326,5 +394,26 @@ mod tests {
             digest.contains("ctx_search(query=\"...\", source=\"ctx_1\")"),
             "missing ctx footer in {digest}"
         );
+    }
+
+    #[test]
+    fn search_returns_match_centered_lines_and_ctx_read_reads_ranges() {
+        let mut store = CtxStore::new().unwrap();
+        let mut raw = String::new();
+        for i in 1..=120 {
+            if i == 60 {
+                raw.push_str("needle_here = 42\n");
+            } else {
+                raw.push_str(&format!("line {i} filler content\n"));
+            }
+        }
+        let (digest, indexed) = store.ingest_if_large("sample.txt", &raw).unwrap();
+        assert!(indexed);
+        assert!(digest.contains("ctx_1"));
+        let out = store.search("needle_here", Some("ctx_1"), 2).unwrap();
+        assert!(out.contains("L60: needle_here = 42"), "out={out}");
+        let range = store.read_lines("ctx_1", 58, 62).unwrap();
+        assert!(range.contains("60 | needle_here = 42"));
+        assert!(store.read_lines("ctx_1", 0, 2).is_err());
     }
 }

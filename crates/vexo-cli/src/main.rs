@@ -16,6 +16,13 @@ use vexo_protocol::{ConfirmMode, EffortLevel, RunRequest};
 use vexo_tui::app::{TuiOptions, run_inline_tui};
 use vexo_tui::settings::run_settings_tui;
 
+fn safe_terminal_text(s: &str) -> String {
+    s.lines()
+        .map(vexo_tui::text::sanitize_inline)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum ConfirmArg {
     Auto,
@@ -211,9 +218,11 @@ async fn main() -> Result<()> {
                 );
                 return Ok(());
             }
+            let before = config.clone();
             let updated = run_settings_tui(config).await?;
-            println!("Settings saved to {}", Config::path()?.display());
-            let _ = updated;
+            if updated != before {
+                println!("Settings saved to {}", Config::path()?.display());
+            }
             Ok(())
         }
         Some(Commands::Trace { id, list }) => handle_trace(id, list),
@@ -371,12 +380,12 @@ async fn run_non_interactive(config: Config, prompt: Option<String>) -> Result<(
     )
     .await;
     let card = run.record.summary;
-    println!("vexo: {}", card.summary);
+    println!("vexo: {}", safe_terminal_text(&card.summary));
     for d in &card.details {
-        println!("  - {d}");
+        println!("  - {}", safe_terminal_text(d));
     }
     if let Some(next) = &card.next_step {
-        println!("  next: {next}");
+        println!("  next: {}", safe_terminal_text(next));
     }
     Ok(())
 }
@@ -418,31 +427,37 @@ fn handle_trace(id: Option<i64>, list: bool) -> Result<()> {
     if rec.summary.ctx_saved_bytes >= 1024 {
         println!("Context saved: {} KB", rec.summary.ctx_saved_bytes / 1024);
     }
-    println!("Prompt: {}", rec.prompt);
+    println!("Prompt: {}", safe_terminal_text(&rec.prompt));
     if !rec.thinking.trim().is_empty() {
         println!("\nThinking:");
-        println!("{}", rec.thinking.trim());
+        println!("{}", safe_terminal_text(rec.thinking.trim()));
     }
     if !rec.steps.is_empty() {
         println!("\nSteps ({}):", rec.steps.len());
         for (i, step) in rec.steps.iter().enumerate() {
             let mark = if step.ok { "ok" } else { "fail" };
-            println!("  {}. [{}] {} - {}", i + 1, mark, step.tool, step.intent);
+            println!(
+                "  {}. [{}] {} - {}",
+                i + 1,
+                mark,
+                step.tool,
+                safe_terminal_text(&step.intent)
+            );
             if let Some(cmd) = &step.command {
-                println!("     $ {cmd}");
+                println!("     $ {}", safe_terminal_text(cmd));
             }
             if let Some(code) = step.exit_code {
                 println!("     exit={code}");
             }
             if !step.output.trim().is_empty() {
                 for line in step.output.lines().take(20) {
-                    println!("     | {line}");
+                    println!("     | {}", safe_terminal_text(line));
                 }
             }
         }
     }
     println!("\nSummary:");
-    println!("  {}", rec.summary.summary);
+    println!("  {}", safe_terminal_text(&rec.summary.summary));
     for d in &rec.summary.details {
         println!("  - {d}");
     }

@@ -19,10 +19,29 @@ pub struct ContractReport {
     pub formatted_comparison: String,
 }
 
+pub fn has_executable_check(contract: &VerificationContract) -> bool {
+    contract
+        .check_cmd
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || contract
+            .check_python
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
 pub async fn run_contract(contract: &VerificationContract) -> ContractReport {
     let mut parts: Vec<String> = Vec::new();
     let mut all_passed = true;
     let mut final_exit: Option<i32> = None;
+
+    if !has_executable_check(contract) {
+        all_passed = false;
+        parts.push(
+            "contract has no executable check_cmd or check_python; nothing was verified"
+                .to_string(),
+        );
+    }
 
     if let Some(cmd) = contract
         .check_cmd
@@ -35,7 +54,7 @@ pub async fn run_contract(contract: &VerificationContract) -> ContractReport {
             final_exit = None;
             parts.push("check_cmd blocked by safety policy".to_string());
         } else {
-            match tools::run_shell_command(cmd, 45).await {
+            match tools::run_shell_command(cmd, 120).await {
                 Ok(res) => {
                     let ok = res.exit_code == Some(0) && !res.timed_out;
                     if !ok {
@@ -65,7 +84,7 @@ pub async fn run_contract(contract: &VerificationContract) -> ContractReport {
             .arg("-c")
             .arg(py)
             .output();
-        match tokio::time::timeout(Duration::from_secs(45), fut).await {
+        match tokio::time::timeout(Duration::from_secs(120), fut).await {
             Ok(Ok(out)) => {
                 let code = out.status.code();
                 let ok = out.status.success();
@@ -91,7 +110,7 @@ pub async fn run_contract(contract: &VerificationContract) -> ContractReport {
             }
             Err(_) => {
                 all_passed = false;
-                parts.push("check_python timed out after 45s".to_string());
+                parts.push("check_python timed out after 120s".to_string());
             }
         }
     }
@@ -159,6 +178,21 @@ mod tests {
         assert_eq!(rep2.exit_code, Some(2));
         assert!(rep2.formatted_comparison.contains("Result: FAIL"));
         assert!(rep2.formatted_comparison.contains("broken"));
+    }
+
+    #[tokio::test]
+    async fn contract_without_executable_check_cannot_pass_vacuously() {
+        let empty = VerificationContract {
+            criteria: vec!["tests pass".to_string()],
+            check_cmd: None,
+            check_python: Some("   ".to_string()),
+            created_turn: 0,
+        };
+        assert!(!has_executable_check(&empty));
+        let rep = run_contract(&empty).await;
+        assert!(!rep.all_passed);
+        assert!(rep.formatted_comparison.contains("Result: FAIL"));
+        assert!(rep.formatted_comparison.contains("nothing was verified"));
     }
 
     #[tokio::test]
