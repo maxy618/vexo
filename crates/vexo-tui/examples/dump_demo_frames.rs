@@ -91,8 +91,7 @@ fn parse_tool_badge(tool: &str) -> ToolBadge {
 }
 
 fn build_banner_demo() -> Value {
-    let theme = Theme::dark();
-    let pal = theme.fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let stage = Rect::new(0, 0, 32, 10);
     let mut vex = VexEngine::new();
     vex.set_mood(MascotMood::Idle, pal);
@@ -124,7 +123,7 @@ fn build_banner_demo() -> Value {
 
 fn build_inline_fix_demo() -> Value {
     let theme = Theme::dark();
-    let pal = theme.fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let w = 100u16;
     let h = 13u16;
     let mut frames = Vec::new();
@@ -433,8 +432,7 @@ fn build_inline_fix_demo() -> Value {
 }
 
 fn build_vex_showcase_demo() -> Value {
-    let theme = Theme::dark();
-    let pal = theme.fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let panel_w = 32u16;
     let panel_h = 12u16;
     let stage = Rect::new(0, 0, 32, 12);
@@ -543,7 +541,7 @@ fn build_vex_showcase_demo() -> Value {
 
 fn build_context_fts_demo() -> Value {
     let theme = Theme::dark();
-    let pal = theme.fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let w = 100u16;
     let h = 12u16;
     let mut frames = Vec::new();
@@ -678,7 +676,7 @@ fn build_context_fts_demo() -> Value {
 
 fn build_research_todo_demo() -> Value {
     let theme = Theme::dark();
-    let pal = theme.fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let w = 100u16;
     let h = 12u16;
     let mut frames = Vec::new();
@@ -856,7 +854,7 @@ fn build_research_todo_demo() -> Value {
 
 fn build_safety_confirm_demo() -> Value {
     let theme = Theme::dark();
-    let pal = theme.fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let w = 100u16;
     let h = 13u16;
     let mut frames = Vec::new();
@@ -979,7 +977,7 @@ fn build_safety_confirm_demo() -> Value {
 
 fn build_self_update_demo() -> Value {
     let theme = Theme::dark();
-    let pal = theme.fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let w = 100u16;
     let h = 12u16;
     let mut frames = Vec::new();
@@ -1061,7 +1059,7 @@ fn build_self_update_demo() -> Value {
 
 fn build_code_mode_demo() -> Value {
     let theme = Theme::dark();
-    let pal = theme.fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let w = 102u16;
     let h = 14u16;
     let mut frames = Vec::new();
@@ -1258,7 +1256,7 @@ fn parse_summary_card(val: &Value) -> SummaryCard {
 
 fn build_task_trace_demos() -> Vec<Value> {
     let theme = Theme::dark();
-    let pal = theme.fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let dir = demo_dir();
     let w = 96u16;
     let h = 12u16;
@@ -1525,7 +1523,7 @@ fn build_task_trace_demos() -> Vec<Value> {
 
 fn build_skills_autocomplete_demo() -> Value {
     let theme = Theme::dark();
-    let pal = theme.fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let w = 100u16;
     let h = 14u16;
     let mut frames = Vec::new();
@@ -1777,8 +1775,7 @@ fn build_skills_autocomplete_demo() -> Value {
 }
 
 fn build_skill_fx_showcase_demo() -> Value {
-    let theme = Theme::dark();
-    let pal = theme.fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let panel_w = 32u16;
     let panel_h = 12u16;
     let specs = [
@@ -1848,7 +1845,7 @@ fn build_skill_fx_showcase_demo() -> Value {
 
 fn build_live_steer_inspector_demo() -> Value {
     let theme = Theme::dark();
-    let pal = theme.fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let w = 100u16;
     let h = 15u16;
     let mut frames = Vec::new();
@@ -2111,7 +2108,7 @@ fn build_settings_demo() -> Value {
     let w = 104u16;
     let h = 14u16;
     let mut st = SettingsState::new(cfg);
-    let pal = st.current_theme().fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let mut vex = VexEngine::new();
     vex.set_mood(MascotMood::Idle, pal);
     vex.force_behavior(MicroBehavior::CuriousTiltLeft, pal);

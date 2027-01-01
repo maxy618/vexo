@@ -16,11 +16,13 @@ use vexo_protocol::{
     UpdateInfo,
 };
 
+use crate::ambient;
 use crate::motion;
 use crate::text::{
-    clean_inline_markdown, ellipsis_frame, spinner_frame, str_width, truncate_width, wrap_text,
+    approx_tokens, clean_inline_markdown, ellipsis_frame, marquee_view, sanitize_inline,
+    spinner_frame, str_width, truncate_width, wrap_text,
 };
-use crate::theme::Theme;
+use crate::theme::{Theme, mascot_palette};
 
 pub const PLACEHOLDER_INPUT: &str = "Describe a Linux problem or ask anything...";
 pub const PLACEHOLDER_INPUT_MEDIUM: &str = "Ask anything or @skill...";
@@ -28,31 +30,30 @@ pub const PLACEHOLDER_INPUT_SMALL: &str = "Ask anything...";
 pub const PLACEHOLDER_INPUT_TINY: &str = "Ask...";
 pub const PLACEHOLDER_FOLLOWUP: &str = "Anything else?";
 pub const PLACEHOLDER_FOLLOWUP_SMALL: &str = "Follow up...";
-pub const INPUT_HINT: &str =
-    "enter send · @ skills · ctrl+e effort · ctrl+t mode · ctrl+p settings · esc";
-pub const INPUT_HINT_NARROW: &str = "enter send · @ skills · ctrl+e · ctrl+t · ctrl+p · esc";
-pub const INPUT_HINT_MINI: &str = "enter · @ · ctrl+e · ctrl+t · esc";
+pub const INPUT_HINT: &str = "ctrl+e effort · ctrl+t mode · ctrl+p settings";
+pub const INPUT_HINT_NARROW: &str = INPUT_HINT;
+pub const INPUT_HINT_MINI: &str = INPUT_HINT;
 pub const INPUT_FOLLOWUP_HINT: &str =
-    "enter send · ↑↓ scroll · ctrl+o trace · ctrl+p settings · esc exit";
-pub const INPUT_FOLLOWUP_HINT_NARROW: &str = "enter send · ↑↓ · ctrl+o · ctrl+p · esc";
-pub const INPUT_POPUP_HINT: &str = "↑↓ select · tab/enter insert · esc close";
-pub const INPUT_POPUP_HINT_NARROW: &str = "↑↓ · tab · esc";
-pub const WORKING_HINT: &str =
-    "enter queue · 2x enter now · ctrl+o trace · ctrl+e effort · ctrl+p settings · esc cancel";
-pub const WORKING_HINT_NARROW: &str = "ctrl+o · ctrl+e · ctrl+p · esc";
-pub const WORKING_POPUP_HINT: &str = "↑↓ select · tab/enter insert · esc close";
-pub const WORKING_INSPECT_HINT: &str = "↑↓ scroll · ctrl+o compact · esc close";
-pub const WORKING_INSPECT_HINT_NARROW: &str = "↑↓ · ctrl+o · esc";
+    "ctrl+e effort · ctrl+t mode · ctrl+o trace · ctrl+p settings";
+pub const INPUT_FOLLOWUP_HINT_NARROW: &str = INPUT_FOLLOWUP_HINT;
+pub const INPUT_POPUP_HINT: &str = "ctrl+e effort · ctrl+t mode · ctrl+p settings";
+pub const INPUT_POPUP_HINT_NARROW: &str = INPUT_POPUP_HINT;
+pub const WORKING_HINT: &str = "ctrl+e effort · ctrl+t mode · ctrl+o trace · ctrl+p settings";
+pub const WORKING_HINT_NARROW: &str = WORKING_HINT;
+pub const WORKING_POPUP_HINT: &str = "ctrl+e effort · ctrl+t mode · ctrl+p settings";
+pub const WORKING_INSPECT_HINT: &str =
+    "ctrl+o compact · ctrl+e effort · ctrl+t mode · ctrl+p settings";
+pub const WORKING_INSPECT_HINT_NARROW: &str = WORKING_INSPECT_HINT;
 pub const CONFIRM_TITLE: &str = "Confirmation required";
-pub const CONFIRM_HINT: &str = "←→ choose · enter confirm · esc cancel";
-pub const CONFIRM_HINT_NARROW: &str = "←→ · enter · esc";
-pub const CONFIRM_GUIDE_HINT: &str = "enter send guidance · esc back";
-pub const UPDATE_HINT: &str = "[y] update  [n] skip";
+pub const CONFIRM_HINT: &str = "ctrl+e effort · ctrl+t mode";
+pub const CONFIRM_HINT_NARROW: &str = CONFIRM_HINT;
+pub const CONFIRM_GUIDE_HINT: &str = CONFIRM_HINT;
+pub const UPDATE_HINT: &str = "";
 pub const UPDATE_FAILED: &str = "Update failed";
 pub const UPDATE_INSTALLING: &str = "Downloading and verifying SHA256...";
 pub const API_KEY_TITLE: &str = "API key missing";
 pub const API_KEY_HINT: &str = "Paste API key (stored locally with 0600 permissions)";
-pub const API_KEY_FOOTER: &str = "enter save · ctrl+p provider · esc exit";
+pub const API_KEY_FOOTER: &str = "ctrl+p provider";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConfirmChoice {
@@ -140,10 +141,19 @@ pub enum InspectorTone {
 }
 
 #[derive(Debug, Clone)]
+pub enum TraceEntry {
+    Thought { duration_ms: u64, tokens: usize },
+    Step(usize),
+}
+
+#[derive(Debug, Clone)]
 pub struct WorkingView {
     pub prompt: String,
     pub thinking: String,
     pub thinking_active: bool,
+    pub thinking_chars: usize,
+    pub thinking_started_at: Option<Instant>,
+    pub trace: Vec<TraceEntry>,
     pub todos: Vec<TodoItem>,
     pub steps: Vec<StepView>,
     pub show_details: bool,
@@ -175,6 +185,9 @@ impl WorkingView {
             prompt,
             thinking: String::new(),
             thinking_active: true,
+            thinking_chars: 0,
+            thinking_started_at: None,
+            trace: Vec::new(),
             todos: Vec::new(),
             steps: Vec::new(),
             show_details: false,
@@ -199,6 +212,65 @@ impl WorkingView {
             effort: EffortLevel::Medium,
             status_notice: None,
         }
+    }
+
+    /// Starts tracking a reasoning block if one is not already active.
+    pub fn push_thinking_chunk(&mut self, chunk: &str) {
+        if self.thinking_started_at.is_none() {
+            self.thinking_started_at = Some(Instant::now());
+        }
+        self.thinking_active = true;
+        self.thinking.push_str(chunk);
+        self.thinking_chars += chunk.chars().filter(|c| !c.is_whitespace()).count();
+        if self.thinking.len() > 8192 {
+            let drain_to = self.thinking.len() - 4096;
+            let boundary = self
+                .thinking
+                .char_indices()
+                .find(|(i, _)| *i >= drain_to)
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            self.thinking.drain(..boundary);
+        }
+    }
+
+    /// Collapses the current reasoning block into a concise trace row.
+    pub fn finish_thinking(&mut self) {
+        self.thinking_active = false;
+        if let Some(started) = self.thinking_started_at.take() {
+            let duration_ms = started.elapsed().as_millis() as u64;
+            let tokens = self.thinking_chars.div_ceil(4);
+            if tokens > 0 || !self.thinking.trim().is_empty() {
+                self.trace.push(TraceEntry::Thought {
+                    duration_ms,
+                    tokens,
+                });
+            }
+        }
+        self.thinking.clear();
+        self.thinking_chars = 0;
+    }
+
+    pub fn trace_entries(&self) -> Vec<TraceEntry> {
+        let mut out = Vec::new();
+        let mut seen: Vec<usize> = Vec::new();
+        for entry in &self.trace {
+            match entry {
+                TraceEntry::Thought { .. } => out.push(entry.clone()),
+                TraceEntry::Step(id) => {
+                    if self.steps.iter().any(|s| s.id == *id) {
+                        seen.push(*id);
+                        out.push(entry.clone());
+                    }
+                }
+            }
+        }
+        for step in &self.steps {
+            if !seen.contains(&step.id) {
+                out.push(TraceEntry::Step(step.id));
+            }
+        }
+        out
     }
 }
 
@@ -543,55 +615,139 @@ fn draw_header_bar(
     }
 }
 
-/// Renders a single-row footer keycap strip. Drops overflowing segments whole (zero partial clipping).
-pub fn draw_footer_hints(buf: &mut Buffer, x: u16, y: u16, hint: &str, max_w: usize, theme: Theme) {
-    if max_w == 0 || hint.is_empty() || y >= buf.area.y + buf.area.height {
-        return;
-    }
-    let mut cx = x;
-    let max_x = (buf.area.x + buf.area.width).min(x + max_w as u16);
-    for (i, seg) in hint.split(" · ").enumerate() {
-        let mut parts = seg.splitn(2, ' ');
-        let key = parts.next().unwrap_or("");
-        let desc = parts.next();
-        if key.is_empty() {
+/// Parsed hotkey hint segment: only `ctrl+*` keycaps are kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HintSegment {
+    pub key: String,
+    pub desc: Option<String>,
+}
+
+pub fn parse_hint_segments(hint: &str) -> Vec<HintSegment> {
+    let mut out = Vec::new();
+    for seg in hint.split(" · ") {
+        let mut parts = seg.trim().splitn(2, ' ');
+        let key = parts.next().unwrap_or("").trim();
+        if key.is_empty() || !key.starts_with("ctrl+") {
             continue;
         }
-        let key_pill = format!(" {key} ");
-        let kpw = str_width(&key_pill) as u16;
-        let desc_part = desc.map(|d| format!(" {d}"));
-        let dw = desc_part.as_deref().map(str_width).unwrap_or(0) as u16;
-        let gap = if i > 0 { 2u16 } else { 0u16 };
-        let seg_w = gap.saturating_add(kpw).saturating_add(dw);
-        if cx + seg_w > max_x {
-            break;
+        let desc = parts
+            .next()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(str::to_string);
+        out.push(HintSegment {
+            key: key.to_string(),
+            desc,
+        });
+    }
+    out
+}
+
+fn hint_segment_width(seg: &HintSegment) -> usize {
+    let kpw = str_width(&seg.key) + 2;
+    kpw + seg.desc.as_deref().map(|d| 1 + str_width(d)).unwrap_or(0)
+}
+
+/// Greedy wrap of hint segments into at most two rows, dropping segments that
+/// still cannot fit whole (never clips a keycap or a word).
+pub fn layout_hint_rows(hint: &str, max_w: usize) -> Vec<Vec<HintSegment>> {
+    if max_w == 0 {
+        return Vec::new();
+    }
+    let mut rows: Vec<Vec<HintSegment>> = Vec::new();
+    let mut cur: Vec<HintSegment> = Vec::new();
+    let mut cur_w = 0usize;
+    for seg in parse_hint_segments(hint) {
+        let sw = hint_segment_width(&seg);
+        if sw > max_w {
+            continue;
         }
-        if i > 0 {
-            buf.set_stringn(cx, y, "  ", 2, Style::default().fg(theme.dim).bg(theme.bg));
-            cx += 2;
-        }
-        buf.set_stringn(cx, y, &key_pill, kpw as usize, theme.keycap_style());
-        cx += kpw;
-        if let Some(dp) = desc_part {
-            buf.set_stringn(
-                cx,
-                y,
-                &dp,
-                dw as usize,
-                Style::default().fg(theme.muted).bg(theme.bg),
-            );
-            cx += dw;
+        let need = if cur.is_empty() { 0 } else { 2 + sw };
+        if cur.is_empty() || cur_w + need <= max_w {
+            if !cur.is_empty() {
+                cur_w += 2;
+            }
+            cur.push(seg);
+            cur_w += sw;
+        } else {
+            rows.push(std::mem::take(&mut cur));
+            if rows.len() >= 2 {
+                break;
+            }
+            cur_w = sw;
+            cur.push(seg);
         }
     }
+    if !cur.is_empty() && rows.len() < 2 {
+        rows.push(cur);
+    }
+    rows
+}
+
+pub fn hint_row_count(hint: &str, max_w: usize) -> u16 {
+    layout_hint_rows(hint, max_w).len() as u16
+}
+
+/// Renders Ctrl-only footer keycaps in at most two wrapped rows.
+pub fn draw_footer_hints(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    hint: &str,
+    max_w: usize,
+    theme: Theme,
+) -> u16 {
+    if max_w == 0 || hint.is_empty() {
+        return 0;
+    }
+    let rows = layout_hint_rows(hint, max_w);
+    let area = buf.area;
+    let mut drawn = 0u16;
+    for (ri, row) in rows.iter().enumerate() {
+        let ry = y.saturating_add(ri as u16);
+        if ry < area.y || ry >= area.y + area.height {
+            continue;
+        }
+        let max_x = (area.x + area.width).min(x.saturating_add(max_w as u16));
+        let mut cx = x;
+        for (i, seg) in row.iter().enumerate() {
+            let key_pill = format!(" {} ", seg.key);
+            let kpw = str_width(&key_pill) as u16;
+            let desc_part = seg.desc.as_deref().map(|d| format!(" {d}"));
+            let dw = desc_part.as_deref().map(str_width).unwrap_or(0) as u16;
+            let gap = if i > 0 { 2u16 } else { 0u16 };
+            if cx.saturating_add(gap + kpw + dw) > max_x {
+                break;
+            }
+            if i > 0 {
+                buf.set_stringn(cx, ry, "  ", 2, Style::default().fg(theme.dim).bg(theme.bg));
+                cx += 2;
+            }
+            buf.set_stringn(cx, ry, &key_pill, kpw as usize, theme.keycap_style());
+            cx += kpw;
+            if let Some(dp) = desc_part {
+                buf.set_stringn(
+                    cx,
+                    ry,
+                    &dp,
+                    dw as usize,
+                    Style::default().fg(theme.muted).bg(theme.bg),
+                );
+                cx += dw;
+            }
+        }
+        drawn += 1;
+    }
+    drawn
 }
 
 pub fn api_key_height(term_w: u16, term_h: u16) -> u16 {
     let tier = tier_for_size(term_w, term_h);
     let max_h = term_h.saturating_sub(1).max(4);
     match tier {
-        MascotTier::Full => 12.min(max_h),
-        MascotTier::Compact => 8.min(max_h),
-        MascotTier::Mini => 5.min(max_h),
+        MascotTier::Full => surface_height_for_tier(MascotTier::Full).min(max_h),
+        MascotTier::Compact => surface_height_for_tier(MascotTier::Compact).min(max_h),
+        MascotTier::Mini => surface_height_for_tier(MascotTier::Mini).min(max_h),
         _ => 4,
     }
 }
@@ -772,8 +928,7 @@ pub fn render_at_popup(
             let desc = if item.title.is_empty() {
                 item.kind.to_string()
             } else {
-                let glyph = if item.kind == "desktop" { "◈" } else { "✦" };
-                format!("· {glyph} {}", item.title)
+                format!("· {}", item.title)
             };
             let avail = row_w.saturating_sub(meta_x);
             let st = if selected {
@@ -781,13 +936,11 @@ pub fn render_at_popup(
             } else {
                 theme.popup_meta_style()
             };
-            buf.set_stringn(
-                x + meta_x as u16,
-                ry,
-                truncate_width(&desc, avail),
-                avail,
-                st,
-            );
+            let seed = desc
+                .bytes()
+                .fold(29u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
+            let shown = marquee_view(&desc, avail, time, seed);
+            buf.set_stringn(x + meta_x as u16, ry, &shown, avail, st);
         }
         if has_bar {
             let max_start = popup.items.len().saturating_sub(visible).max(1);
@@ -865,6 +1018,40 @@ fn idle_strip_rows(height: u16, min_rows: usize, popup_h: u16) -> u16 {
         (min_rows.max(1) as u16).min(max_strip)
     } else {
         (min_rows.max(1) as u16).min(height.saturating_sub(2).max(1))
+    }
+}
+
+pub fn surface_height_for_tier(tier: MascotTier) -> u16 {
+    match tier {
+        MascotTier::Full => 14,
+        MascotTier::Compact => 10,
+        MascotTier::Mini => 8,
+        MascotTier::Hidden => 7,
+    }
+}
+
+/// Places the Vex canvas so its bleed rows never clip above the inline buffer.
+pub fn vex_stage_rect(area: Rect, right: Option<Rect>, h: u16, tier: MascotTier) -> Option<Rect> {
+    let offset = match tier {
+        MascotTier::Full => 2u16,
+        MascotTier::Compact | MascotTier::Mini => 1u16,
+        MascotTier::Hidden => 0u16,
+    };
+    right.map(|mut r| {
+        let y_off = offset.min(h.saturating_sub(1));
+        r.y = area.y + y_off;
+        r.height = h.saturating_sub(y_off);
+        r
+    })
+}
+
+fn input_hint_text(popup_open: bool, followup: bool) -> &'static str {
+    if popup_open {
+        INPUT_POPUP_HINT
+    } else if followup {
+        INPUT_FOLLOWUP_HINT
+    } else {
+        INPUT_HINT
     }
 }
 
@@ -950,15 +1137,11 @@ fn compute_input_geometry_with_max_h(
     let content_w = content.width;
 
     if has_followup_body {
-        // Steady compact height matching active Vex tier so the chat viewport never jumps in height.
-        let desired = match tier {
-            MascotTier::Full => 14,
-            MascotTier::Compact => 9,
-            MascotTier::Mini => 7,
-            MascotTier::Hidden => 7,
-        };
-        let height = desired.min(max_h).max(1);
-        let input_row = height.saturating_sub(2);
+        // Steady height matching active Vex tier and fully containing its bleed/caption.
+        let hint = input_hint_text(popup_items > 0, true);
+        let hint_rows = hint_row_count(hint, content_w.saturating_sub(2) as usize).max(1);
+        let height = surface_height_for_tier(tier).min(max_h).max(1);
+        let input_row = height.saturating_sub(1 + hint_rows).max(1);
         let chat_rows = input_row.saturating_sub(2);
         let inner_w = content_w.saturating_sub(7).max(8) as usize;
         let wrapped = wrap_with_cursor(text, cursor, inner_w);
@@ -992,20 +1175,17 @@ fn compute_input_geometry_with_max_h(
     } else {
         0
     };
-    let min_tier_h = match tier {
-        MascotTier::Full => 12,
-        MascotTier::Compact => 8,
-        MascotTier::Mini => 5,
-        MascotTier::Hidden => 3,
-    };
+    let hint = input_hint_text(raw_popup_h > 0, false);
+    let hint_rows = hint_row_count(hint, content_w.saturating_sub(2) as usize).max(1);
+    let min_tier_h = surface_height_for_tier(tier);
     let show_chrome_floor = if raw_popup_h > 0 { 8 } else { 0 };
     let base_min = min_tier_h.max(show_chrome_floor);
-    let content_need = (2 + wrapped.lines.len() as u16 + raw_popup_h).max(3);
-    let height = content_need.max(base_min).min(max_h);
+    let content_need = 2 + wrapped.lines.len() as u16 + raw_popup_h + hint_rows + 1;
+    let height = content_need.max(base_min).min(max_h).max(1);
     let input_row: u16 = if height >= 8 { 2 } else { 1 };
-    let popup_h = raw_popup_h.min(height.saturating_sub(input_row + 2));
+    let popup_h = raw_popup_h.min(height.saturating_sub(input_row + hint_rows + 1));
     let strip_min = idle_strip_rows(height, wrapped.lines.len(), popup_h);
-    let footer_reserved = if height >= 6 { 2 } else { 1 };
+    let footer_reserved = hint_rows + 1;
     let max_input_rows = height
         .saturating_sub(input_row + popup_h + footer_reserved)
         .max(strip_min)
@@ -1111,7 +1291,7 @@ fn build_chat_turn_lines(steps: &[StepView], answer: &[String], width: usize) ->
             mark,
             fg,
             tool: step.tool,
-            intent: truncate_width(step.intent.trim(), w.saturating_sub(10)),
+            intent: step.intent.trim().to_string(),
         });
     }
     if !answer.is_empty() && !steps.is_empty() {
@@ -1158,6 +1338,7 @@ fn render_step_pill_line(
     mark_fg: Color,
     tool: ToolBadge,
     intent: &str,
+    time: f32,
     theme: Theme,
 ) {
     let label = tool.label();
@@ -1177,10 +1358,14 @@ fn render_step_pill_line(
     );
     buf.set_stringn(cx0 + 4, y, &pill, pw as usize, theme.badge_pill_style(tool));
     if avail > 0 {
+        let seed = intent
+            .bytes()
+            .fold(19u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
+        let shown = marquee_view(intent, avail as usize, time, seed);
         buf.set_stringn(
             intent_x,
             y,
-            truncate_width(intent, avail as usize),
+            &shown,
             avail as usize,
             Style::default().fg(theme.text).bg(theme.bg),
         );
@@ -1232,8 +1417,12 @@ pub fn render_input(
     );
 
     if has_body {
-        let toolbar_y = h.saturating_sub(1);
-        let input_row = g.input_row.min(toolbar_y.saturating_sub(1));
+        let hint = input_hint_text(!view.popup.items.is_empty(), true);
+        let hint_rows = hint_row_count(hint, cw.saturating_sub(2) as usize).max(1);
+        let input_row = g
+            .input_row
+            .min(h.saturating_sub(hint_rows + 1))
+            .min(h.saturating_sub(1));
         let chat_rows = input_row.saturating_sub(2);
         let text_w = cw.saturating_sub(3) as usize;
         let popup_take = g.popup_rows.min(chat_rows);
@@ -1284,7 +1473,9 @@ pub fn render_input(
                         theme.success
                     };
                     let _ = fg;
-                    render_step_pill_line(buf, cx0, y, cw, mark, mark_col, *tool, intent, theme);
+                    render_step_pill_line(
+                        buf, cx0, y, cw, mark, mark_col, *tool, intent, time, theme,
+                    );
                 }
                 ChatRow::Plain(text, tone) => {
                     let (fg, bold) = match tone {
@@ -1395,10 +1586,11 @@ pub fn render_input(
             .unwrap_or("");
         if let Some(ref notice) = view.status_notice {
             if view.text.is_empty() {
+                let shown = marquee_view(notice, inner_w, time, 23);
                 buf.set_stringn(
                     cx0 + 4,
                     iy,
-                    truncate_width(notice, inner_w),
+                    &shown,
                     inner_w,
                     Style::default().fg(theme.accent).bg(theme.input_bg),
                 );
@@ -1445,23 +1637,11 @@ pub fn render_input(
             theme,
         );
 
-        let hint = if !view.popup.items.is_empty() {
-            if cw >= 46 {
-                INPUT_POPUP_HINT
-            } else {
-                INPUT_POPUP_HINT_NARROW
-            }
-        } else if cw >= 85 {
-            INPUT_FOLLOWUP_HINT
-        } else if cw >= 36 {
-            INPUT_FOLLOWUP_HINT_NARROW
-        } else {
-            ""
-        };
+        let hint_y = area.y + h.saturating_sub(hint_rows);
         draw_footer_hints(
             buf,
             cx0 + 2,
-            area.y + toolbar_y,
+            hint_y,
             hint,
             cw.saturating_sub(2) as usize,
             theme,
@@ -1471,8 +1651,13 @@ pub fn render_input(
         let inner_w = cw.saturating_sub(6).max(8) as usize;
         let wrapped = wrap_with_cursor(&view.text, view.cursor, inner_w);
         let popup_take = g.popup_rows;
-        let input_row = g.input_row.min(h.saturating_sub(1));
-        let footer_reserved: u16 = if h >= 5 { 2 } else { 1 };
+        let hint = input_hint_text(!view.popup.items.is_empty(), false);
+        let hint_rows = hint_row_count(hint, cw.saturating_sub(2) as usize).max(1);
+        let input_row = g
+            .input_row
+            .min(h.saturating_sub(hint_rows + 1))
+            .min(h.saturating_sub(1));
+        let footer_reserved = hint_rows + 1;
         let max_input_rows = h
             .saturating_sub(input_row + popup_take + footer_reserved)
             .max(1) as usize;
@@ -1488,11 +1673,6 @@ pub fn render_input(
             .min(max_input_rows);
         let strip_rows = idle_strip_rows(h, vis_rows.max(1), popup_take);
 
-        // Hairline separating header from composer when input_row >= 2.
-        if input_row >= 2 {
-            paint_hairline(buf, cx0, area.y + input_row - 1, cw, time, theme);
-        }
-
         // Subtle lifted composer strip covering all strip rows with a continuous vertical rail.
         let focus_sr = wrapped
             .cursor_row
@@ -1501,7 +1681,7 @@ pub fn render_input(
         if cw > 2 {
             for sr in 0..strip_rows {
                 let sy = area.y + input_row + sr;
-                if sy < area.y + h.saturating_sub(if popup_take == 0 && h >= 5 { 2 } else { 1 }) {
+                if sy < area.y + h.saturating_sub(hint_rows + 1) {
                     paint_row_bg(buf, cx0 + 2, sy, cw - 2, theme.input_bg);
                     motion::paint_rail(
                         buf,
@@ -1557,10 +1737,11 @@ pub fn render_input(
             }
             if view.text.is_empty() && i == 0 {
                 if let Some(ref notice) = view.status_notice {
+                    let shown = marquee_view(notice, inner_w, time, 23);
                     buf.set_stringn(
                         cx0 + 4,
                         y,
-                        truncate_width(notice, inner_w),
+                        &shown,
                         inner_w,
                         Style::default().fg(theme.accent).bg(theme.input_bg),
                     );
@@ -1602,22 +1783,7 @@ pub fn render_input(
             theme,
         );
 
-        let hint_y = area.y + h.saturating_sub(1);
-        let hint = if !view.popup.items.is_empty() {
-            if cw >= 46 {
-                INPUT_POPUP_HINT
-            } else {
-                INPUT_POPUP_HINT_NARROW
-            }
-        } else if cw >= 78 {
-            INPUT_HINT
-        } else if cw >= 44 {
-            INPUT_HINT_NARROW
-        } else if cw >= 22 {
-            INPUT_HINT_MINI
-        } else {
-            ""
-        };
+        let hint_y = area.y + h.saturating_sub(hint_rows);
 
         if popup_take > 0 {
             let py = g
@@ -1635,40 +1801,22 @@ pub fn render_input(
                 theme,
             );
         } else {
-            // Grounded idle context below the composer strip when height allows.
+            // One single animated hairline; idle context floats beneath it.
             let after_strip = input_row + strip_rows;
-            if h >= 12 {
+            let hint_top = h.saturating_sub(hint_rows);
+            if after_strip < hint_top {
                 let sep_y = area.y + after_strip;
-                if sep_y + 1 < area.y + h {
-                    paint_hairline(buf, cx0, sep_y, cw, time, theme);
-                }
-                let footer_sep_y = area.y + h.saturating_sub(2);
-                if footer_sep_y > sep_y + 1 {
-                    paint_hairline(buf, cx0, footer_sep_y, cw, time, theme);
-                }
-                let ctx_y = sep_y + 2;
-                if ctx_y < footer_sep_y {
+                paint_hairline(buf, cx0, sep_y, cw, time, theme);
+                let ctx_y = sep_y + 1;
+                if ctx_y < area.y + hint_top {
                     draw_idle_context_row(buf, cx0, ctx_y, cw, view, theme);
                 }
-            } else if h >= 8 {
-                let sep1 = after_strip;
-                if sep1 < h.saturating_sub(2) {
-                    paint_hairline(buf, cx0, area.y + sep1, cw, time, theme);
-                }
-                let footer_sep_y = area.y + h.saturating_sub(2);
-                if footer_sep_y > area.y + sep1 + 1 {
-                    paint_hairline(buf, cx0, footer_sep_y, cw, time, theme);
-                }
-                let row_a = area.y + sep1 + 1;
-                if row_a < footer_sep_y {
-                    draw_idle_context_row(buf, cx0, row_a, cw, view, theme);
-                }
-            } else if h >= 5 {
-                paint_hairline(buf, cx0, area.y + h - 2, cw, time, theme);
+            } else if hint_top > 1 && h >= 5 {
+                paint_hairline(buf, cx0, area.y + hint_top - 1, cw, time, theme);
             }
         }
 
-        if popup_take == 0 && h >= 5 {
+        if popup_take == 0 {
             draw_footer_hints(
                 buf,
                 cx0 + 2,
@@ -1680,10 +1828,15 @@ pub fn render_input(
         }
     }
 
-    if let Some(mut stage_rect) = right {
-        stage_rect.y = area.y;
-        stage_rect.height = h;
-        vex.render(stage_rect, buf, tier, pal);
+    ambient::paint_ambient(
+        buf,
+        Rect::new(cx0, area.y + 1, cw, h.saturating_sub(1)),
+        time,
+        theme,
+        vex.mood,
+    );
+    if let Some(stage_rect) = vex_stage_rect(area, right, h, tier) {
+        vex.render(stage_rect, buf, tier, mascot_palette());
     }
 
     h
@@ -1708,9 +1861,9 @@ pub fn render_update(
         3
     };
     let desired_h = match tier {
-        MascotTier::Full => 12,
-        MascotTier::Compact => 8,
-        MascotTier::Mini => 5,
+        MascotTier::Full => surface_height_for_tier(MascotTier::Full),
+        MascotTier::Compact => surface_height_for_tier(MascotTier::Compact),
+        MascotTier::Mini => surface_height_for_tier(MascotTier::Mini),
         MascotTier::Hidden => base_h,
     };
     let h = desired_h.min(area.height.max(1));
@@ -1768,14 +1921,6 @@ pub fn render_update(
             cw.saturating_sub(6),
             st,
         );
-        draw_footer_hints(
-            buf,
-            area.x + 2,
-            area.y + 2,
-            "enter continue",
-            cw.saturating_sub(4),
-            theme,
-        );
     } else if u.installing {
         buf.set_stringn(
             area.x,
@@ -1829,20 +1974,35 @@ pub fn render_update(
                 ))
                 .bg(theme.bg),
         );
-        draw_footer_hints(
-            buf,
-            area.x + 2,
-            area.y + 1,
-            UPDATE_HINT,
-            cw.saturating_sub(4),
-            theme,
-        );
+        if h > 2 && cw >= 30 {
+            let mut x = area.x + 4;
+            let cap_y = area.y + 2;
+            let cap = Style::default()
+                .fg(theme.key_fg)
+                .bg(theme.keycap_bg)
+                .add_modifier(Modifier::BOLD);
+            let lbl = Style::default().fg(theme.muted).bg(theme.bg);
+            for (key, label) in [(" y ", " update"), (" n ", " skip")] {
+                if x + str_width(key) as u16 + str_width(label) as u16 > area.x + cw as u16 {
+                    break;
+                }
+                buf.set_stringn(x, cap_y, key, str_width(key), cap);
+                x += str_width(key) as u16;
+                buf.set_stringn(x, cap_y, label, str_width(label), lbl);
+                x += str_width(label) as u16 + 3;
+            }
+        }
     }
 
-    if let Some(mut stage_rect) = right {
-        stage_rect.y = area.y;
-        stage_rect.height = h;
-        vex.render(stage_rect, buf, tier, pal);
+    ambient::paint_ambient(
+        buf,
+        Rect::new(area.x, area.y + 1, cw as u16, h.saturating_sub(1)),
+        time,
+        theme,
+        vex.mood,
+    );
+    if let Some(stage_rect) = vex_stage_rect(area, right, h, tier) {
+        vex.render(stage_rect, buf, tier, mascot_palette());
     }
     h
 }
@@ -1981,10 +2141,15 @@ pub fn render_api_key(
         }
     }
 
-    if let Some(mut stage_rect) = right {
-        stage_rect.y = area.y;
-        stage_rect.height = h;
-        vex.render(stage_rect, buf, tier, pal);
+    ambient::paint_ambient(
+        buf,
+        Rect::new(cx0, area.y + 1, cw as u16, h.saturating_sub(1)),
+        time,
+        theme,
+        vex.mood,
+    );
+    if let Some(stage_rect) = vex_stage_rect(area, right, h, tier) {
+        vex.render(stage_rect, buf, tier, mascot_palette());
     }
     h
 }
@@ -2156,21 +2321,14 @@ pub fn build_inspector_lines(view: &WorkingView, width: usize) -> Vec<(String, I
 pub fn compute_working_height(term_w: u16, term_h: u16, _view: &WorkingView) -> u16 {
     let max_hard = term_h.saturating_sub(1).max(5);
     let tier = tier_for_size(term_w, max_hard);
-    let desired = match tier {
-        MascotTier::Full => 12,
-        MascotTier::Compact => 8,
-        MascotTier::Mini => 6,
-        MascotTier::Hidden => 7,
-    };
-    desired.min(max_hard)
+    surface_height_for_tier(tier).min(max_hard)
 }
 
-fn confirm_trace_and_guide_row(view: &WorkingView, h: u16) -> (usize, u16) {
-    let confirm_end_row = h.saturating_sub(1);
+fn confirm_trace_and_guide_row(view: &WorkingView, confirm_end_row: u16) -> (usize, u16) {
     let avail = confirm_end_row.saturating_sub(1);
     let reserve_confirm = 5u16.min(avail.max(1));
     let max_trace = avail.saturating_sub(reserve_confirm);
-    let take_n = view.steps.len().min(3).min(max_trace as usize);
+    let take_n = view.trace_entries().len().min(max_trace as usize);
     let confirm_start = 1 + take_n as u16;
     let guide_row = (confirm_start + 2).min(confirm_end_row.saturating_sub(1));
     (take_n, guide_row)
@@ -2181,11 +2339,15 @@ pub fn working_composer_cursor(term_w: u16, term_h: u16, view: &WorkingView) -> 
     let area = Rect::new(0, 0, term_w, h);
     let (left, _, _) = stage_layout(area);
     let lw = left.width as usize;
+    let hint = working_hint(view, lw);
+    let hint_rows = hint_row_count(hint, lw.saturating_sub(2));
+    let footer_rows = hint_rows.max(1);
+    let footer_y = h.saturating_sub(footer_rows);
 
     if let Some(ref confirm) = view.pending_confirm
         && confirm.guiding
     {
-        let (_, guide_row) = confirm_trace_and_guide_row(view, h);
+        let (_, guide_row) = confirm_trace_and_guide_row(view, footer_y);
         let guide_inner = lw.saturating_sub(8).max(6);
         let wrapped = wrap_with_cursor(&confirm.guide_input, confirm.guide_cursor, guide_inner);
         let cx =
@@ -2198,7 +2360,7 @@ pub fn working_composer_cursor(term_w: u16, term_h: u16, view: &WorkingView) -> 
     if view.composer.is_empty() {
         return None;
     }
-    let input_row = h.saturating_sub(2);
+    let input_row = footer_y.saturating_sub(1).max(1);
     let inner_w = lw.saturating_sub(6).max(6);
     let wrapped = wrap_with_cursor(&view.composer, view.composer_cursor, inner_w);
     let cx = (left.x + 4 + wrapped.cursor_col as u16).min(left.x + left.width.saturating_sub(2));
@@ -2213,7 +2375,9 @@ pub fn inspector_max_scroll(view: &WorkingView, term_w: u16, term_h: u16) -> usi
     let area = Rect::new(0, 0, term_w, h);
     let (left, _, _) = stage_layout(area);
     let lw = left.width as usize;
-    let body_rows = h.saturating_sub(2) as usize;
+    let hint = working_hint(view, lw);
+    let hint_rows = hint_row_count(hint, lw.saturating_sub(2)).max(1);
+    let body_rows = h.saturating_sub(hint_rows + 1) as usize;
     let lines = build_inspector_lines(view, lw.saturating_sub(4));
     lines.len().saturating_sub(body_rows)
 }
@@ -2290,7 +2454,7 @@ fn draw_confirm_inline(
     buf.set_stringn(
         x0 + 2,
         r0,
-        "⚠ ",
+        "! ",
         2,
         Style::default()
             .fg(mark_fg)
@@ -2308,15 +2472,12 @@ fn draw_confirm_inline(
     let intent_x = x0 + 4 + bw;
     let intent_avail = (x0 + width.saturating_sub(2)).saturating_sub(intent_x) as usize;
     if intent_avail >= 5 {
-        let padded = format!(
-            " {} ",
-            truncate_width(confirm.intent.trim(), intent_avail.saturating_sub(2))
-        );
-        let padded = truncate_width(&padded, intent_avail);
+        let inner = intent_avail.saturating_sub(2);
+        let shown = marquee_view(confirm.intent.trim(), inner, time, 37);
         buf.set_stringn(
             intent_x,
             r0,
-            &padded,
+            format!(" {shown} "),
             intent_avail,
             Style::default().fg(theme.muted).bg(theme.bg),
         );
@@ -2360,7 +2521,7 @@ fn draw_confirm_inline(
             .add_modifier(Modifier::BOLD),
     );
     let cmd_w = width.saturating_sub(6) as usize;
-    let cmd_txt = truncate_width(confirm.command.trim(), cmd_w);
+    let cmd_txt = marquee_view(confirm.command.trim(), cmd_w, time, 31);
     buf.set_stringn(
         x0 + 4,
         cmd_y,
@@ -2531,6 +2692,424 @@ fn draw_confirm_inline(
     next_r.saturating_sub(y_start).min(max_rows)
 }
 
+fn working_hint(view: &WorkingView, _lw: usize) -> &'static str {
+    if view.show_details {
+        WORKING_INSPECT_HINT
+    } else if let Some(confirm) = &view.pending_confirm {
+        if confirm.guiding {
+            CONFIRM_GUIDE_HINT
+        } else {
+            CONFIRM_HINT
+        }
+    } else if !view.composer_popup.items.is_empty() {
+        WORKING_POPUP_HINT
+    } else {
+        WORKING_HINT
+    }
+}
+
+fn format_duration_ms(ms: u64) -> String {
+    format!("{:.1}s", ms as f32 / 1000.0)
+}
+
+fn format_token_count(tokens: usize) -> String {
+    if tokens >= 1000 {
+        format!("{:.1}k", tokens as f32 / 1000.0)
+    } else {
+        tokens.to_string()
+    }
+}
+
+fn fade_col(base: Color, theme: Theme, alpha: f32) -> Color {
+    motion::mix(theme.border_dim, base, alpha.clamp(0.0, 1.0))
+}
+
+fn trace_entry_seed(entry: &TraceEntry) -> u32 {
+    match entry {
+        TraceEntry::Step(id) => (*id as u32).wrapping_mul(2_654_435_761),
+        TraceEntry::Thought {
+            duration_ms,
+            tokens,
+        } => (*duration_ms as u32)
+            .wrapping_mul(40_503)
+            .wrapping_add(*tokens as u32),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_trace_block(
+    buf: &mut Buffer,
+    area: Rect,
+    cx0: u16,
+    lw: usize,
+    top_row: u16,
+    bottom_row: u16,
+    view: &WorkingView,
+    entries: &[TraceEntry],
+    pal: vexo_fx::FxPalette,
+    theme: Theme,
+    time: f32,
+) -> usize {
+    if bottom_row <= top_row || entries.is_empty() || lw < 6 {
+        return 0;
+    }
+    let rows = bottom_row.saturating_sub(top_row) as usize;
+    let take = entries.len().min(rows);
+    let slice = &entries[entries.len() - take..];
+    let mut drawn = 0usize;
+    for (i, entry) in slice.iter().enumerate() {
+        let age = take.saturating_sub(1 + i);
+        let alpha = match age {
+            0 => 1.0,
+            1 => 0.80,
+            2 => 0.62,
+            3 => 0.48,
+            _ => 0.38,
+        };
+        let y = area.y + top_row + i as u16;
+        if y >= area.y + area.height {
+            break;
+        }
+        match entry {
+            TraceEntry::Thought { duration_ms, .. } => {
+                let mut rail_st = motion::rail_style(
+                    i as u16,
+                    take.max(1) as u16,
+                    time,
+                    false,
+                    view.mascot_mood,
+                    pal,
+                    theme,
+                );
+                if let Some(fg) = rail_st.fg {
+                    rail_st = rail_st.fg(fade_col(fg, theme, alpha));
+                }
+                buf.set_stringn(cx0, y, motion::rail_glyph(false), 2, rail_st);
+                let mark_fg = fade_col(theme.accent, theme, alpha);
+                let mark_st = Style::default()
+                    .fg(mark_fg)
+                    .bg(theme.bg)
+                    .add_modifier(Modifier::BOLD);
+                buf.set_stringn(cx0 + 2, y, "◇", 2, mark_st);
+                let text = format!("thought for {}", format_duration_ms(*duration_ms));
+                let avail = lw.saturating_sub(4);
+                if avail > 0 {
+                    let shown = marquee_view(&text, avail, time, trace_entry_seed(entry));
+                    let fg = fade_col(theme.muted, theme, alpha.max(0.65));
+                    let st = Style::default().fg(fg).bg(theme.bg);
+                    buf.set_stringn(cx0 + 4, y, &shown, avail, st);
+                }
+            }
+            TraceEntry::Step(id) => {
+                let Some(step) = view.steps.iter().find(|s| s.id == *id) else {
+                    continue;
+                };
+                let is_run = matches!(step.status, StepStatus::Running);
+                let mut rail_st = motion::rail_style(
+                    i as u16,
+                    take.max(1) as u16,
+                    time,
+                    is_run,
+                    view.mascot_mood,
+                    pal,
+                    theme,
+                );
+                let (mark, mut mark_col) = match &step.status {
+                    StepStatus::Running => (spinner_frame(view.tick), theme.warning),
+                    StepStatus::Done { ok: true, .. } => ("✓", theme.success),
+                    StepStatus::Done { ok: false, .. } => ("✗", theme.error),
+                };
+                if let Some(age_ms) = step.completed_age_ms
+                    && age_ms < 1200
+                {
+                    let ok = matches!(step.status, StepStatus::Done { ok: true, .. });
+                    if let Some(rip) = completion_ripple(age_ms as f32 / 1000.0, ok, pal) {
+                        let c = rip.to_color();
+                        rail_st = Style::default()
+                            .fg(c)
+                            .bg(theme.bg)
+                            .add_modifier(Modifier::BOLD);
+                        mark_col = c;
+                    }
+                } else if let Some(fg) = rail_st.fg {
+                    rail_st = rail_st.fg(fade_col(fg, theme, alpha));
+                }
+                if age > 0 && !is_run {
+                    mark_col = fade_col(mark_col, theme, alpha);
+                }
+                buf.set_stringn(cx0, y, motion::rail_glyph(is_run), 2, rail_st);
+                let mark_st = Style::default()
+                    .fg(mark_col)
+                    .bg(theme.bg)
+                    .add_modifier(Modifier::BOLD);
+                buf.set_stringn(cx0 + 2, y, mark, 2, mark_st);
+                let pill = format!(" {:<4} ", step.tool.label());
+                let pw = str_width(&pill) as u16;
+                let mut badge = theme.badge_pill_style(step.tool);
+                if age > 0 {
+                    let base_fg = badge.fg.unwrap_or(theme.text);
+                    badge = badge.fg(fade_col(base_fg, theme, alpha));
+                }
+                buf.set_stringn(cx0 + 4, y, &pill, pw as usize, badge);
+                let intent_x = cx0 + 4 + pw + 1;
+                let avail = lw.saturating_sub(4 + pw as usize + 1);
+                if avail == 0 {
+                    drawn += 1;
+                    continue;
+                }
+                let short_avail = if age >= 2 {
+                    avail
+                        .saturating_sub(age.saturating_sub(1) * 6)
+                        .max(10)
+                        .min(avail)
+                } else {
+                    avail
+                };
+                let window = marquee_view(&step.intent, short_avail, time, trace_entry_seed(entry));
+                if is_run && age == 0 {
+                    let base = theme.badge_style(step.tool).fg.unwrap_or(theme.accent);
+                    let stops = [
+                        Rgba::from_color(base),
+                        pal.accent,
+                        mood_color(view.mascot_mood, pal),
+                    ];
+                    aurora_text(buf, (intent_x, y), &window, short_avail, stops, time, true);
+                    motion::apply_focus_beam(buf, intent_x, y, short_avail as u16, time, theme);
+                } else {
+                    let fg = fade_col(theme.text, theme, alpha);
+                    let st = Style::default().fg(fg).bg(theme.bg);
+                    buf.set_stringn(intent_x, y, &window, short_avail, st);
+                }
+            }
+        }
+        drawn += 1;
+    }
+    drawn
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_thinking_block(
+    buf: &mut Buffer,
+    area: Rect,
+    cx0: u16,
+    lw: usize,
+    top_row: u16,
+    bottom_row: u16,
+    view: &WorkingView,
+    pal: vexo_fx::FxPalette,
+    theme: Theme,
+    time: f32,
+) -> usize {
+    if bottom_row <= top_row || lw < 6 {
+        return 0;
+    }
+    let rows = bottom_row.saturating_sub(top_row) as usize;
+    let header_y = area.y + top_row;
+    let stops = mood_aurora(view.mascot_mood, pal);
+    let gem_base = stops[0].lerp(Rgba::WHITE, 0.25).to_color();
+    let gem = motion::pulse_color(
+        gem_base,
+        Color::Rgb(255, 255, 255),
+        time,
+        3.1,
+        0.0,
+        0.62,
+        theme,
+    );
+    motion::paint_rail(
+        buf,
+        cx0,
+        header_y,
+        0,
+        rows.max(1) as u16,
+        time,
+        view.thinking_active,
+        view.mascot_mood,
+        pal,
+        theme,
+    );
+    let mark_st = Style::default()
+        .fg(gem)
+        .bg(theme.bg)
+        .add_modifier(Modifier::BOLD);
+    buf.set_stringn(cx0 + 2, header_y, "◆ ", 2, mark_st);
+    let label = format!(
+        "thinking{}",
+        if view.thinking_active {
+            ellipsis_frame(view.tick)
+        } else {
+            ""
+        }
+    );
+    let label_w = str_width(&label);
+    let label_fg = if view.thinking_active {
+        theme.text
+    } else {
+        theme.muted
+    };
+    buf.set_stringn(
+        cx0 + 4,
+        header_y,
+        &label,
+        label_w,
+        Style::default()
+            .fg(label_fg)
+            .bg(theme.bg)
+            .add_modifier(Modifier::BOLD),
+    );
+    let tokens = if view.thinking_chars > 0 {
+        view.thinking_chars.div_ceil(4)
+    } else {
+        approx_tokens(&view.thinking)
+    };
+    let tok_text = format!("~{} tok", format_token_count(tokens));
+    let tok_w = str_width(&tok_text);
+    let tok_x = cx0 + lw.saturating_sub(tok_w + 1) as u16;
+    let min_x = cx0 + 4 + label_w as u16 + 2;
+    if tok_x >= min_x {
+        buf.set_stringn(
+            tok_x,
+            header_y,
+            &tok_text,
+            tok_w,
+            Style::default().fg(theme.muted).bg(theme.bg),
+        );
+    } else if min_x + tok_w as u16 <= cx0 + lw as u16 {
+        buf.set_stringn(
+            min_x,
+            header_y,
+            &tok_text,
+            tok_w,
+            Style::default().fg(theme.muted).bg(theme.bg),
+        );
+    }
+
+    let content_rows = rows.saturating_sub(1);
+    if content_rows == 0 {
+        return rows.min(1);
+    }
+    let text_x = cx0 + 4;
+    let text_w = lw.saturating_sub(6).max(4);
+    let raw = sanitize_inline(&view.thinking);
+    let cleaned = clean_inline_markdown(&raw);
+    let lines: Vec<String> = if cleaned.trim().is_empty() {
+        Vec::new()
+    } else {
+        wrap_text(cleaned.trim(), text_w)
+    };
+    let start = lines.len().saturating_sub(content_rows);
+    let visible: Vec<&String> = lines.iter().skip(start).take(content_rows).collect();
+    let n = visible.len();
+    if n == 0 {
+        if view.thinking_active {
+            let y = area.y + top_row + 1;
+            let wave_w = 8usize.min(text_w);
+            let head = ((time * 8.0) as usize) % (wave_w + 6);
+            for i in 0..wave_w {
+                let p = text_x + i as u16;
+                if p >= cx0 + lw as u16 {
+                    break;
+                }
+                let dist = (i as isize - head as isize).abs() as f32;
+                let energy = (-(dist * dist) / 4.5).exp();
+                let fg = stops[0]
+                    .lerp(stops[1], i as f32 / wave_w.max(1) as f32)
+                    .lerp(Rgba::WHITE, energy * 0.7)
+                    .to_color();
+                let glyph = if energy > 0.42 {
+                    "━"
+                } else if energy > 0.18 {
+                    "╸"
+                } else {
+                    "─"
+                };
+                buf.set_stringn(
+                    p,
+                    y,
+                    glyph,
+                    1,
+                    Style::default()
+                        .fg(fg)
+                        .bg(theme.bg)
+                        .add_modifier(Modifier::BOLD),
+                );
+            }
+        }
+        return rows.min(1 + 1);
+    }
+    for (i, line) in visible.iter().enumerate() {
+        let y = area.y + top_row + 1 + i as u16;
+        if y >= area.y + area.height {
+            break;
+        }
+        let alpha = if n <= 1 {
+            0.86
+        } else if i == 0 {
+            0.42
+        } else if i + 1 == n {
+            0.64
+        } else if i == 1 && n >= 3 {
+            0.74
+        } else if i + 2 == n && n >= 4 {
+            0.84
+        } else {
+            1.0
+        };
+        let mut rail_st = motion::rail_style(
+            top_row + 1 + i as u16,
+            rows.max(1) as u16,
+            time,
+            false,
+            view.mascot_mood,
+            pal,
+            theme,
+        );
+        if let Some(fg) = rail_st.fg {
+            rail_st = rail_st.fg(fade_col(fg, theme, alpha));
+        }
+        buf.set_stringn(cx0, y, motion::rail_glyph(false), 2, rail_st);
+        let fg = fade_col(theme.text, theme, alpha);
+        buf.set_stringn(
+            text_x,
+            y,
+            line,
+            text_w,
+            Style::default().fg(fg).bg(theme.bg),
+        );
+        if view.thinking_active && i + 1 == n {
+            let used = str_width(line);
+            if used + 2 <= text_w {
+                let blink = 0.45 + 0.45 * (time * 4.2).sin().abs();
+                let caret = motion::mix(theme.border_dim, theme.accent, blink);
+                buf.set_stringn(
+                    text_x + used as u16 + 1,
+                    y,
+                    "▍",
+                    1,
+                    Style::default()
+                        .fg(caret)
+                        .bg(theme.bg)
+                        .add_modifier(Modifier::BOLD),
+                );
+            }
+        }
+    }
+    rows
+}
+
+fn allocate_thinking_rows(available: u16, trace_empty: bool) -> u16 {
+    if available == 0 {
+        return 0;
+    }
+    if trace_empty {
+        available.min(5)
+    } else {
+        let reserve_trace = available.saturating_sub(2).min(2);
+        let want = available.saturating_sub(reserve_trace).min(4);
+        want.max(2).min(available)
+    }
+}
+
 pub fn render_working(
     area: Rect,
     buf: &mut Buffer,
@@ -2547,12 +3126,7 @@ pub fn render_working(
     let (left, right, tier) = stage_layout(area);
     let cx0 = area.x + left.x;
     let lw = left.width as usize;
-    let h = max_h.min(match tier {
-        MascotTier::Full => 12,
-        MascotTier::Compact => 8,
-        MascotTier::Mini => 6,
-        MascotTier::Hidden => 7,
-    });
+    let h = max_h.min(surface_height_for_tier(tier));
 
     let secs = view.elapsed_ms as f32 / 1000.0;
     draw_header_bar(
@@ -2568,14 +3142,16 @@ pub fn render_working(
         theme,
     );
 
-    let footer_y = area.y + h.saturating_sub(1);
-    let composer_row = h.saturating_sub(2);
-    let body_end_row = composer_row.saturating_sub(1);
-    let ellip = ellipsis_frame(view.tick);
+    let hint = working_hint(view, lw);
+    let hint_rows = hint_row_count(hint, lw.saturating_sub(2));
+    let footer_rows = hint_rows.max(1);
+    let footer_y = h.saturating_sub(footer_rows);
+    let composer_row = footer_y.saturating_sub(1);
+    let body_sep = composer_row.saturating_sub(1);
 
     if view.show_details {
         let inspector = build_inspector_lines(view, lw.saturating_sub(4));
-        let visible_rows = h.saturating_sub(2) as usize;
+        let visible_rows = footer_y.saturating_sub(1) as usize;
         let max_scroll = inspector.len().saturating_sub(visible_rows);
         let offset = view
             .inspector_scroll
@@ -2632,120 +3208,52 @@ pub fn render_working(
             }
         }
     } else if let Some(confirm) = &view.pending_confirm {
-        // Keep up to 3 recent steps visible above the embedded confirm card.
-        let confirm_end_row = h.saturating_sub(1);
-        let (take_n, _) = confirm_trace_and_guide_row(view, h);
-        let slice: Vec<&StepView> = view
-            .steps
-            .iter()
-            .rev()
-            .take(take_n)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        let mut row = 1u16;
-        for step in &slice {
-            if row >= confirm_end_row {
-                break;
-            }
-            let y = area.y + row;
-            let is_run = matches!(step.status, StepStatus::Running);
-            let mut rail_st = motion::rail_style(
-                row - 1,
-                confirm_end_row.max(1),
-                time,
-                is_run,
-                view.mascot_mood,
-                pal,
-                theme,
-            );
-            let (mark, mut mark_col) = match &step.status {
-                StepStatus::Running => (spinner_frame(view.tick), theme.warning),
-                StepStatus::Done { ok: true, .. } => ("✓", theme.success),
-                StepStatus::Done { ok: false, .. } => ("✗", theme.error),
-            };
-            if let Some(age_ms) = step.completed_age_ms {
-                let ok = matches!(step.status, StepStatus::Done { ok: true, .. });
-                if let Some(rip) = completion_ripple(age_ms as f32 / 1000.0, ok, pal) {
-                    let c = rip.to_color();
-                    rail_st = Style::default()
-                        .fg(c)
-                        .bg(theme.bg)
-                        .add_modifier(Modifier::BOLD);
-                    mark_col = c;
-                }
-            }
-            buf.set_stringn(cx0, y, motion::rail_glyph(is_run), 2, rail_st);
-            buf.set_stringn(
-                cx0 + 2,
-                y,
-                mark,
-                2,
-                Style::default()
-                    .fg(mark_col)
-                    .bg(theme.bg)
-                    .add_modifier(Modifier::BOLD),
-            );
-            let pill = format!(" {:<4} ", step.tool.label());
-            let pw = str_width(&pill) as u16;
-            buf.set_stringn(
-                cx0 + 4,
-                y,
-                &pill,
-                pw as usize,
-                theme.badge_pill_style(step.tool),
-            );
-            let intent_x = cx0 + 4 + pw + 1;
-            let avail = lw.saturating_sub(4 + pw as usize + 1);
-            if avail > 0 {
-                if is_run {
-                    aurora_text(
-                        buf,
-                        (intent_x, y),
-                        &truncate_width(&step.intent, avail),
-                        avail,
-                        mood_aurora(view.mascot_mood, pal),
-                        time,
-                        true,
-                    );
-                } else {
-                    buf.set_stringn(
-                        intent_x,
-                        y,
-                        truncate_width(&step.intent, avail),
-                        avail,
-                        Style::default().fg(theme.text).bg(theme.bg),
-                    );
-                }
-            }
-            row += 1;
-        }
-        if row < confirm_end_row {
+        let entries = view.trace_entries();
+        let (take_n, _) = confirm_trace_and_guide_row(view, footer_y);
+        let trace_top = 1u16;
+        let trace_bottom = trace_top.saturating_add(take_n as u16).min(footer_y);
+        let _ = render_trace_block(
+            buf,
+            area,
+            cx0,
+            lw,
+            trace_top,
+            trace_bottom,
+            view,
+            &entries,
+            pal,
+            theme,
+            time,
+        );
+        let confirm_start = trace_bottom;
+        if confirm_start < footer_y {
             draw_confirm_inline(
                 buf,
                 cx0,
-                area.y + row,
+                area.y + confirm_start,
                 left.width,
-                confirm_end_row.saturating_sub(row),
+                footer_y.saturating_sub(confirm_start),
                 confirm,
                 pal,
                 theme,
             );
         }
     } else {
-        let mut row = 1u16;
-        // 1) Minimalist active skill pill (only while loading/ready)
+        let body_top = 1u16;
+        let body_bottom = body_sep;
+        let entries = view.trace_entries();
+        let mut top = body_top;
+
         if let Some((ref sk_name, loaded)) = view.active_skill_banner
-            && row < body_end_row
+            && top < body_bottom
         {
-            let y = area.y + row;
+            let y = area.y + top;
             motion::paint_rail(
                 buf,
                 cx0,
                 y,
-                row - 1,
-                body_end_row.max(1),
+                top - body_top,
+                body_bottom.saturating_sub(body_top).max(1),
                 time,
                 !loaded,
                 view.mascot_mood,
@@ -2786,12 +3294,11 @@ pub fn render_working(
                     .fg(if loaded { theme.success } else { theme.muted })
                     .bg(theme.bg),
             );
-            row += 1;
+            top += 1;
         }
 
-        // 2) Live todo strip with gradient progress bar
-        if !view.todos.is_empty() && row < body_end_row {
-            let y = area.y + row;
+        if !view.todos.is_empty() && top < body_bottom {
+            let y = area.y + top;
             let done_n = view
                 .todos
                 .iter()
@@ -2806,8 +3313,8 @@ pub fn render_working(
                 buf,
                 cx0,
                 y,
-                row - 1,
-                body_end_row.max(1),
+                top - body_top,
+                body_bottom.saturating_sub(body_top).max(1),
                 time,
                 active.is_some(),
                 view.mascot_mood,
@@ -2837,15 +3344,19 @@ pub fn render_working(
             let prefix_w = 13 + sw;
             let avail = lw.saturating_sub(prefix_w as usize + 1);
             if avail >= 4 {
-                let tail = match active {
-                    Some(item) => truncate_width(&item.title, avail),
-                    None => truncate_width("complete", avail),
+                let (title, active_item) = match active {
+                    Some(item) => (item.title.as_str(), true),
+                    None => ("complete", false),
                 };
-                if active.is_some() {
+                let seed = title
+                    .bytes()
+                    .fold(17u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
+                let shown = marquee_view(title, avail, time, seed);
+                if active_item {
                     aurora_text(
                         buf,
                         (cx0 + prefix_w, y),
-                        &tail,
+                        &shown,
                         avail,
                         mood_aurora(view.mascot_mood, pal),
                         time,
@@ -2855,219 +3366,57 @@ pub fn render_working(
                     buf.set_stringn(
                         cx0 + prefix_w,
                         y,
-                        &tail,
+                        &shown,
                         avail,
                         Style::default().fg(theme.success).bg(theme.bg),
                     );
                 }
             }
-            row += 1;
+            top += 1;
         }
 
-        // 3) Single-line thinking indicator + compact reasoning preview when steps are empty
-        if view.steps.is_empty() && row < body_end_row {
-            let y = area.y + row;
-            let stops = mood_aurora(view.mascot_mood, pal);
-            motion::paint_rail(
-                buf,
-                cx0,
-                y,
-                row - 1,
-                body_end_row.max(1),
-                time,
-                true,
-                view.mascot_mood,
-                pal,
-                theme,
-            );
-            let mut cx = cx0 + 2;
-            buf.set_stringn(
-                cx,
-                y,
-                "◆ ",
-                2,
-                Style::default()
-                    .fg(stops[0].lerp(Rgba::WHITE, 0.25).to_color())
-                    .bg(theme.bg)
-                    .add_modifier(Modifier::BOLD),
-            );
-            cx += 2;
-            let wave_w = 8usize;
-            let head = ((time * 8.0) as usize) % (wave_w + 6);
-            for i in 0..wave_w {
-                if cx + i as u16 >= cx0 + left.width.saturating_sub(2) {
-                    break;
-                }
-                let dist = (i as isize - head as isize).abs() as f32;
-                let energy = (-(dist * dist) / 4.5).exp();
-                let fg = stops[0]
-                    .lerp(stops[1], i as f32 / wave_w as f32)
-                    .lerp(Rgba::WHITE, energy * 0.7)
-                    .to_color();
-                let glyph = if energy > 0.42 {
-                    "━"
-                } else if energy > 0.18 {
-                    "╸"
-                } else {
-                    "─"
-                };
-                buf.set_stringn(
-                    cx + i as u16,
-                    y,
-                    glyph,
-                    1,
-                    Style::default()
-                        .fg(fg)
-                        .bg(theme.bg)
-                        .add_modifier(Modifier::BOLD),
+        let region_top = top.min(body_bottom);
+        let region_bottom = body_bottom;
+        let has_thinking =
+            !view.thinking.trim().is_empty() || (view.thinking_active && entries.is_empty());
+        if region_bottom > region_top {
+            if has_thinking {
+                let available = region_bottom - region_top;
+                let block_h = allocate_thinking_rows(available, entries.is_empty()).max(1);
+                let think_top = region_bottom.saturating_sub(block_h).max(region_top);
+                let _ = render_trace_block(
+                    buf, area, cx0, lw, region_top, think_top, view, &entries, pal, theme, time,
+                );
+                let _ = render_thinking_block(
+                    buf,
+                    area,
+                    cx0,
+                    lw,
+                    think_top,
+                    region_bottom,
+                    view,
+                    pal,
+                    theme,
+                    time,
+                );
+            } else {
+                let _ = render_trace_block(
+                    buf,
+                    area,
+                    cx0,
+                    lw,
+                    region_top,
+                    region_bottom,
+                    view,
+                    &entries,
+                    pal,
+                    theme,
+                    time,
                 );
             }
-            cx += wave_w as u16 + 2;
-            let label = if view.thinking_active {
-                format!("thinking{ellip}")
-            } else {
-                "preparing step".to_string()
-            };
-            buf.set_stringn(
-                cx,
-                y,
-                &label,
-                str_width(&label),
-                Style::default()
-                    .fg(theme.text)
-                    .bg(theme.bg)
-                    .add_modifier(Modifier::ITALIC),
-            );
-            let after = cx + str_width(&label) as u16 + 2;
-            let avail = (cx0 + left.width.saturating_sub(2)).saturating_sub(after) as usize;
-            if avail >= 12 {
-                let snippet = view
-                    .thinking
-                    .lines()
-                    .rev()
-                    .map(clean_inline_markdown)
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or_default();
-                if !snippet.is_empty() {
-                    buf.set_stringn(
-                        after,
-                        y,
-                        truncate_width(snippet.trim(), avail),
-                        avail,
-                        Style::default()
-                            .fg(theme.dim)
-                            .bg(theme.bg)
-                            .add_modifier(Modifier::ITALIC),
-                    );
-                }
-            }
-            row += 1;
         }
 
-        // 4) Chronological last 3 steps on transparent canvas
-        let visible_steps: Vec<&StepView> = view
-            .steps
-            .iter()
-            .rev()
-            .take(3)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        let focus_step = visible_steps
-            .iter()
-            .rev()
-            .find(|s| matches!(s.status, StepStatus::Running))
-            .map(|s| s.id);
-        for step in &visible_steps {
-            if row >= body_end_row {
-                break;
-            }
-            let y = area.y + row;
-            let is_run = matches!(step.status, StepStatus::Running);
-            let active = is_run && focus_step == Some(step.id);
-            let mut rail_st = motion::rail_style(
-                row - 1,
-                body_end_row.max(1),
-                time,
-                active,
-                view.mascot_mood,
-                pal,
-                theme,
-            );
-            let (mark, mut mark_col) = match &step.status {
-                StepStatus::Running => (spinner_frame(view.tick), theme.warning),
-                StepStatus::Done { ok: true, .. } => ("✓", theme.success),
-                StepStatus::Done { ok: false, .. } => ("✗", theme.error),
-            };
-            if let Some(age_ms) = step.completed_age_ms {
-                let ok = matches!(step.status, StepStatus::Done { ok: true, .. });
-                if let Some(rip) = completion_ripple(age_ms as f32 / 1000.0, ok, pal) {
-                    let c = rip.to_color();
-                    rail_st = Style::default()
-                        .fg(c)
-                        .bg(theme.bg)
-                        .add_modifier(Modifier::BOLD);
-                    mark_col = c;
-                }
-            }
-            buf.set_stringn(cx0, y, motion::rail_glyph(active), 2, rail_st);
-            buf.set_stringn(
-                cx0 + 2,
-                y,
-                mark,
-                2,
-                Style::default()
-                    .fg(mark_col)
-                    .bg(theme.bg)
-                    .add_modifier(Modifier::BOLD),
-            );
-            let pill = format!(" {:<4} ", step.tool.label());
-            let pw = str_width(&pill) as u16;
-            let mut badge_st = theme.badge_pill_style(step.tool);
-            if active {
-                badge_st = badge_st.bg(motion::selection_glow_bg(
-                    badge_st.bg.unwrap_or(theme.bg),
-                    theme.accent,
-                    time,
-                    0.0,
-                    theme,
-                ));
-            }
-            buf.set_stringn(cx0 + 4, y, &pill, pw as usize, badge_st);
-            let intent_x = cx0 + 4 + pw + 1;
-            let avail = lw.saturating_sub(4 + pw as usize + 1);
-            if avail > 0 {
-                if is_run {
-                    let base = theme.badge_style(step.tool).fg.unwrap_or(theme.accent);
-                    let stops = [
-                        Rgba::from_color(base),
-                        pal.accent,
-                        mood_color(view.mascot_mood, pal),
-                    ];
-                    aurora_text(
-                        buf,
-                        (intent_x, y),
-                        &truncate_width(&step.intent, avail),
-                        avail,
-                        stops,
-                        time,
-                        true,
-                    );
-                } else {
-                    buf.set_stringn(
-                        intent_x,
-                        y,
-                        truncate_width(&step.intent, avail),
-                        avail,
-                        Style::default().fg(theme.text).bg(theme.bg),
-                    );
-                }
-            }
-            row += 1;
-        }
-
-        // 5) Bottom inline follow-up composer (NO "live steer" chrome)
+        // Bottom inline follow-up composer (NO "live steer" chrome)
         if composer_row > 0 && h >= 4 {
             if !view.composer_popup.items.is_empty() && composer_row > 2 {
                 let pop_h = (view.composer_popup.items.len().min(3) as u16)
@@ -3086,9 +3435,11 @@ pub fn render_working(
                     );
                 }
             }
-            let sep_y = area.y + composer_row.saturating_sub(1);
-            if sep_y > area.y {
-                paint_hairline(buf, cx0, sep_y, left.width, time, theme);
+            if composer_row >= 1 {
+                let sep_y = area.y + composer_row - 1;
+                if sep_y > area.y {
+                    paint_hairline(buf, cx0, sep_y, left.width, time, theme);
+                }
             }
             let cy = area.y + composer_row;
             if left.width > 2 {
@@ -3098,7 +3449,7 @@ pub fn render_working(
                 buf,
                 cx0,
                 cy,
-                composer_row - 1,
+                composer_row.saturating_sub(1),
                 composer_row.max(1),
                 time,
                 true,
@@ -3144,18 +3495,20 @@ pub fn render_working(
                     theme.input_bg,
                 );
             } else if let Some(ref flash) = view.status_flash {
+                let shown = marquee_view(flash, inner_w, time, 7);
                 buf.set_stringn(
                     cx0 + 4,
                     cy,
-                    truncate_width(flash, inner_w),
+                    &shown,
                     inner_w,
                     Style::default().fg(theme.accent).bg(theme.input_bg),
                 );
             } else if let Some(ref notice) = view.status_notice {
+                let shown = marquee_view(notice, inner_w, time, 11);
                 buf.set_stringn(
                     cx0 + 4,
                     cy,
-                    truncate_width(notice, inner_w),
+                    &shown,
                     inner_w,
                     Style::default().fg(theme.accent).bg(theme.input_bg),
                 );
@@ -3186,35 +3539,26 @@ pub fn render_working(
         }
     }
 
-    let hint = if view.show_details {
-        if lw >= 40 {
-            WORKING_INSPECT_HINT
-        } else {
-            WORKING_INSPECT_HINT_NARROW
-        }
-    } else if let Some(ref confirm) = view.pending_confirm {
-        if confirm.guiding {
-            CONFIRM_GUIDE_HINT
-        } else if lw >= 48 {
-            CONFIRM_HINT
-        } else {
-            CONFIRM_HINT_NARROW
-        }
-    } else if !view.composer_popup.items.is_empty() {
-        WORKING_POPUP_HINT
-    } else if lw >= 72 {
-        WORKING_HINT
-    } else if lw >= 26 {
-        WORKING_HINT_NARROW
-    } else {
-        ""
-    };
-    draw_footer_hints(buf, cx0 + 2, footer_y, hint, lw.saturating_sub(2), theme);
+    if !hint.is_empty() {
+        draw_footer_hints(
+            buf,
+            cx0 + 2,
+            area.y + footer_y,
+            hint,
+            lw.saturating_sub(2),
+            theme,
+        );
+    }
 
-    if let Some(mut stage_rect) = right {
-        stage_rect.y = area.y;
-        stage_rect.height = h;
-        vex.render(stage_rect, buf, tier, pal);
+    ambient::paint_ambient(
+        buf,
+        Rect::new(cx0, area.y + 1, left.width, h.saturating_sub(1)),
+        time,
+        theme,
+        view.mascot_mood,
+    );
+    if let Some(stage_rect) = vex_stage_rect(area, right, h, tier) {
+        vex.render(stage_rect, buf, tier, mascot_palette());
     }
 
     h
@@ -3234,12 +3578,7 @@ pub fn render_confirm(
     let time = view.time;
     let max_h = area.height.max(1);
     let (left, right, tier) = stage_layout(area);
-    let h = max_h.min(match tier {
-        MascotTier::Full => 12,
-        MascotTier::Compact => 8,
-        MascotTier::Mini => 6,
-        MascotTier::Hidden => 7,
-    });
+    let h = max_h.min(surface_height_for_tier(tier));
     let cx0 = area.x + left.x;
     let cw = left.width as usize;
 
@@ -3265,10 +3604,15 @@ pub fn render_confirm(
         pal,
         theme,
     );
-    if let Some(mut stage_rect) = right {
-        stage_rect.y = area.y;
-        stage_rect.height = h;
-        vex.render(stage_rect, buf, tier, pal);
+    ambient::paint_ambient(
+        buf,
+        Rect::new(cx0, area.y + 1, left.width, h.saturating_sub(1)),
+        time,
+        theme,
+        vex.mood,
+    );
+    if let Some(stage_rect) = vex_stage_rect(area, right, h, tier) {
+        vex.render(stage_rect, buf, tier, mascot_palette());
     }
     h
 }
@@ -3882,7 +4226,7 @@ mod tests {
         for &(w, h) in SIZES {
             // Working with todo bar + steps
             let mut vex = VexEngine::new();
-            vex.set_mood(MascotMood::Thinking, theme.fx_palette());
+            vex.set_mood(MascotMood::Thinking, mascot_palette());
             let mut working = WorkingView::new("fix nginx".to_string());
             working.model_label = "nemotron-3.5-super-vl".to_string();
             working.elapsed_ms = 1800;
@@ -3931,7 +4275,10 @@ mod tests {
             .unwrap();
             let wtext = buffer_text(term.backend().buffer());
             assert!(wtext.contains("todo ━"), "size {w}x{h}: todo bar missing");
-            assert!(wtext.contains("logs"), "size {w}x{h}: logs step missing");
+            assert!(
+                wtext.contains("bash") || wtext.contains("logs"),
+                "size {w}x{h}: trace step missing"
+            );
             assert!(
                 !wtext.contains("live steer"),
                 "size {w}x{h}: live steer forbidden"
@@ -3942,7 +4289,7 @@ mod tests {
 
             // Embedded confirm with trace above + actual command + 3 arrow buttons
             let mut vex2 = VexEngine::new();
-            vex2.set_mood(MascotMood::Confirm, theme.fx_palette());
+            vex2.set_mood(MascotMood::Confirm, mascot_palette());
             working.pending_confirm = Some(ConfirmView::new(
                 "Remove stray semicolon in nginx.conf".to_string(),
                 "edit_file /etc/nginx/nginx.conf".to_string(),
@@ -4546,6 +4893,343 @@ mod tests {
                 render_into(&mut term, w, h, |area, buf| {
                     render_api_key(area, buf, &ak_err, &mut vex, theme);
                 });
+            }
+        }
+    }
+
+    #[test]
+    fn full_tier_surface_heights_are_unified_and_vex_bleed_fits() {
+        assert_eq!(compute_input_layout(100, 24, "", 0).height, 14);
+        assert_eq!(followup_input_height(100, 24, true), 14);
+        let mut working = WorkingView::new("check".into());
+        working.model_label = "nemotron".into();
+        assert_eq!(compute_working_height(100, 24, &working), 14);
+        assert_eq!(compute_input_layout(76, 24, "", 0).height, 10);
+        assert_eq!(compute_input_layout(56, 24, "", 0).height, 8);
+
+        let area = Rect::new(0, 0, 100, 14);
+        let (_, right, tier) = stage_layout(area);
+        let stage = vex_stage_rect(area, right, 14, tier).unwrap();
+        assert_eq!(tier, MascotTier::Full);
+        assert_eq!(stage.y, 2, "full bleed needs two rows above stage");
+        assert_eq!(stage.height, 12, "canvas bleed + caption fit in stage");
+        assert_eq!(stage.y + stage.height - 1, 13);
+    }
+
+    fn count_hairline_rows(buf: &Buffer, left_width: u16) -> usize {
+        let mut rows = 0;
+        for y in 0..buf.area.height {
+            let n = (0..left_width.min(buf.area.width))
+                .filter(|&x| buf[(x, y)].symbol() == "─")
+                .count();
+            if n >= (left_width as usize / 2).max(3) {
+                rows += 1;
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn exactly_one_hairline_on_idle_followup_working_and_confirm() {
+        let theme = Theme::dark();
+        for time in [0.4_f32, 2.7] {
+            let view = sample_input(100, 24);
+            let mut vex = VexEngine::new();
+            let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            term.draw(|f| {
+                let area = Rect::new(0, 0, 100, 14);
+                render_input(area, f.buffer_mut(), &view, &mut vex, theme);
+            })
+            .unwrap();
+            let rows = count_hairline_rows(term.backend().buffer(), 66);
+            assert_eq!(rows, 1, "idle should have exactly one hairline, got {rows}");
+
+            let mut follow = view.clone();
+            follow.is_followup = true;
+            follow.total_turns = 1;
+            follow.last_answer = vec!["done".into()];
+            let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            term.draw(|f| {
+                let area = Rect::new(0, 0, 100, 14);
+                render_input(area, f.buffer_mut(), &follow, &mut vex, theme);
+            })
+            .unwrap();
+            let rows = count_hairline_rows(term.backend().buffer(), 66);
+            assert_eq!(rows, 1, "followup should have exactly one hairline");
+
+            let mut working = WorkingView::new("fix".into());
+            working.model_label = "nemotron".into();
+            working.time = time;
+            working.time = time;
+            let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            term.draw(|f| {
+                let area = Rect::new(0, 0, 100, 14);
+                render_working(area, f.buffer_mut(), &working, &mut vex, theme);
+            })
+            .unwrap();
+            let rows = count_hairline_rows(term.backend().buffer(), 66);
+            assert_eq!(rows, 1, "working should have exactly one hairline");
+        }
+
+        let mut cf = ConfirmView::new(
+            "Delete cache".into(),
+            "rm -rf /tmp/cache".into(),
+            RiskLevel::Mutating,
+            Some("- old\n+ new".into()),
+        );
+        cf.time = 1.2;
+        let mut vex = VexEngine::new();
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        term.draw(|f| {
+            let area = Rect::new(0, 0, 100, 14);
+            render_confirm(area, f.buffer_mut(), &cf, &mut vex, theme);
+        })
+        .unwrap();
+        let rows = count_hairline_rows(term.backend().buffer(), 66);
+        assert_eq!(rows, 1, "confirm should have one hairline card edge");
+    }
+
+    fn render_working_text(view: &WorkingView, time: f32) -> String {
+        let theme = Theme::dark();
+        let mut vex = VexEngine::new();
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        let mut v = view.clone();
+        v.time = time;
+        term.draw(|f| {
+            let area = Rect::new(0, 0, 100, 14);
+            render_working(area, f.buffer_mut(), &v, &mut vex, theme);
+        })
+        .unwrap();
+        buffer_text(term.backend().buffer())
+    }
+
+    #[test]
+    fn thinking_ribbon_streams_tokens_and_collapses_to_thought_trace() {
+        let mut view = WorkingView::new("check".into());
+        view.model_label = "nemotron".into();
+        view.todos = vec![TodoItem {
+            id: "1".into(),
+            title: "Inspect".into(),
+            status: TodoStatus::InProgress,
+        }];
+        view.mascot_mood = MascotMood::Thinking;
+        view.push_thinking_chunk("Checking the worker unit file, then reading the recent journal.");
+        view.push_thinking_chunk(" The service should come back cleanly.");
+        assert!(view.thinking_active);
+        assert!(view.thinking_chars > 20);
+        let text = render_working_text(&view, 1.2);
+        assert!(text.contains("thinking"), "thinking header missing: {text}");
+        assert!(text.contains("tok"), "token meter missing: {text}");
+        assert!(
+            text.contains("Checking the worker"),
+            "thinking body missing"
+        );
+
+        view.finish_thinking();
+        assert!(!view.thinking_active);
+        assert!(view.thinking.is_empty());
+        assert!(matches!(
+            view.trace.last(),
+            Some(TraceEntry::Thought { .. })
+        ));
+        let text2 = render_working_text(&view, 1.6);
+        assert!(
+            text2.contains("thought for "),
+            "collapsed thought row missing: {text2}"
+        );
+        assert!(
+            !text2.contains("tok"),
+            "live token meter should vanish after collapse"
+        );
+    }
+
+    #[test]
+    fn trace_fills_upward_with_newest_at_bottom_and_fades_older() {
+        let mut view = WorkingView::new("check".into());
+        view.model_label = "nemotron".into();
+        view.mascot_mood = MascotMood::RunningBash;
+        view.thinking_active = false;
+        view.todos = vec![TodoItem {
+            id: "1".into(),
+            title: "Work".into(),
+            status: TodoStatus::InProgress,
+        }];
+        for i in 1..=9 {
+            view.steps.push(StepView {
+                id: i,
+                tool: if i % 2 == 0 {
+                    ToolBadge::Bash
+                } else {
+                    ToolBadge::Logs
+                },
+                intent: format!("intent-{i}"),
+                command: None,
+                status: if i == 9 {
+                    StepStatus::Running
+                } else {
+                    StepStatus::Done {
+                        ok: i != 5,
+                        preview: String::new(),
+                    }
+                },
+                completed_age_ms: Some(5000),
+                completed_at: None,
+            });
+            view.trace.push(TraceEntry::Step(i));
+            if i == 7 {
+                view.trace.push(TraceEntry::Thought {
+                    duration_ms: 2400,
+                    tokens: 512,
+                });
+            }
+        }
+        let theme = Theme::dark();
+        let mut vex = VexEngine::new();
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        let mut v = view.clone();
+        v.time = 2.0;
+        term.draw(|f| {
+            let area = Rect::new(0, 0, 100, 14);
+            render_working(area, f.buffer_mut(), &v, &mut vex, theme);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let find_row = |needle: &str| -> Option<u16> {
+            (0..14).find(|&y| {
+                let line: String = (0..66).map(|x| buf[(x, y)].symbol()).collect();
+                line.contains(needle)
+            })
+        };
+        let oldest = find_row("intent-9").expect("newest step missing");
+        let thought_y = find_row("thought for 2.4s").expect("thought row missing");
+        let older_y = find_row("intent-3").expect("older step missing");
+        let newest_y = find_row("intent-9").expect("newest step row missing");
+        assert!(
+            older_y < thought_y,
+            "older rows should scroll above thought row"
+        );
+        assert!(thought_y < newest_y, "newest row must sit at the bottom");
+        assert_eq!(newest_y, oldest);
+        assert!(find_row("intent-1").is_none(), "oldest scrolls out");
+        assert!(find_row("intent-2").is_none(), "second-oldest scrolls out");
+        // Older rows fade toward border colour while newest stays bright.
+        let col_at = |needle: &str, x0: usize| -> Option<ratatui::style::Color> {
+            let y = find_row(needle)?;
+            let line: String = (0..66).map(|x| buf[(x, y)].symbol()).collect();
+            let pos = line.find(needle)?;
+            Some(buf[(x0 as u16 + pos as u16, y)].fg)
+        };
+        assert_ne!(
+            col_at("intent-7", 0),
+            col_at("intent-3", 0),
+            "older trace text should be faded"
+        );
+    }
+
+    #[test]
+    fn marquee_animates_overflowing_todo_and_confirm_command() {
+        let theme = Theme::dark();
+        let mut vex = VexEngine::new();
+        let mut view = WorkingView::new("check".into());
+        view.model_label = "model".into();
+        view.thinking_active = false;
+        view.todos = vec![TodoItem {
+            id: "1".into(),
+            title: "A very long todo that absolutely cannot fit inside the narrow todo strip"
+                .into(),
+            status: TodoStatus::InProgress,
+        }];
+        let mut text_at = |t: f32| {
+            let mut v = view.clone();
+            v.time = t;
+            let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            term.draw(|f| {
+                let area = Rect::new(0, 0, 100, 14);
+                render_working(area, f.buffer_mut(), &v, &mut vex, theme);
+            })
+            .unwrap();
+            buffer_text(term.backend().buffer())
+        };
+        let a = text_at(0.0);
+        let b = text_at(5.0);
+        assert_ne!(a, b, "long todo must circulate instead of truncating");
+        assert!(a.contains("A very long todo"));
+
+        let mut cf = ConfirmView::new(
+            "Run".into(),
+            "systemctl restart a-really-long-service-name --with-a-long-flag=value-1234567890"
+                .into(),
+            RiskLevel::Mutating,
+            None,
+        );
+        let mut ctext = |t: f32| {
+            cf.time = t;
+            let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            term.draw(|f| {
+                let area = Rect::new(0, 0, 100, 14);
+                render_confirm(area, f.buffer_mut(), &cf, &mut vex, theme);
+            })
+            .unwrap();
+            buffer_text(term.backend().buffer())
+        };
+        let ca = ctext(0.0);
+        let cb = ctext(5.0);
+        assert_ne!(ca, cb, "long confirm command must scroll");
+        assert!(ca.contains("systemctl restart"));
+    }
+
+    #[test]
+    fn footer_hints_keep_only_ctrl_hotkeys_and_wrap_to_two_rows() {
+        for hint in [
+            INPUT_HINT,
+            INPUT_FOLLOWUP_HINT,
+            WORKING_HINT,
+            WORKING_INSPECT_HINT,
+            CONFIRM_HINT,
+        ] {
+            let segs = parse_hint_segments(hint);
+            assert!(!segs.is_empty());
+            assert!(segs.iter().all(|s| s.key.starts_with("ctrl+")));
+            for bad in ["enter", "esc", "↑↓", "tab", "@"] {
+                assert!(!hint.contains(bad), "non-Ctrl hint leaked: {hint}");
+            }
+        }
+        let rows = layout_hint_rows(WORKING_HINT, 30);
+        assert!(rows.len() <= 2 && !rows.is_empty());
+        let theme = Theme::dark();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 30, 2));
+        let drawn = draw_footer_hints(&mut buf, 0, 0, WORKING_HINT, 30, theme);
+        assert!(drawn <= 2);
+        let text = buffer_text(&buf);
+        assert!(text.contains("ctrl+"), "hint text missing: {text}");
+        assert!(!text.contains("esc") && !text.contains("enter"));
+    }
+
+    #[test]
+    fn mascot_stage_pixels_are_identical_across_all_themes() {
+        let mut working = WorkingView::new("check".into());
+        working.model_label = "nemotron".into();
+        working.mascot_mood = MascotMood::Thinking;
+        working.push_thinking_chunk("reasoning about the task");
+        let mut baseline: Option<Vec<(String, Color, Color)>> = None;
+        for name in crate::theme::THEME_NAMES {
+            let theme = Theme::by_name(name);
+            let mut vex = VexEngine::new();
+            let mut v = working.clone();
+            v.time = 1.5;
+            let mut buf = Buffer::empty(Rect::new(0, 0, 100, 14));
+            render_working(Rect::new(0, 0, 100, 14), &mut buf, &v, &mut vex, theme);
+            let mut stage = Vec::new();
+            for y in 0..14 {
+                for x in 68..100 {
+                    let c = &buf[(x, y)];
+                    stage.push((c.symbol().to_string(), c.fg, c.bg));
+                }
+            }
+            if let Some(ref base) = baseline {
+                assert_eq!(base, &stage, "theme {name} changed mascot pixels");
+            } else {
+                baseline = Some(stage);
             }
         }
     }

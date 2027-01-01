@@ -21,13 +21,14 @@ use vexo_protocol::{
     UpdateInfo,
 };
 use vexo_tui::settings::{SettingsState, settings_panel_height};
+use vexo_tui::theme::THEME_NAMES;
 use vexo_tui::theme::Theme;
 use vexo_tui::ui::{
     ApiKeyView, AtCandidate, AtPopupState, ConfirmChoice, ConfirmView, InputView, SessionSummary,
-    StepStatus, StepView, UpdatePromptView, UpdateView, WorkingView, compute_followup_input_layout,
-    compute_input_layout, compute_input_layout_with_popup, compute_working_height,
-    error_summary_lines, render_api_key, render_confirm, render_input, render_update,
-    render_working, session_summary_lines, summary_lines,
+    StepStatus, StepView, TraceEntry, UpdatePromptView, UpdateView, WorkingView,
+    compute_followup_input_layout, compute_input_layout, compute_input_layout_with_popup,
+    compute_working_height, error_summary_lines, render_api_key, render_confirm, render_input,
+    render_update, render_working, session_summary_lines, summary_lines,
 };
 
 fn out_path() -> PathBuf {
@@ -107,8 +108,8 @@ fn candidate(mention: &str, title: &str, kind: &'static str) -> AtCandidate {
     }
 }
 
-fn make_vex(theme: Theme, mood: MascotMood, behavior: Option<MicroBehavior>) -> VexEngine {
-    let pal = theme.fx_palette();
+fn make_vex(_theme: Theme, mood: MascotMood, behavior: Option<MicroBehavior>) -> VexEngine {
+    let pal = vexo_tui::theme::mascot_palette();
     let mut vex = VexEngine::new();
     vex.set_mood(mood, pal);
     if let Some(behavior) = behavior {
@@ -292,6 +293,19 @@ fn working_view(theme: Theme, time: f32) -> WorkingView {
             ),
         ),
     ];
+    view.trace = vec![
+        TraceEntry::Step(1),
+        TraceEntry::Thought {
+            duration_ms: 1800,
+            tokens: 420,
+        },
+        TraceEntry::Step(2),
+        TraceEntry::Thought {
+            duration_ms: 2400,
+            tokens: 610,
+        },
+        TraceEntry::Step(3),
+    ];
     view.composer = "also confirm the timer stays enabled".to_string();
     view.composer_cursor = view.composer.chars().count();
     let _ = theme;
@@ -317,7 +331,15 @@ fn thinking_snapshot(theme: Theme) -> Value {
     view.time = 1.6;
     view.tick = 5;
     view.mascot_mood = MascotMood::Thinking;
-    view.thinking = "Comparing upstream sockets with the last deploy diff; checking whether php-fpm is still bound to the old pool.".to_string();
+    view.push_thinking_chunk(
+        "Comparing upstream sockets with the last deploy diff; checking whether php-fpm is still bound to the old pool. ",
+    );
+    view.push_thinking_chunk(
+        "The nginx upstream points at 127.0.0.1:9000 while the pool listens on a unix socket, so every request returns 502. ",
+    );
+    view.push_thinking_chunk(
+        "Next I will read the pool config and verify the socket path before patching the upstream block.",
+    );
     view.active_skill_banner = Some(("net-debug".to_string(), false));
     let mut vex = make_vex(
         theme,
@@ -385,7 +407,7 @@ fn confirm_snapshot(theme: Theme, guiding: bool) -> Value {
         MascotMood::Confirm,
         Some(MicroBehavior::PawShieldGlint),
     );
-    vex.set_confirm_bias(ConfirmBias::Approve, theme.fx_palette());
+    vex.set_confirm_bias(ConfirmBias::Approve, vexo_tui::theme::mascot_palette());
     let wh = compute_working_height(w, h, &view);
     render_snapshot(w, wh, |area, buf| {
         render_working(area, buf, &view, &mut vex, theme);
@@ -597,7 +619,10 @@ fn confirm_risk_snapshot(theme: Theme, risk: RiskLevel, selected: ConfirmChoice)
         }),
     );
     if let Some(cf) = &view.pending_confirm {
-        vex.set_confirm_bias(ConfirmBias::from(cf.selected), theme.fx_palette());
+        vex.set_confirm_bias(
+            ConfirmBias::from(cf.selected),
+            vexo_tui::theme::mascot_palette(),
+        );
     }
     let wh = compute_working_height(w, h, &view);
     render_snapshot(w, wh, |area, buf| {
@@ -878,14 +903,7 @@ fn main() {
     add("summary_session", session_summary_snapshot(theme));
     add("summary_error", error_summary_snapshot());
 
-    for name in [
-        "aurora",
-        "nord",
-        "tokyo-night",
-        "catppuccin",
-        "gruvbox",
-        "monochrome",
-    ] {
+    for name in THEME_NAMES {
         let t = Theme::by_name(name);
         add(&format!("theme_{name}"), idle_snapshot(t));
     }

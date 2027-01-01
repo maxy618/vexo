@@ -384,14 +384,10 @@ def render_tui_demo(
         img = base_img.copy()
         draw = ImageDraw.Draw(img)
         paint_buffer(draw, frame["buf"], pad_x, tui_y, fonts, cell_w, cell_h)
-        phase = frame.get("phase", "")
-        dur = max(raw_durs[idx] * frame_stride if frame_stride > 1 else raw_durs[idx], paced_ms)
-        if phase == "composer":
-            dur = max(paced_ms, 180)
-        elif phase == "confirm":
-            dur = max(paced_ms, 210)
-        elif phase == "celebrate":
-            dur = max(paced_ms, 165)
+        # Match real terminal timing: each captured frame carries its own
+        # duration; with stride>1 the kept frame covers the skipped frames.
+        base_dur = raw_durs[idx] * frame_stride if frame_stride > 1 else raw_durs[idx]
+        dur = max(base_dur, 60)
         frames.append(img)
         durations.append(dur)
         total_ms += dur

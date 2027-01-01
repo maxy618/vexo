@@ -128,15 +128,12 @@ def main():
         ],
         2,
     )
-    make_sheet(
-        "themes",
-        [
-            (name, images[f"theme_{name}"])
-            for name in ["aurora", "nord", "tokyo-night", "catppuccin", "gruvbox", "monochrome"]
-            if f"theme_{name}" in images
-        ],
-        2,
-    )
+    theme_items = [
+        (name.removeprefix("theme_"), img)
+        for name, img in images.items()
+        if name.startswith("theme_")
+    ]
+    make_sheet("themes", theme_items, 4)
     make_sheet(
         "mascots",
         [

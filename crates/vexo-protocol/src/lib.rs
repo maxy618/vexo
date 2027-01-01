@@ -43,7 +43,7 @@ impl EffortLevel {
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
-            Self::XHigh => "max",
+            Self::XHigh => "xhigh",
         }
     }
 
@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(EffortLevel::XHigh.next(), EffortLevel::Off);
         assert_eq!(EffortLevel::Off.short_label(), "off");
         assert_eq!(EffortLevel::Medium.short_label(), "medium");
-        assert_eq!(EffortLevel::XHigh.short_label(), "max");
+        assert_eq!(EffortLevel::XHigh.short_label(), "xhigh");
 
         assert_eq!(ConfirmMode::parse("safe"), Some(ConfirmMode::All));
         assert_eq!(ConfirmMode::parse("turbo"), Some(ConfirmMode::None));

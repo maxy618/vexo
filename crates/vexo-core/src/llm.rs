@@ -234,26 +234,107 @@ pub struct RequestOptions<'a> {
     pub effort: EffortLevel,
 }
 
-fn gemini_thinking_level(model: &str, effort: EffortLevel) -> &'static str {
+fn gemini_supports_minimal(model: &str) -> bool {
     let lower = model.to_ascii_lowercase();
+    if lower.contains("gemini-4") {
+        lower.contains("helium")
+    } else if lower.contains("gemini-3") {
+        !lower.contains("pro")
+    } else {
+        false
+    }
+}
+
+fn gemini_supports_xhigh(model: &str) -> bool {
+    let lower = model.to_ascii_lowercase();
+    lower.contains("gemini-4-neon")
+        || lower.contains("gemini-4-hydrogen")
+        || lower.contains("gemini-helium")
+}
+
+fn gemini_thinking_level(model: &str, effort: EffortLevel) -> &'static str {
     match effort {
         EffortLevel::Off => {
-            if lower.contains("gemini-4") || lower.contains("pro") {
-                "low"
-            } else {
+            if gemini_supports_minimal(model) {
                 "minimal"
+            } else {
+                "low"
             }
         }
         EffortLevel::Low => "low",
         EffortLevel::Medium => "medium",
         EffortLevel::High => "high",
         EffortLevel::XHigh => {
-            if lower.contains("gemini-4-neon") || lower.contains("gemini-4-hydrogen") {
+            if gemini_supports_xhigh(model) {
                 "xhigh"
             } else {
                 "high"
             }
         }
+    }
+}
+
+fn gemini_25_effort(model: &str, effort: EffortLevel) -> &'static str {
+    let lower = model.to_ascii_lowercase();
+    match effort {
+        EffortLevel::Off => {
+            if lower.contains("pro") {
+                "low"
+            } else {
+                "none"
+            }
+        }
+        EffortLevel::Low => "low",
+        EffortLevel::Medium => "medium",
+        EffortLevel::High | EffortLevel::XHigh => "high",
+    }
+}
+
+fn openai_compat_reasoning_effort(
+    provider: &str,
+    model: &str,
+    effort: EffortLevel,
+) -> Option<&'static str> {
+    let provider = provider.to_ascii_lowercase();
+    let model = model.to_ascii_lowercase();
+    let reasoning = model_looks_reasoning_capable(&model);
+    match provider.as_str() {
+        "openai" => {
+            if !reasoning && !model.starts_with('o') && !model.contains("gpt-5") {
+                return None;
+            }
+            match effort {
+                EffortLevel::Off => {
+                    if model.contains("gpt-5") {
+                        Some("minimal")
+                    } else {
+                        None
+                    }
+                }
+                EffortLevel::Low => Some("low"),
+                EffortLevel::Medium => Some("medium"),
+                EffortLevel::High => Some("high"),
+                EffortLevel::XHigh => {
+                    if model.contains("gpt-5") && !model.contains("mini") {
+                        Some("xhigh")
+                    } else {
+                        Some("high")
+                    }
+                }
+            }
+        }
+        "xai" | "groq" => {
+            if !reasoning {
+                return None;
+            }
+            match effort {
+                EffortLevel::Off => None,
+                EffortLevel::Low => Some("low"),
+                EffortLevel::Medium => Some("medium"),
+                EffortLevel::High | EffortLevel::XHigh => Some("high"),
+            }
+        }
+        _ => None,
     }
 }
 
@@ -280,19 +361,14 @@ pub fn build_openai_compat_body(
         ProviderProtocol::GeminiOpenAi => {
             let lower_model = model.to_ascii_lowercase();
             if lower_model.contains("2.5") {
-                let eff = match effort {
-                    EffortLevel::Off => {
-                        if lower_model.contains("pro") {
-                            "low"
-                        } else {
-                            "none"
+                body["reasoning_effort"] = json!(gemini_25_effort(model, effort));
+                body["extra_body"] = json!({
+                    "google": {
+                        "thinking_config": {
+                            "include_thoughts": true
                         }
                     }
-                    EffortLevel::Low => "low",
-                    EffortLevel::Medium => "medium",
-                    EffortLevel::High | EffortLevel::XHigh => "high",
-                };
-                body["reasoning_effort"] = json!(eff);
+                });
             } else {
                 let level = gemini_thinking_level(model, effort);
                 body["extra_body"] = json!({
@@ -312,13 +388,8 @@ pub fn build_openai_compat_body(
                 } else {
                     body["reasoning"] = json!({ "effort": effort.as_str() });
                 }
-            } else if matches!(
-                effort,
-                EffortLevel::Low | EffortLevel::Medium | EffortLevel::High | EffortLevel::XHigh
-            ) && (matches!(provider, "openai" | "xai" | "groq")
-                || model_looks_reasoning_capable(model))
-            {
-                body["reasoning_effort"] = json!(effort.as_str());
+            } else if let Some(eff) = openai_compat_reasoning_effort(provider, model, effort) {
+                body["reasoning_effort"] = json!(eff);
             }
         }
         ProviderProtocol::AnthropicNative => {}
@@ -348,14 +419,38 @@ fn model_looks_reasoning_capable(model: &str) -> bool {
     .any(|cue| lower.contains(cue))
 }
 
-fn should_retry_stripped(status: u16, raw_error: &str, body: &Value) -> bool {
-    if status != 400 && status != 422 {
-        return false;
+#[derive(Debug, Default)]
+struct OptionalRetryState {
+    downgrades: u8,
+    stripped: bool,
+}
+
+fn downgrade_effort(effort: EffortLevel) -> EffortLevel {
+    match effort {
+        EffortLevel::XHigh => EffortLevel::High,
+        EffortLevel::High => EffortLevel::Medium,
+        EffortLevel::Medium => EffortLevel::Low,
+        EffortLevel::Low | EffortLevel::Off => EffortLevel::Off,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_optional_retry(
+    body: &mut Value,
+    effort: &mut EffortLevel,
+    url: &str,
+    provider: &str,
+    model: &str,
+    messages: &[ChatMessage],
+    tools: &Value,
+    raw_error: &str,
+    state: &mut OptionalRetryState,
+) -> bool {
     let lower = raw_error.to_ascii_lowercase();
     let mentions_optional = [
         "reasoning",
         "thinking",
+        "effort",
         "extra_body",
         "stream_options",
         "include_usage",
@@ -364,16 +459,59 @@ fn should_retry_stripped(status: u16, raw_error: &str, body: &Value) -> bool {
         "unknown field",
         "extra fields",
         "not supported",
+        "invalid",
     ]
     .iter()
     .any(|k| lower.contains(k));
     if !mentions_optional {
         return false;
     }
-    body.get("reasoning").is_some()
+
+    if (lower.contains("stream_options") || lower.contains("include_usage"))
+        && let Some(m) = body.as_object_mut()
+        && m.remove("stream_options").is_some()
+    {
+        return true;
+    }
+    if lower.contains("extra_body")
+        && let Some(m) = body.as_object_mut()
+        && m.remove("extra_body").is_some()
+    {
+        return true;
+    }
+
+    let has_reasoning = body.get("reasoning").is_some()
         || body.get("reasoning_effort").is_some()
-        || body.get("extra_body").is_some()
-        || body.get("stream_options").is_some()
+        || body.get("extra_body").is_some();
+    if !has_reasoning {
+        return false;
+    }
+
+    let field_error = lower.contains("unknown field")
+        || lower.contains("unrecognized")
+        || lower.contains("extra field")
+        || lower.contains("extra fields");
+    if !field_error && state.downgrades < 2 && *effort != EffortLevel::Off {
+        let lowered = downgrade_effort(*effort);
+        if lowered != *effort {
+            *effort = lowered;
+            *body = build_openai_compat_body(url, provider, model, *effort, messages, tools);
+            state.downgrades += 1;
+            return true;
+        }
+    }
+
+    if !state.stripped {
+        if let Some(m) = body.as_object_mut() {
+            m.remove("reasoning");
+            m.remove("reasoning_effort");
+            m.remove("extra_body");
+            m.remove("stream_options");
+        }
+        state.stripped = true;
+        return true;
+    }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -403,11 +541,13 @@ pub async fn stream_chat_completion(
     }
 
     let url = format!("{}/chat/completions", api_base.trim_end_matches('/'));
+    let mut current_effort = opts.effort;
     let mut body =
-        build_openai_compat_body(&url, opts.provider, model, opts.effort, messages, tools);
+        build_openai_compat_body(&url, opts.provider, model, current_effort, messages, tools);
 
     let mut last_err: Option<anyhow::Error> = None;
-    let mut stripped_once = false;
+    let mut optional_state = OptionalRetryState::default();
+    let mut optional_retries = 0usize;
     let mut attempt = 0usize;
     while attempt < 3 {
         let mut r = client.post(&url).json(&body);
@@ -436,14 +576,21 @@ pub async fn stream_chat_completion(
         let status = resp.status();
         if !status.is_success() {
             let raw = resp.text().await.unwrap_or_default();
-            if !stripped_once && should_retry_stripped(status.as_u16(), &raw, &body) {
-                stripped_once = true;
-                if let Some(m) = body.as_object_mut() {
-                    m.remove("reasoning");
-                    m.remove("reasoning_effort");
-                    m.remove("extra_body");
-                    m.remove("stream_options");
-                }
+            if optional_retries < 3
+                && matches!(status.as_u16(), 400 | 422)
+                && apply_optional_retry(
+                    &mut body,
+                    &mut current_effort,
+                    &url,
+                    opts.provider,
+                    model,
+                    messages,
+                    tools,
+                    &raw,
+                    &mut optional_state,
+                )
+            {
+                optional_retries += 1;
                 continue;
             }
             let msg = extract_api_error(status.as_u16(), &raw);
@@ -1099,6 +1246,37 @@ mod tests {
             "minimal"
         );
 
+        // Gemini 4 Carbon rejects minimal (only Helium accepts it) and rejects xhigh.
+        let b4_off = build_openai_compat_body(
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            "gemini",
+            "gemini-4-carbon",
+            EffortLevel::Off,
+            &msgs,
+            &tools,
+        );
+        assert_eq!(
+            b4_off["extra_body"]["google"]["thinking_config"]["thinking_level"],
+            "low"
+        );
+        let b4_xhigh = build_openai_compat_body(
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            "gemini",
+            "gemini-4-carbon",
+            EffortLevel::XHigh,
+            &msgs,
+            &tools,
+        );
+        assert_eq!(
+            b4_xhigh["extra_body"]["google"]["thinking_config"]["thinking_level"],
+            "high"
+        );
+        assert_eq!(
+            b4["extra_body"]["google"]["thinking_config"]["include_thoughts"],
+            true
+        );
+        assert!(b4.get("reasoning_effort").is_none());
+
         let b25 = build_openai_compat_body(
             "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
             "gemini",
@@ -1107,8 +1285,190 @@ mod tests {
             &msgs,
             &tools,
         );
-        assert!(b25.get("extra_body").is_none());
         assert_eq!(b25["reasoning_effort"], "none");
+        assert_eq!(
+            b25["extra_body"]["google"]["thinking_config"]["include_thoughts"],
+            true
+        );
+        let b25_pro_off = build_openai_compat_body(
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            "gemini",
+            "gemini-2.5-pro",
+            EffortLevel::Off,
+            &msgs,
+            &tools,
+        );
+        assert_eq!(b25_pro_off["reasoning_effort"], "low");
+        let b25_xhigh = build_openai_compat_body(
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            "gemini",
+            "gemini-2.5-flash",
+            EffortLevel::XHigh,
+            &msgs,
+            &tools,
+        );
+        assert_eq!(b25_xhigh["reasoning_effort"], "high");
+    }
+
+    #[test]
+    fn provider_effort_payloads_are_valid_and_clamped() {
+        let msgs = vec![ChatMessage::user("hi")];
+        let tools = json!([]);
+
+        // OpenRouter forwards the full enum, including xhigh, and disables cleanly on Off.
+        let or_high = build_openai_compat_body(
+            "https://openrouter.ai/api/v1/chat/completions",
+            "openrouter",
+            "nvidia/nemotron-3.5-super-vl:free",
+            EffortLevel::XHigh,
+            &msgs,
+            &tools,
+        );
+        assert_eq!(or_high["reasoning"]["effort"], "xhigh");
+        let or_off = build_openai_compat_body(
+            "https://openrouter.ai/api/v1/chat/completions",
+            "openrouter",
+            "nvidia/nemotron-3.5-super-vl:free",
+            EffortLevel::Off,
+            &msgs,
+            &tools,
+        );
+        assert_eq!(or_off["reasoning"]["enabled"], false);
+        assert!(or_off["reasoning"].get("effort").is_none());
+
+        // Older OpenAI reasoning models accept up to high; xhigh must clamp, not 400.
+        let o4_xhigh = build_openai_compat_body(
+            "https://api.openai.com/v1/chat/completions",
+            "openai",
+            "o4-mini",
+            EffortLevel::XHigh,
+            &msgs,
+            &tools,
+        );
+        assert_eq!(o4_xhigh["reasoning_effort"], "high");
+        let gpt5_off = build_openai_compat_body(
+            "https://api.openai.com/v1/chat/completions",
+            "openai",
+            "gpt-5-mini",
+            EffortLevel::Off,
+            &msgs,
+            &tools,
+        );
+        assert_eq!(gpt5_off["reasoning_effort"], "minimal");
+        let gpt5_xhigh = build_openai_compat_body(
+            "https://api.openai.com/v1/chat/completions",
+            "openai",
+            "gpt-5",
+            EffortLevel::XHigh,
+            &msgs,
+            &tools,
+        );
+        assert_eq!(gpt5_xhigh["reasoning_effort"], "xhigh");
+        let gpt41_high = build_openai_compat_body(
+            "https://api.openai.com/v1/chat/completions",
+            "openai",
+            "gpt-4.1-mini",
+            EffortLevel::High,
+            &msgs,
+            &tools,
+        );
+        assert!(gpt41_high.get("reasoning_effort").is_none());
+
+        // Other OpenAI-compatible vendors only receive fields they actually support.
+        let xai_xhigh = build_openai_compat_body(
+            "https://api.x.ai/v1/chat/completions",
+            "xai",
+            "grok-3-mini",
+            EffortLevel::XHigh,
+            &msgs,
+            &tools,
+        );
+        assert_eq!(xai_xhigh["reasoning_effort"], "high");
+        let deepseek_high = build_openai_compat_body(
+            "https://api.deepseek.com/v1/chat/completions",
+            "deepseek",
+            "deepseek-reasoner",
+            EffortLevel::High,
+            &msgs,
+            &tools,
+        );
+        assert!(deepseek_high.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn optional_payload_retry_downgrades_effort_before_stripping() {
+        let msgs = vec![ChatMessage::user("hi")];
+        let tools = json!([]);
+        let url = "https://api.openai.com/v1/chat/completions";
+        let mut body =
+            build_openai_compat_body(url, "openai", "o4-mini", EffortLevel::High, &msgs, &tools);
+        assert_eq!(body["reasoning_effort"], "high");
+        let mut effort = EffortLevel::High;
+        let mut state = OptionalRetryState::default();
+        assert!(apply_optional_retry(
+            &mut body,
+            &mut effort,
+            url,
+            "openai",
+            "o4-mini",
+            &msgs,
+            &tools,
+            "API error 400: reasoning_effort high is not supported",
+            &mut state,
+        ));
+        assert_eq!(effort, EffortLevel::Medium);
+        assert_eq!(body["reasoning_effort"], "medium");
+        assert!(apply_optional_retry(
+            &mut body,
+            &mut effort,
+            url,
+            "openai",
+            "o4-mini",
+            &msgs,
+            &tools,
+            "API error 400: reasoning_effort medium is not supported",
+            &mut state,
+        ));
+        assert_eq!(effort, EffortLevel::Low);
+        assert_eq!(body["reasoning_effort"], "low");
+        assert!(apply_optional_retry(
+            &mut body,
+            &mut effort,
+            url,
+            "openai",
+            "o4-mini",
+            &msgs,
+            &tools,
+            "API error 400: reasoning_effort low is not supported",
+            &mut state,
+        ));
+        assert!(
+            body.get("reasoning_effort").is_none(),
+            "when no lower effort remains, optional field is stripped"
+        );
+        // After a model clearly rejects reasoning, a second optional error strips instead of looping.
+        let mut body2 = build_openai_compat_body(
+            url,
+            "openai",
+            "gpt-5-mini",
+            EffortLevel::Medium,
+            &msgs,
+            &tools,
+        );
+        let mut effort2 = EffortLevel::Medium;
+        let mut state2 = OptionalRetryState::default();
+        assert!(apply_optional_retry(
+            &mut body2,
+            &mut effort2,
+            url,
+            "openai",
+            "gpt-5-mini",
+            &msgs,
+            &tools,
+            "API error 400: unknown field reasoning_effort",
+            &mut state2,
+        ));
+        assert!(body2.get("reasoning_effort").is_none());
     }
 
     #[test]

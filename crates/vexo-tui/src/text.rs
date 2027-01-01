@@ -142,6 +142,103 @@ pub fn clean_inline_markdown(s: &str) -> String {
     s.replace("**", "").replace("__", "").replace('`', "")
 }
 
+/// Strips ANSI escape sequences, control characters, and folds line breaks
+/// into spaces so untrusted model/shell text cannot corrupt terminal cells.
+pub fn sanitize_inline(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            } else if chars.peek() == Some(&']') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if c == '\u{7}' || c == '\u{1b}' {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if ch == '\n' || ch == '\r' || ch == '\t' {
+            out.push(' ');
+        } else if !ch.is_control() {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Rough live token estimate for streaming reasoning blocks.
+pub fn approx_tokens(s: &str) -> usize {
+    let chars = s.chars().filter(|c| !c.is_whitespace()).count();
+    chars.div_ceil(4)
+}
+
+/// Returns the visible slice of `text` for a single-line field. Text that fits
+/// stays still; overflowing text circulates smoothly with a short pause at the
+/// start of every cycle and a deterministic per-row phase.
+pub fn marquee_view(text: &str, width: usize, time: f32, seed: u32) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let clean = sanitize_inline(text);
+    if str_width(&clean) <= width {
+        return clean;
+    }
+    const SEP: &str = "   ·   ";
+    const SPEED: f32 = 7.0;
+    const HOLD_SECS: f32 = 1.15;
+    let speed = SPEED * (1.0 + (seed % 5) as f32 * 0.035);
+    let cycle = format!("{clean}{SEP}");
+    let cycle_w = str_width(&cycle).max(1);
+    let hold_cols = HOLD_SECS * speed;
+    let period = cycle_w as f32 + hold_cols;
+    let t = (time.max(0.0) * speed) % period;
+    let offset = if t < hold_cols {
+        0
+    } else {
+        ((t - hold_cols).floor() as usize) % cycle_w
+    };
+    let repeated = format!("{cycle}{cycle}{cycle}");
+    take_width_from_col(&repeated, offset, width)
+}
+
+fn take_width_from_col(s: &str, start_col: usize, max_width: usize) -> String {
+    let mut out = String::new();
+    let mut col = 0usize;
+    let mut used = 0usize;
+    for ch in s.chars() {
+        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if col < start_col {
+            col += w;
+            continue;
+        }
+        if w == 0 {
+            if !out.is_empty() {
+                out.push(ch);
+            }
+            continue;
+        }
+        if used + w > max_width {
+            break;
+        }
+        out.push(ch);
+        used += w;
+        col += w;
+        if used >= max_width {
+            break;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +266,56 @@ mod tests {
         assert_eq!(progress_bar(1, 4, 6), "━╸────");
         assert_eq!(progress_bar(2, 4, 6), "━━━───");
         assert_eq!(progress_bar(4, 4, 6), "━━━━━━");
+    }
+
+    #[test]
+    fn sanitize_inline_removes_ansi_and_controls() {
+        assert_eq!(
+            sanitize_inline("ok\u{1b}[31mred\u{1b}[0m\nnext"),
+            "okred next"
+        );
+        assert_eq!(sanitize_inline("a\u{1b}]0;title\u{7}b\tc"), "ab c");
+    }
+
+    #[test]
+    fn approx_tokens_tracks_non_whitespace_length() {
+        assert_eq!(approx_tokens(""), 0);
+        assert_eq!(approx_tokens("abcd"), 1);
+        assert_eq!(approx_tokens("abcdefgh ijkl"), 3);
+    }
+
+    #[test]
+    fn marquee_keeps_fitting_text_static() {
+        assert_eq!(marquee_view("short", 10, 0.0, 0), "short");
+        assert_eq!(marquee_view("short", 10, 99.0, 7), "short");
+    }
+
+    #[test]
+    fn marquee_circulates_overflow_by_display_width() {
+        let text = "a very long todo item that never fits";
+        let first = marquee_view(text, 12, 0.0, 0);
+        assert_eq!(str_width(&first), 12);
+        assert!(first.starts_with("a very long"));
+        let later = marquee_view(text, 12, 4.0, 0);
+        assert_ne!(first, later);
+        assert_eq!(str_width(&later), 12);
+        // Cycle repeats deterministically.
+        let cycle_w = str_width(text) + str_width("   ·   ");
+        let period = (cycle_w as f32 + 1.15 * 7.0) / 7.0;
+        let repeat = marquee_view(text, 12, period, 0);
+        assert_eq!(first, repeat);
+    }
+
+    #[test]
+    fn marquee_handles_wide_unicode_without_overflow() {
+        let text = "проверка超长文本проверка超长文本";
+        for step in 0..40 {
+            let view = marquee_view(text, 9, step as f32 * 0.37, 3);
+            assert!(str_width(&view) <= 9, "width overflow: {view:?}");
+        }
+        let no_ctrl = marquee_view("bad\nline\u{1b}[31m", 6, 0.0, 0);
+        assert!(!no_ctrl.contains('\n'));
+        assert!(!no_ctrl.contains('\u{1b}'));
     }
 
     #[test]

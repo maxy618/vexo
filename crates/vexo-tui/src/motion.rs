@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use vexo_fx::{FxPalette, MascotMood, Rgba, shaders::rail_style_on};
 
-use crate::text::truncate_width;
+use crate::text::marquee_view;
 use crate::theme::Theme;
 
 const WHITE: Color = Color::Rgb(255, 255, 255);
@@ -70,7 +70,15 @@ pub fn selection_glow_bg(
     mix(base, accent, 0.055 + 0.085 * wave)
 }
 
-/// Hairline separator with a moving highlight.
+/// Column of the traveling comet head on a line of `width` cells.
+pub fn comet_head(time: f32, width: u16) -> f32 {
+    let w = width as f32;
+    let cycle = w + 14.0;
+    (((time * 0.42) + 0.18) % 1.0) * cycle - 7.0
+}
+
+/// Hairline separator with a single visible comet: a white-hot head and a
+/// fading tail, on top of a quiet base line.
 pub fn paint_aurora_hairline(
     buf: &mut Buffer,
     x0: u16,
@@ -85,23 +93,68 @@ pub fn paint_aurora_hairline(
     }
     let area = buf.area;
     let width_f = width as f32;
-    let head = ((time * 0.42) % 1.0) * (width_f + 8.0) - 4.0;
-    let head2 = (((time * 0.27) + 0.48) % 1.0) * (width_f + 8.0) - 4.0;
+    let head = comet_head(time, width);
     for dx in 0..width {
         let x = x0.saturating_add(dx);
         if x < area.x || x >= area.x + area.width {
             continue;
         }
         let t = dx as f32 / width_f.max(1.0);
-        let base = theme.border_dim;
-        let wave1 = (-((dx as f32 - head).powi(2)) / 10.0).exp();
-        let wave2 = (-((dx as f32 - head2).powi(2)) / 18.0).exp();
         let tint = pal.accent.lerp(pal.find, t);
-        let amount = 0.12 + 0.64 * wave1 + 0.3 * wave2;
-        let fg = mix(base, tint.to_color(), amount.clamp(0.0, 0.85));
-        buf[(x, y)]
-            .set_symbol("─")
-            .set_style(Style::default().fg(fg).bg(theme.bg));
+        let base = mix(theme.border_dim, tint.to_color(), 0.22 + 0.20 * t);
+        let dist = dx as f32 - head;
+        let core = (-(dist * dist) / 2.2).exp();
+        let tail = if dist < 0.0 {
+            (-(-dist) / 10.0).exp() * 0.65
+        } else {
+            (-(dist * dist) / 24.0).exp() * 0.25
+        };
+        let lit = mix(base, tint.to_color(), (0.35 + 0.55 * tail).min(0.9));
+        let fg = mix(lit, WHITE, (core * 0.96).clamp(0.0, 1.0));
+        let mut st = Style::default().fg(fg).bg(theme.bg);
+        if core > 0.4 {
+            st = st.add_modifier(Modifier::BOLD);
+        }
+        buf[(x, y)].set_symbol("─").set_style(st);
+    }
+}
+
+/// Brightens existing glyphs near a moving focus beam without moving them.
+pub fn apply_focus_beam(buf: &mut Buffer, x: u16, y: u16, width: u16, time: f32, theme: Theme) {
+    if width == 0 || y < buf.area.y || y >= buf.area.y + buf.area.height {
+        return;
+    }
+    let area = buf.area;
+    let head = comet_head(time * 1.35 + 0.23, width);
+    for dx in 0..width {
+        let px = x.saturating_add(dx);
+        if px < area.x || px >= area.x + area.width {
+            continue;
+        }
+        let cell = &mut buf[(px, y)];
+        if cell.symbol() == " " || cell.symbol().trim().is_empty() {
+            continue;
+        }
+        let dist = dx as f32 - head;
+        let core = (-(dist * dist) / 1.6).exp();
+        let tail = if dist < 0.0 {
+            (-(-dist) / 5.0).exp() * 0.45
+        } else {
+            0.0
+        };
+        let strength = (core * 0.85 + tail).clamp(0.0, 0.92);
+        if strength < 0.02 {
+            continue;
+        }
+        let base = if cell.fg == Color::Reset {
+            theme.text
+        } else {
+            cell.fg
+        };
+        cell.fg = mix(base, WHITE, strength);
+        if core > 0.35 {
+            cell.modifier.insert(Modifier::BOLD);
+        }
     }
 }
 
@@ -254,11 +307,14 @@ pub fn paint_diff_row(
     let text_x = x0 + 4;
     let text_w = width.saturating_sub(6) as usize;
     if text_x < area.x + area.width && text_w > 0 {
-        let clipped = truncate_width(line.trim(), text_w);
+        let seed = line
+            .bytes()
+            .fold(41u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
+        let shown = marquee_view(line.trim(), text_w, time, seed);
         buf.set_stringn(
             text_x,
             y,
-            &clipped,
+            &shown,
             text_w,
             Style::default().fg(bright_fg).bg(base_bg),
         );
@@ -385,6 +441,45 @@ mod tests {
         assert_eq!(small[(6, 0)].symbol(), "─");
         assert_eq!(small[(7, 0)].symbol(), "─");
         assert_eq!(small[(7, 1)].symbol(), " ");
+    }
+
+    #[test]
+    fn hairline_has_a_bright_moving_comet_head() {
+        let theme = Theme::dark();
+        let pal = theme.fx_palette();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 1));
+        paint_aurora_hairline(&mut buf, 0, 0, 40, 0.0, pal, theme);
+        let peak = (0..40)
+            .map(|x| match buf[(x, 0)].fg {
+                Color::Rgb(r, g, b) => r as u32 + g as u32 + b as u32,
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0);
+        assert!(peak > 420, "comet head should be bright, peak={peak}");
+        let mut buf2 = Buffer::empty(Rect::new(0, 0, 40, 1));
+        paint_aurora_hairline(&mut buf2, 0, 0, 40, 3.0, pal, theme);
+        assert_ne!(buf[(0, 0)].fg, buf2[(0, 0)].fg);
+    }
+
+    #[test]
+    fn focus_beam_whitens_glyphs_under_the_head() {
+        let theme = Theme::dark();
+        let mut a = Buffer::empty(Rect::new(0, 0, 60, 1));
+        let mut b = Buffer::empty(Rect::new(0, 0, 60, 1));
+        for x in 0..60 {
+            a[(x, 0)]
+                .set_symbol("x")
+                .set_style(Style::default().fg(theme.text));
+            b[(x, 0)]
+                .set_symbol("x")
+                .set_style(Style::default().fg(theme.text));
+        }
+        apply_focus_beam(&mut a, 0, 0, 60, 0.0, theme);
+        apply_focus_beam(&mut b, 0, 0, 60, 1.7, theme);
+        let bright = |buf: &Buffer| (0..60).filter(|x| buf[(*x, 0)].fg != theme.text).count();
+        assert!(bright(&a) + bright(&b) >= 1, "beam should brighten cells");
+        assert_ne!(a[(10, 0)].fg, b[(10, 0)].fg);
     }
 
     #[test]

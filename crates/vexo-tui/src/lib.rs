@@ -1,3 +1,4 @@
+pub mod ambient;
 pub mod app;
 pub mod inline;
 pub mod keys;

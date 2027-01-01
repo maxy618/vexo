@@ -16,11 +16,11 @@ use crate::inline::{InlineTerminal, restore_terminal};
 use crate::keys::{Action, matches_action};
 use crate::settings::{SettingsState, settings_panel_height};
 use crate::text::{clean_inline_markdown, short_model_name};
-use crate::theme::Theme;
+use crate::theme::{Theme, mascot_palette};
 use crate::ui::{
     ApiKeyView, AtCandidate, AtPopupState, ConfirmChoice, ConfirmView, InputView, SessionSummary,
-    StepStatus, StepView, UpdatePromptView, UpdateView, WorkingView, api_key_cursor_pos,
-    api_key_height, chat_max_scroll, compute_followup_input_layout,
+    StepStatus, StepView, TraceEntry, UpdatePromptView, UpdateView, WorkingView,
+    api_key_cursor_pos, api_key_height, chat_max_scroll, compute_followup_input_layout,
     compute_input_layout_with_popup, compute_working_height, error_summary_lines,
     inspector_max_scroll, render_api_key, render_input, render_update, render_working,
     session_summary_lines, working_composer_cursor,
@@ -244,7 +244,7 @@ fn active_notice_text(notice: &Option<(String, Instant)>) -> Option<String> {
 
 pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<()> {
     let mut theme = Theme::by_name(&config.theme);
-    let mut pal = theme.fx_palette();
+    let mut pal = mascot_palette();
     let model_label = short_model_name(options.model_override.as_deref().unwrap_or(&config.model));
     let (all_candidates, known_mentions) = build_at_candidates();
 
@@ -362,7 +362,7 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
                     {
                         config = new_cfg;
                         theme = Theme::by_name(&config.theme);
-                        pal = theme.fx_palette();
+                        pal = mascot_palette();
                         if config.has_required_credentials() {
                             api_key_view = None;
                         }
@@ -518,7 +518,7 @@ pub async fn run_inline_tui(mut config: Config, options: TuiOptions) -> Result<(
                             {
                                 config = new_cfg;
                                 theme = Theme::by_name(&config.theme);
-                                pal = theme.fx_palette();
+                                pal = mascot_palette();
                                 agent_cfg = agent_config_for_turn(&config, &options);
                                 agent = InProcessAgent::new(agent_cfg.clone());
                                 notice = Some(("settings saved".to_string(), Instant::now()));
@@ -865,8 +865,8 @@ async fn run_settings_overlay(
 struct StateTheme;
 
 impl StateTheme {
-    fn palette(cfg: &Config) -> FxPalette {
-        Theme::by_name(&cfg.theme).fx_palette()
+    fn palette(_cfg: &Config) -> FxPalette {
+        mascot_palette()
     }
 }
 
@@ -1083,28 +1083,17 @@ async fn drive_working_phase(
         while let Ok(ev) = handle.events.try_recv() {
             match ev {
                 AgentEvent::ThinkingDelta(chunk) => {
-                    view.thinking_active = true;
-                    view.thinking.push_str(&chunk);
-                    if view.thinking.len() > 4096 {
-                        let drain_to = view.thinking.len() - 2048;
-                        let boundary = view
-                            .thinking
-                            .char_indices()
-                            .find(|(i, _)| *i >= drain_to)
-                            .map(|(i, _)| i)
-                            .unwrap_or(0);
-                        view.thinking.drain(..boundary);
-                    }
+                    view.push_thinking_chunk(&chunk);
                 }
                 AgentEvent::ThinkingDone => {
-                    view.thinking_active = false;
+                    view.finish_thinking();
                 }
                 AgentEvent::TodoUpdated(items) => {
                     view.todos = items;
                     vex.notify_todo();
                 }
                 AgentEvent::TextDelta(_chunk) => {
-                    view.thinking_active = false;
+                    view.finish_thinking();
                 }
                 AgentEvent::QueueUpdated(items) => {
                     view.queued = items;
@@ -1138,8 +1127,7 @@ async fn drive_working_phase(
                     intent,
                     command,
                 } => {
-                    view.thinking_active = false;
-                    view.thinking.clear();
+                    view.finish_thinking();
                     if let Some(existing) = view.steps.iter_mut().find(|s| s.id == id) {
                         existing.tool = tool;
                         existing.intent = intent;
@@ -1157,6 +1145,13 @@ async fn drive_working_phase(
                             completed_age_ms: None,
                             completed_at: None,
                         });
+                    }
+                    if !view
+                        .trace
+                        .iter()
+                        .any(|e| matches!(e, TraceEntry::Step(sid) if *sid == id))
+                    {
+                        view.trace.push(TraceEntry::Step(id));
                     }
                 }
                 AgentEvent::StepFinished {
@@ -1182,6 +1177,13 @@ async fn drive_working_phase(
                             completed_age_ms: Some(0),
                             completed_at: Some(Instant::now()),
                         });
+                        if !view
+                            .trace
+                            .iter()
+                            .any(|e| matches!(e, TraceEntry::Step(sid) if *sid == id))
+                        {
+                            view.trace.push(TraceEntry::Step(id));
+                        }
                     }
                 }
                 AgentEvent::ConfirmRequired {
@@ -1191,6 +1193,7 @@ async fn drive_working_phase(
                     risk,
                     diff_preview,
                 } => {
+                    view.finish_thinking();
                     vex.set_mood(MascotMood::Confirm, *pal);
                     vex.set_confirm_bias(ConfirmBias::Approve, *pal);
                     pending_confirm_id = Some(id);
@@ -1200,6 +1203,7 @@ async fn drive_working_phase(
                     view.pending_confirm = Some(cf);
                 }
                 AgentEvent::Completed(card) => {
+                    view.finish_thinking();
                     vex.set_mood(MascotMood::Celebrate, *pal);
                     animate_ending(
                         term,
@@ -1220,6 +1224,7 @@ async fn drive_working_phase(
                     });
                 }
                 AgentEvent::Error(msg) => {
+                    view.finish_thinking();
                     vex.set_mood(MascotMood::Error, *pal);
                     animate_ending(term, &mut view, vex, *pal, *theme, MascotMood::Error, 10).await;
                     return Ok(WorkingOutcome::Error(msg));
@@ -1451,7 +1456,7 @@ async fn drive_working_phase(
                         if let Some(new_cfg) = run_settings_overlay(term, config, vex).await? {
                             *config = new_cfg;
                             *theme = Theme::by_name(&config.theme);
-                            *pal = theme.fx_palette();
+                            *pal = mascot_palette();
                             view.model_label = short_model_name(
                                 options.model_override.as_deref().unwrap_or(&config.model),
                             );

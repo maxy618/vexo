@@ -106,7 +106,7 @@ fn preview_idle_tier(id: &str, title: &str, term_w: u16, term_h: u16, theme: The
     let layout = compute_input_layout(term_w, term_h, "", 0);
     let w = term_w;
     let h = layout.height;
-    let pal = theme.fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let mut vex = VexEngine::new();
     vex.set_mood(MascotMood::Idle, pal);
     vex.force_behavior(MicroBehavior::PawWaveHello, pal);
@@ -129,8 +129,7 @@ fn preview_idle_tier(id: &str, title: &str, term_w: u16, term_h: u16, theme: The
 }
 
 fn build_vex_scenes() -> Value {
-    let theme = Theme::dark();
-    let pal = theme.fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let w = 32u16;
     let h = 12u16;
     let stage = Rect::new(0, 0, w, h);
@@ -189,7 +188,7 @@ fn build_vex_scenes() -> Value {
 
 fn build_working_confirm() -> Value {
     let theme = Theme::dark();
-    let pal = theme.fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let w = 120u16;
     let mut vex = VexEngine::new();
     vex.set_mood(MascotMood::Confirm, pal);
@@ -274,7 +273,7 @@ fn build_working_confirm() -> Value {
 }
 
 fn build_followup_screen(id: &str, title: &str, theme: Theme) -> Value {
-    let pal = theme.fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let w = 120u16;
     let mut vex = VexEngine::new();
     vex.set_mood(MascotMood::Idle, pal);
@@ -365,7 +364,7 @@ fn build_settings_preview() -> Value {
 
     let w = 120u16;
     let h = 14u16;
-    let pal = st.current_theme().fx_palette();
+    let pal = vexo_tui::theme::mascot_palette();
     let mut vex = VexEngine::new();
     vex.set_mood(MascotMood::Idle, pal);
     vex.force_behavior(MicroBehavior::CuriousTiltLeft, pal);

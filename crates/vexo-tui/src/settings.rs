@@ -12,7 +12,7 @@ use vexo_fx::{MascotTier, VexEngine, stage_layout, tier_for_size};
 use crate::inline::{InlineTerminal, restore_terminal};
 use crate::keys::matches_action;
 use crate::text::{short_model_name, str_width, truncate_width};
-use crate::theme::{THEME_NAMES, Theme};
+use crate::theme::{THEME_NAMES, Theme, mascot_palette};
 use crate::ui::draw_footer_hints;
 
 fn edit_cursor_pos(area: Rect, input: &str, cursor: usize, masked: bool) -> (u16, u16) {
@@ -1048,8 +1048,10 @@ impl SettingsState {
                 }
             }
             SettingsMode::PickTheme { selected, .. } => {
-                for (vi, &name) in THEME_NAMES.iter().enumerate().take(body_rows) {
-                    let row = vi as u16;
+                let visible = body_rows;
+                let start = selected.saturating_sub(visible.saturating_sub(1));
+                for (vi, &name) in THEME_NAMES.iter().enumerate().skip(start).take(visible) {
+                    let row = vi.saturating_sub(start) as u16;
                     let y = area.y + 1 + row;
                     let active = vi == selected;
                     let preview_theme = Theme::by_name(name);
@@ -1229,26 +1231,30 @@ impl SettingsState {
             }
         }
 
-        // Single-source-of-truth footer.
-        let footer = match &self.mode {
-            SettingsMode::List => "↑↓ move · enter select/change · esc close",
-            SettingsMode::PickProvider { .. }
-            | SettingsMode::PickModel { .. }
-            | SettingsMode::PickTheme { .. } => "↑↓ move · enter choose · esc back",
-            SettingsMode::EditText { .. } => "enter save · esc cancel · paste supported",
-        };
+        // Single-source-of-truth footer: Ctrl-only hints.
+        let mood = vex
+            .as_ref()
+            .map(|v| v.mood)
+            .unwrap_or(vexo_fx::MascotMood::Idle);
+        crate::ambient::paint_ambient(
+            buf,
+            Rect::new(cx0, area.y + 1, left.width, h.saturating_sub(1)),
+            time,
+            theme,
+            mood,
+        );
         draw_footer_hints(
             buf,
             cx0 + 2,
-            area.y + h - 1,
-            footer,
+            area.y + h.saturating_sub(1),
+            "ctrl+c close",
             lw.saturating_sub(2),
             theme,
         );
-        if let (Some(mut stage_rect), Some(v)) = (right, vex) {
-            stage_rect.y = area.y;
-            stage_rect.height = h;
-            v.render(stage_rect, buf, tier, pal);
+        if let (Some(right), Some(v)) = (right, vex)
+            && let Some(stage_rect) = crate::ui::vex_stage_rect(area, Some(right), h, tier)
+        {
+            v.render(stage_rect, buf, tier, mascot_palette());
         }
         h
     }
@@ -1292,7 +1298,7 @@ pub async fn run_settings_tui(mut config: Config) -> Result<Config> {
         last_frame = Instant::now();
         state.tick = (started.elapsed().as_millis() / 40) as u64;
         state.time = started.elapsed().as_secs_f32() + dt * 0.0;
-        vex.step(dt, state.current_theme().fx_palette());
+        vex.step(dt, mascot_palette());
 
         let (term_w, term_h) = InlineTerminal::terminal_size();
         let h = settings_panel_height(term_w, term_h);
@@ -1425,6 +1431,67 @@ mod tests {
     }
 
     #[test]
+    fn theme_picker_scrolls_to_selection_beyond_visible_rows() {
+        let cfg = Config {
+            theme: "aurora".to_string(),
+            ..Default::default()
+        };
+        let mut st = SettingsState::new_ephemeral(cfg);
+        st.list_selected = 5; // Theme
+        st.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        st.handle_key(key(KeyCode::End, KeyModifiers::NONE));
+        let last = *THEME_NAMES.last().unwrap();
+        assert_eq!(st.config.theme, last);
+        let (w, h) = (100u16, 24u16);
+        let ph = settings_panel_height(w, h);
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| {
+            let area = Rect::new(0, 0, w, ph);
+            st.render_with_vex(area, f.buffer_mut(), None);
+        })
+        .unwrap();
+        let mut text = String::new();
+        for y in 0..ph {
+            for x in 0..w {
+                text.push_str(term.backend().buffer()[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        assert!(
+            text.contains(last),
+            "selected theme {last} must scroll into view:\n{text}"
+        );
+        assert!(
+            !text.contains("aurora  (selected)"),
+            "top of list should scroll away when selecting bottom"
+        );
+    }
+
+    #[test]
+    fn settings_footer_uses_only_ctrl_hints() {
+        let cfg = Config::default();
+        let mut st = SettingsState::new_ephemeral(cfg);
+        let (w, h) = (100u16, 24u16);
+        let ph = settings_panel_height(w, h);
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| {
+            let area = Rect::new(0, 0, w, ph);
+            st.render_with_vex(area, f.buffer_mut(), None);
+        })
+        .unwrap();
+        let mut text = String::new();
+        for y in 0..ph {
+            for x in 0..w {
+                text.push_str(term.backend().buffer()[(x, y)].symbol());
+            }
+        }
+        assert!(text.contains("ctrl+c") && text.contains("close"));
+        for bad in ["enter select", "esc", "arrows"] {
+            assert!(!text.contains(bad), "non-Ctrl footer hint leaked: {text}");
+        }
+    }
+
+    #[test]
     fn pick_provider_switches_to_google_gemini() {
         let cfg = Config {
             provider: "openrouter".to_string(),
@@ -1490,8 +1557,8 @@ mod tests {
             let mut st = SettingsState::new_ephemeral(cfg);
             let ph = settings_panel_height(w, h);
             let mut vex = VexEngine::new();
-            vex.set_mood(vexo_fx::MascotMood::Idle, st.current_theme().fx_palette());
-            vex.step(0.1, st.current_theme().fx_palette());
+            vex.set_mood(vexo_fx::MascotMood::Idle, mascot_palette());
+            vex.step(0.1, mascot_palette());
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             term.draw(|f| {
                 let area = Rect::new(0, 0, w, ph);
