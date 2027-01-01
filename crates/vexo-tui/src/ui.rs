@@ -16,6 +16,7 @@ use vexo_protocol::{
     UpdateInfo,
 };
 
+use crate::motion;
 use crate::text::{
     clean_inline_markdown, ellipsis_frame, spinner_frame, str_width, truncate_width, wrap_text,
 };
@@ -459,13 +460,22 @@ fn draw_header_bar(
     // Left brand: "◆ vexo" directly on native transparent canvas.
     let stops = brand_stops(pal);
     let brand_fg = stops[0].lerp(Rgba::WHITE, 0.25).to_color();
+    let gem_fg = motion::pulse_color(
+        brand_fg,
+        Color::Rgb(255, 255, 255),
+        time,
+        2.7,
+        0.0,
+        0.55,
+        theme,
+    );
     buf.set_stringn(
         x0,
         0,
         "◆ ",
         2,
         Style::default()
-            .fg(brand_fg)
+            .fg(gem_fg)
             .bg(fg_bg)
             .add_modifier(Modifier::BOLD),
     );
@@ -480,9 +490,20 @@ fn draw_header_bar(
         let ew = str_width(&elapsed_pill) as u16;
         if cx + 1 + ew <= left_limit {
             cx += 1;
+            let elapsed_fg = motion::pulse_color(
+                theme.accent,
+                Color::Rgb(255, 255, 255),
+                time,
+                2.2,
+                0.0,
+                0.45,
+                theme,
+            );
+            let elapsed_bg =
+                motion::selection_glow_bg(theme.pill_bg, theme.accent, time, 0.2, theme);
             let st = Style::default()
-                .fg(theme.accent)
-                .bg(theme.pill_bg)
+                .fg(elapsed_fg)
+                .bg(elapsed_bg)
                 .add_modifier(Modifier::BOLD);
             cx += draw_pill(buf, cx, 0, &elapsed_pill, left_limit.saturating_sub(cx), st);
         }
@@ -680,6 +701,7 @@ pub fn render_input_line_with_pills(
     render_input_line_with_pills_bg(buf, x, y, line, max_w, known_mentions, theme, theme.bg);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_at_popup(
     buf: &mut Buffer,
     x: u16,
@@ -687,6 +709,7 @@ pub fn render_at_popup(
     width: u16,
     max_rows: u16,
     popup: &AtPopupState,
+    time: f32,
     theme: Theme,
 ) -> u16 {
     if popup.items.is_empty() || max_rows == 0 || width < 8 {
@@ -710,7 +733,24 @@ pub fn render_at_popup(
         let selected = vi == popup.selected;
         let marker = if selected { "▸ " } else { "  " };
         let row_style = if selected {
-            theme.popup_selected_style()
+            let base = theme.popup_selected_style();
+            let bg = motion::selection_glow_bg(
+                base.bg.unwrap_or(theme.popup_selected_bg),
+                theme.accent,
+                time,
+                0.0,
+                theme,
+            );
+            let fg = motion::pulse_color(
+                base.fg.unwrap_or(theme.text),
+                Color::Rgb(255, 255, 255),
+                time,
+                2.4,
+                0.0,
+                0.55,
+                theme,
+            );
+            base.bg(bg).fg(fg)
         } else {
             theme.popup_row_style()
         };
@@ -732,7 +772,8 @@ pub fn render_at_popup(
             let desc = if item.title.is_empty() {
                 item.kind.to_string()
             } else {
-                format!("· {}", item.title)
+                let glyph = if item.kind == "desktop" { "◈" } else { "✦" };
+                format!("· {glyph} {}", item.title)
             };
             let avail = row_w.saturating_sub(meta_x);
             let st = if selected {
@@ -837,18 +878,8 @@ fn paint_row_bg(buf: &mut Buffer, x: u16, y: u16, width: u16, bg: Color) {
     }
 }
 
-fn paint_hairline(buf: &mut Buffer, x0: u16, y: u16, width: u16, theme: Theme) {
-    if y >= buf.area.y + buf.area.height {
-        return;
-    }
-    let end = (buf.area.x + buf.area.width).min(x0.saturating_add(width));
-    for dx in 0..width {
-        if x0 + dx < end {
-            buf[(x0 + dx, y)]
-                .set_symbol("─")
-                .set_style(Style::default().fg(theme.border_dim).bg(theme.bg));
-        }
-    }
+fn paint_hairline(buf: &mut Buffer, x0: u16, y: u16, width: u16, time: f32, theme: Theme) {
+    motion::paint_aurora_hairline(buf, x0, y, width, time, theme.fx_palette(), theme);
 }
 
 fn draw_idle_context_row(
@@ -1215,6 +1246,7 @@ pub fn render_input(
     theme: Theme,
 ) -> u16 {
     let pal = theme.fx_palette();
+    let time = theme.clock(view.time);
     let has_body = view.is_followup
         || view.total_turns > 0
         || !view.last_steps.is_empty()
@@ -1242,7 +1274,7 @@ pub fn render_input(
         view.last_elapsed_ms.map(|ms| ms as f32 / 1000.0),
         view.mode,
         view.effort,
-        view.time,
+        time,
         pal,
         theme,
     );
@@ -1273,15 +1305,18 @@ pub fn render_input(
 
         for (i, row_item) in chat_lines.iter().skip(offset).take(vis_rows).enumerate() {
             let y = area.y + 1 + i as u16;
-            let rail_st = vexo_fx::shaders::rail_style_on(
+            motion::paint_rail(
+                buf,
+                cx0,
+                y,
                 i as u16,
                 vis_rows.max(1) as u16,
-                view.time,
+                time,
+                false,
                 vex.mood,
                 pal,
-                theme.bg,
+                theme,
             );
-            buf.set_stringn(cx0, y, "┃ ", 2, rail_st);
             match row_item {
                 ChatRow::Step {
                     mark,
@@ -1340,7 +1375,7 @@ pub fn render_input(
 
         // Subtle hairline separator above the inline input row.
         if input_row > 1 {
-            paint_hairline(buf, cx0, area.y + input_row - 1, cw, theme);
+            paint_hairline(buf, cx0, area.y + input_row - 1, cw, time, theme);
         }
 
         // @ autocomplete popup overlays bottom rows of chat viewport right above input.
@@ -1357,6 +1392,7 @@ pub fn render_input(
                 pw,
                 popup_take,
                 &view.popup,
+                time,
                 theme,
             );
         }
@@ -1366,16 +1402,28 @@ pub fn render_input(
         if cw > 2 {
             paint_row_bg(buf, cx0 + 2, iy, cw - 2, theme.input_bg);
         }
-        let rail_st = vexo_fx::shaders::rail_style_on(
+        motion::paint_rail(
+            buf,
+            cx0,
+            iy,
             0,
             chat_rows.max(1),
-            view.time,
+            time,
+            true,
             vex.mood,
             pal,
-            theme.bg,
+            theme,
         );
-        buf.set_stringn(cx0, iy, "┃ ", 2, rail_st);
         let chev_col = keystroke_accent(pal.accent, view.keystroke_glow);
+        let chev_col = motion::pulse_color(
+            chev_col,
+            Color::Rgb(255, 255, 255),
+            time,
+            3.0,
+            0.0,
+            0.55 + 0.35 * view.keystroke_glow,
+            theme,
+        );
         buf.set_stringn(
             cx0 + 2,
             iy,
@@ -1437,6 +1485,13 @@ pub fn render_input(
                 theme.input_bg,
             );
         }
+        motion::apply_surface_wash(
+            buf,
+            Rect::new(cx0 + 2, iy, cw.saturating_sub(2), 1),
+            time,
+            pal,
+            theme,
+        );
 
         let hint = if !view.popup.items.is_empty() {
             if cw >= 46 {
@@ -1483,24 +1538,31 @@ pub fn render_input(
 
         // Hairline separating header from composer when input_row >= 2.
         if input_row >= 2 {
-            paint_hairline(buf, cx0, area.y + input_row - 1, cw, theme);
+            paint_hairline(buf, cx0, area.y + input_row - 1, cw, time, theme);
         }
 
         // Subtle lifted composer strip covering all strip rows with a continuous vertical rail.
+        let focus_sr = wrapped
+            .cursor_row
+            .saturating_sub(scroll_start)
+            .min(strip_rows.saturating_sub(1) as usize) as u16;
         if cw > 2 {
             for sr in 0..strip_rows {
                 let sy = area.y + input_row + sr;
                 if sy < area.y + h.saturating_sub(if popup_take == 0 && h >= 5 { 2 } else { 1 }) {
                     paint_row_bg(buf, cx0 + 2, sy, cw - 2, theme.input_bg);
-                    let rail_st = vexo_fx::shaders::rail_style_on(
+                    motion::paint_rail(
+                        buf,
+                        cx0,
+                        sy,
                         sr,
                         strip_rows.max(1),
-                        view.time,
+                        time,
+                        sr == focus_sr,
                         vex.mood,
                         pal,
-                        theme.bg,
+                        theme,
                     );
-                    buf.set_stringn(cx0, sy, "┃ ", 2, rail_st);
                 }
             }
         }
@@ -1519,6 +1581,15 @@ pub fn render_input(
             }
             if scroll_start + i == 0 {
                 let chev_col = keystroke_accent(pal.accent, view.keystroke_glow);
+                let chev_col = motion::pulse_color(
+                    chev_col,
+                    Color::Rgb(255, 255, 255),
+                    time,
+                    3.0,
+                    0.0,
+                    0.55 + 0.35 * view.keystroke_glow,
+                    theme,
+                );
                 buf.set_stringn(
                     cx0 + 2,
                     y,
@@ -1566,6 +1637,18 @@ pub fn render_input(
                 );
             }
         }
+        motion::apply_surface_wash(
+            buf,
+            Rect::new(
+                cx0 + 2,
+                area.y + input_row,
+                cw.saturating_sub(2),
+                strip_rows,
+            ),
+            time,
+            pal,
+            theme,
+        );
 
         let hint_y = area.y + h.saturating_sub(1);
         let hint = if !view.popup.items.is_empty() {
@@ -1596,6 +1679,7 @@ pub fn render_input(
                 pw,
                 popup_take,
                 &view.popup,
+                time,
                 theme,
             );
         } else {
@@ -1604,11 +1688,11 @@ pub fn render_input(
             if h >= 12 {
                 let sep_y = area.y + after_strip;
                 if sep_y + 3 < area.y + h {
-                    paint_hairline(buf, cx0, sep_y, cw, theme);
+                    paint_hairline(buf, cx0, sep_y, cw, time, theme);
                 }
                 let footer_sep_y = area.y + h.saturating_sub(2);
                 if footer_sep_y > sep_y + 1 {
-                    paint_hairline(buf, cx0, footer_sep_y, cw, theme);
+                    paint_hairline(buf, cx0, footer_sep_y, cw, time, theme);
                 }
                 let ctx_y = sep_y + 2;
                 let skills_y = sep_y + 4;
@@ -1621,11 +1705,11 @@ pub fn render_input(
             } else if h >= 8 {
                 let sep1 = after_strip;
                 if sep1 < h.saturating_sub(2) {
-                    paint_hairline(buf, cx0, area.y + sep1, cw, theme);
+                    paint_hairline(buf, cx0, area.y + sep1, cw, time, theme);
                 }
                 let footer_sep_y = area.y + h.saturating_sub(2);
                 if footer_sep_y > area.y + sep1 + 1 {
-                    paint_hairline(buf, cx0, footer_sep_y, cw, theme);
+                    paint_hairline(buf, cx0, footer_sep_y, cw, time, theme);
                 }
                 let row_a = area.y + sep1 + 1;
                 if row_a < footer_sep_y {
@@ -1635,7 +1719,7 @@ pub fn render_input(
                     draw_idle_context_row(buf, cx0, row_a + 1, cw, view, theme);
                 }
             } else if h >= 5 {
-                paint_hairline(buf, cx0, area.y + h - 2, cw, theme);
+                paint_hairline(buf, cx0, area.y + h - 2, cw, time, theme);
             }
         }
 
@@ -1684,7 +1768,8 @@ pub fn render_update(
     let cw = left.width as usize;
 
     let stops = brand_stops(pal);
-    aurora_text(buf, (area.x, area.y), "◆ vexo", 6, stops, u.time, true);
+    let time = theme.clock(u.time);
+    aurora_text(buf, (area.x, area.y), "◆ vexo", 6, stops, time, true);
     buf.set_stringn(
         area.x + 8,
         area.y,
@@ -1700,31 +1785,28 @@ pub fn render_update(
     );
 
     if let Some(res) = &u.result {
-        let (icon, msg, st) = match res {
-            Ok(v) => (
-                "✓",
-                format!("Updated to v{v}."),
-                Style::default().fg(theme.success).bg(theme.bg),
-            ),
-            Err(e) => (
-                "✗",
-                format!("{UPDATE_FAILED}: {e}"),
-                Style::default().fg(theme.error).bg(theme.bg),
-            ),
+        let (icon, msg, color) = match res {
+            Ok(v) => ("✓", format!("Updated to v{v}."), theme.success),
+            Err(e) => ("✗", format!("{UPDATE_FAILED}: {e}"), theme.error),
         };
+        let fg = motion::pulse_color(color, Color::Rgb(255, 255, 255), time, 2.5, 0.0, 0.5, theme);
+        let st = Style::default().fg(color).bg(theme.bg);
         buf.set_stringn(
             area.x,
             area.y + 1,
-            "┃ ",
+            motion::rail_glyph(true),
             2,
-            Style::default().fg(theme.success).bg(theme.bg),
+            Style::default().fg(fg).bg(theme.bg),
         );
         buf.set_stringn(
             area.x + 2,
             area.y + 1,
             icon,
             2,
-            st.add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(fg)
+                .bg(theme.bg)
+                .add_modifier(Modifier::BOLD),
         );
         buf.set_stringn(
             area.x + 4,
@@ -1745,25 +1827,54 @@ pub fn render_update(
         buf.set_stringn(
             area.x,
             area.y + 1,
-            "┃ ",
+            motion::rail_glyph(true),
             2,
-            Style::default().fg(theme.accent).bg(theme.bg),
+            Style::default()
+                .fg(motion::pulse_color(
+                    theme.accent,
+                    Color::Rgb(255, 255, 255),
+                    time,
+                    2.6,
+                    0.0,
+                    0.55,
+                    theme,
+                ))
+                .bg(theme.bg),
         );
         let msg = format!("{} {UPDATE_INSTALLING}", spinner_frame(u.tick));
+        let msg_fg = motion::pulse_color(
+            theme.warning,
+            Color::Rgb(255, 255, 255),
+            time,
+            2.2,
+            0.0,
+            0.35,
+            theme,
+        );
         buf.set_stringn(
             area.x + 2,
             area.y + 1,
             truncate_width(&msg, cw.saturating_sub(4)),
             cw.saturating_sub(4),
-            Style::default().fg(theme.warning).bg(theme.bg),
+            Style::default().fg(msg_fg).bg(theme.bg),
         );
     } else {
         buf.set_stringn(
             area.x,
             area.y + 1,
-            "┃ ",
+            motion::rail_glyph(true),
             2,
-            Style::default().fg(theme.accent).bg(theme.bg),
+            Style::default()
+                .fg(motion::pulse_color(
+                    theme.accent,
+                    Color::Rgb(255, 255, 255),
+                    time,
+                    2.6,
+                    0.0,
+                    0.55,
+                    theme,
+                ))
+                .bg(theme.bg),
         );
         draw_footer_hints(
             buf,
@@ -1791,13 +1902,14 @@ pub fn render_api_key(
     theme: Theme,
 ) -> u16 {
     let pal = theme.fx_palette();
+    let time = theme.clock(view.time);
     let (left, right, tier) = stage_layout(area);
     let h = api_key_height(area.width, area.height.saturating_add(1)).min(area.height.max(4));
     let cx0 = area.x + left.x;
     let cw = (left.width as usize).min(area.width.saturating_sub(left.x) as usize);
 
     let stops = brand_stops(pal);
-    aurora_text(buf, (cx0, area.y), "◆ vexo", 6, stops, view.time, true);
+    aurora_text(buf, (cx0, area.y), "◆ vexo", 6, stops, time, true);
     let title = if view.provider_name.is_empty() {
         format!("· {API_KEY_TITLE}")
     } else {
@@ -1818,12 +1930,33 @@ pub fn render_api_key(
     if cw > 2 {
         paint_row_bg(buf, cx0 + 2, well_y, cw as u16 - 2, theme.input_bg);
     }
+    let rail_fg = motion::pulse_color(
+        theme.warning,
+        Color::Rgb(255, 255, 255),
+        time,
+        2.5,
+        0.0,
+        0.5,
+        theme,
+    );
     buf.set_stringn(
         cx0,
         well_y,
-        "┃ ",
+        motion::rail_glyph(true),
         2,
-        Style::default().fg(theme.warning).bg(theme.bg),
+        Style::default()
+            .fg(rail_fg)
+            .bg(theme.bg)
+            .add_modifier(Modifier::BOLD),
+    );
+    let chev = motion::pulse_color(
+        keystroke_accent(pal.accent, view.keystroke_glow),
+        Color::Rgb(255, 255, 255),
+        time,
+        3.0,
+        0.0,
+        0.55 + 0.35 * view.keystroke_glow,
+        theme,
     );
     buf.set_stringn(
         cx0 + 2,
@@ -1831,7 +1964,7 @@ pub fn render_api_key(
         "› ",
         2,
         Style::default()
-            .fg(keystroke_accent(pal.accent, view.keystroke_glow))
+            .fg(chev)
             .bg(theme.input_bg)
             .add_modifier(Modifier::BOLD),
     );
@@ -1859,6 +1992,13 @@ pub fn render_api_key(
                 .add_modifier(Modifier::BOLD),
         );
     }
+    motion::apply_surface_wash(
+        buf,
+        Rect::new(cx0 + 2, well_y, cw.saturating_sub(2) as u16, 1),
+        time,
+        pal,
+        theme,
+    );
 
     if let Some(err) = &view.error {
         buf.set_stringn(
@@ -2130,6 +2270,7 @@ fn draw_confirm_inline(
     if max_rows == 0 || width < 12 {
         return 0;
     }
+    let time = theme.clock(confirm.time);
     let inner_w = width.saturating_sub(4) as usize;
     let accent_raw = match confirm.selected {
         ConfirmChoice::Yes => pal.success,
@@ -2146,7 +2287,7 @@ fn draw_confirm_inline(
     let reserved_controls: u16 = if confirm.guiding || show_tip { 2 } else { 1 };
     // max_rows budget: 1 header + 1 command + optional diff lines + controls
     let diff_rows: u16 = if has_diff && max_rows > 2 + reserved_controls {
-        (max_rows - 2 - reserved_controls).min(2)
+        (max_rows - 2 - reserved_controls).min(4)
     } else {
         0
     };
@@ -2159,27 +2300,12 @@ fn draw_confirm_inline(
             .bg(theme.bg)
             .add_modifier(Modifier::BOLD),
     );
-    for cx in x0 + 1..x0 + width.saturating_sub(1) {
-        buf[(cx, r0)]
-            .set_symbol("─")
-            .set_style(Style::default().fg(theme.border_dim).bg(theme.bg));
-    }
+    motion::paint_aurora_hairline(buf, x0 + 1, r0, width.saturating_sub(2), time, pal, theme);
     let risk_label = match confirm.risk {
         RiskLevel::ReadOnly => " read-only ",
         RiskLevel::Mutating => " confirm ",
         RiskLevel::Blocked => " blocked ",
     };
-    buf.set_stringn(
-        x0 + 2,
-        r0,
-        "⚠ ",
-        2,
-        Style::default()
-            .fg(theme.warning)
-            .bg(theme.bg)
-            .add_modifier(Modifier::BOLD),
-    );
-    let bw = str_width(risk_label) as u16;
     let risk_bg = match confirm.risk {
         RiskLevel::ReadOnly => theme.pill_bg,
         RiskLevel::Mutating => theme.confirm_warn_bg,
@@ -2190,16 +2316,33 @@ fn draw_confirm_inline(
         RiskLevel::Mutating => theme.warning,
         RiskLevel::Blocked => theme.error,
     };
+    let mark_fg = motion::pulse_color(
+        risk_fg,
+        Color::Rgb(255, 255, 255),
+        time,
+        2.8,
+        0.0,
+        0.65,
+        theme,
+    );
     buf.set_stringn(
-        x0 + 4,
+        x0 + 2,
         r0,
-        risk_label,
-        bw as usize,
+        "⚠ ",
+        2,
         Style::default()
-            .fg(risk_fg)
-            .bg(risk_bg)
+            .fg(mark_fg)
+            .bg(theme.bg)
             .add_modifier(Modifier::BOLD),
     );
+    let bw = str_width(risk_label) as u16;
+    let risk_style = Style::default()
+        .fg(risk_fg)
+        .bg(motion::selection_glow_bg(
+            risk_bg, risk_fg, time, 0.35, theme,
+        ))
+        .add_modifier(Modifier::BOLD);
+    buf.set_stringn(x0 + 4, r0, risk_label, bw as usize, risk_style);
     let intent_x = x0 + 4 + bw;
     let intent_avail = (x0 + width.saturating_sub(2)).saturating_sub(intent_x) as usize;
     if intent_avail >= 5 {
@@ -2229,10 +2372,18 @@ fn draw_confirm_inline(
     buf.set_stringn(
         x0,
         cmd_y,
-        "┃ ",
+        motion::rail_glyph(true),
         2,
         Style::default()
-            .fg(accent_raw.to_color())
+            .fg(motion::pulse_color(
+                accent_raw.to_color(),
+                Color::Rgb(255, 255, 255),
+                time,
+                2.5,
+                0.0,
+                0.6,
+                theme,
+            ))
             .bg(theme.bg)
             .add_modifier(Modifier::BOLD),
     );
@@ -2255,9 +2406,16 @@ fn draw_confirm_inline(
         cmd_w,
         Style::default().fg(theme.text).bg(theme.input_bg),
     );
+    motion::apply_surface_wash(
+        buf,
+        Rect::new(x0 + 2, cmd_y, width.saturating_sub(2), 1),
+        time,
+        pal,
+        theme,
+    );
     let mut next_r = cmd_y + 1;
 
-    // Optional diff lines colorized purely by foreground color on transparent bg
+    // Optional diff lines with lifted tinted surfaces and animated gutters
     if diff_rows > 0
         && let Some(diff) = &confirm.diff_preview
     {
@@ -2271,16 +2429,8 @@ fn draw_confirm_inline(
                 continue;
             }
             let is_add = t.starts_with('+');
-            let fg = if is_add { theme.success } else { theme.error };
             let dy = next_r + shown;
-            buf.set_stringn(x0, dy, "┃ ", 2, Style::default().fg(fg).bg(theme.bg));
-            buf.set_stringn(
-                x0 + 4,
-                dy,
-                truncate_width(t, width.saturating_sub(6) as usize),
-                width.saturating_sub(6) as usize,
-                Style::default().fg(fg).bg(theme.bg),
-            );
+            motion::paint_diff_row(buf, x0, dy, width, t, is_add, time, pal, theme);
             shown += 1;
         }
         next_r += shown;
@@ -2295,7 +2445,7 @@ fn draw_confirm_inline(
             buf.set_stringn(
                 x0,
                 next_r,
-                "┃ ",
+                motion::rail_glyph(true),
                 2,
                 Style::default()
                     .fg(theme.accent)
@@ -2327,6 +2477,13 @@ fn draw_confirm_inline(
                 Style::default().fg(theme.text).bg(theme.input_bg)
             };
             buf.set_stringn(x0 + 4, next_r, &txt, field_w, st);
+            motion::apply_surface_wash(
+                buf,
+                Rect::new(x0 + 2, next_r, width.saturating_sub(2), 1),
+                time,
+                pal,
+                theme,
+            );
             next_r += 1;
         } else {
             let pad_buttons = inner_w >= 40;
@@ -2353,13 +2510,24 @@ fn draw_confirm_inline(
                 if bx + bw > limit {
                     break;
                 }
-                buf.set_stringn(
-                    bx,
-                    next_r,
-                    &text,
-                    bw as usize,
-                    theme.confirm_button_style(focused, choice.index()),
-                );
+                let mut bst = theme.confirm_button_style(focused, choice.index());
+                if focused {
+                    let base_bg = bst.bg.unwrap_or(theme.focus_bg);
+                    let base_fg = bst.fg.unwrap_or(theme.text);
+                    let glow_bg =
+                        motion::selection_glow_bg(base_bg, theme.accent, time, 0.0, theme);
+                    let glow_fg = motion::pulse_color(
+                        base_fg,
+                        accent_raw.to_color(),
+                        time,
+                        2.6,
+                        0.0,
+                        0.55,
+                        theme,
+                    );
+                    bst = bst.bg(glow_bg).fg(glow_fg);
+                }
+                buf.set_stringn(bx, next_r, &text, bw as usize, bst);
                 bx += bw + 1;
             }
             next_r += 1;
@@ -2372,19 +2540,28 @@ fn draw_confirm_inline(
             ConfirmChoice::Guide => "enter: type what to change instead of running",
             ConfirmChoice::Cancel => "stops this step and tells the agent not to run it",
         };
+        let tip_fg = motion::pulse_color(
+            accent_raw.to_color(),
+            Color::Rgb(255, 255, 255),
+            time,
+            2.4,
+            0.4,
+            0.55,
+            theme,
+        );
         buf.set_stringn(
             x0,
             next_r,
-            "┃ ",
+            motion::rail_glyph(false),
             2,
-            Style::default().fg(accent_raw.to_color()).bg(theme.bg),
+            Style::default().fg(tip_fg).bg(theme.bg),
         );
         buf.set_stringn(
             x0 + 4,
             next_r,
             truncate_width(tip, inner_w),
             inner_w,
-            Style::default().fg(accent_raw.to_color()).bg(theme.bg),
+            Style::default().fg(tip_fg).bg(theme.bg),
         );
         next_r += 1;
     }
@@ -2400,6 +2577,7 @@ pub fn render_working(
     theme: Theme,
 ) -> u16 {
     let pal = theme.fx_palette();
+    let time = theme.clock(view.time);
     let max_h = area.height.max(1);
     let (left, right, tier) = stage_layout(area);
     let cx0 = area.x + left.x;
@@ -2420,7 +2598,7 @@ pub fn render_working(
         Some(secs),
         view.mode,
         view.effort,
-        view.time,
+        time,
         pal,
         theme,
     );
@@ -2440,15 +2618,18 @@ pub fn render_working(
             .unwrap_or(max_scroll);
         for (i, (text, tone)) in inspector.iter().skip(offset).take(visible_rows).enumerate() {
             let y = area.y + 1 + i as u16;
-            let rail_st = vexo_fx::shaders::rail_style_on(
+            motion::paint_rail(
+                buf,
+                cx0,
+                y,
                 i as u16,
                 visible_rows.max(1) as u16,
-                view.time,
+                time,
+                i == 0,
                 view.mascot_mood,
                 pal,
-                theme.bg,
+                theme,
             );
-            buf.set_stringn(cx0, y, "┃ ", 2, rail_st);
             let fg = match tone {
                 InspectorTone::Accent => theme.accent,
                 InspectorTone::Success => theme.success,
@@ -2505,20 +2686,32 @@ pub fn render_working(
             }
             let y = area.y + row;
             let is_run = matches!(step.status, StepStatus::Running);
-            let rail_st = vexo_fx::shaders::rail_style_on(
+            let mut rail_st = motion::rail_style(
                 row - 1,
                 confirm_end_row.max(1),
-                view.time,
+                time,
+                is_run,
                 view.mascot_mood,
                 pal,
-                theme.bg,
+                theme,
             );
-            buf.set_stringn(cx0, y, "┃ ", 2, rail_st);
-            let (mark, mark_col) = match &step.status {
+            let (mark, mut mark_col) = match &step.status {
                 StepStatus::Running => (spinner_frame(view.tick), theme.warning),
                 StepStatus::Done { ok: true, .. } => ("✓", theme.success),
                 StepStatus::Done { ok: false, .. } => ("✗", theme.error),
             };
+            if let Some(age_ms) = step.completed_age_ms {
+                let ok = matches!(step.status, StepStatus::Done { ok: true, .. });
+                if let Some(rip) = completion_ripple(age_ms as f32 / 1000.0, ok, pal) {
+                    let c = rip.to_color();
+                    rail_st = Style::default()
+                        .fg(c)
+                        .bg(theme.bg)
+                        .add_modifier(Modifier::BOLD);
+                    mark_col = c;
+                }
+            }
+            buf.set_stringn(cx0, y, motion::rail_glyph(is_run), 2, rail_st);
             buf.set_stringn(
                 cx0 + 2,
                 y,
@@ -2548,7 +2741,7 @@ pub fn render_working(
                         &truncate_width(&step.intent, avail),
                         avail,
                         mood_aurora(view.mascot_mood, pal),
-                        view.time,
+                        time,
                         true,
                     );
                 } else {
@@ -2582,15 +2775,18 @@ pub fn render_working(
             && row < body_end_row
         {
             let y = area.y + row;
-            let rail_st = vexo_fx::shaders::rail_style_on(
+            motion::paint_rail(
+                buf,
+                cx0,
+                y,
                 row - 1,
                 body_end_row.max(1),
-                view.time,
+                time,
+                !loaded,
                 view.mascot_mood,
                 pal,
-                theme.bg,
+                theme,
             );
-            buf.set_stringn(cx0, y, "┃ ", 2, rail_st);
             let (sym, sym_col) = if loaded {
                 ("✓", theme.success)
             } else {
@@ -2641,15 +2837,18 @@ pub fn render_working(
                 .iter()
                 .find(|t| t.status == TodoStatus::InProgress)
                 .or_else(|| view.todos.iter().find(|t| t.status == TodoStatus::Pending));
-            let rail_st = vexo_fx::shaders::rail_style_on(
+            motion::paint_rail(
+                buf,
+                cx0,
+                y,
                 row - 1,
                 body_end_row.max(1),
-                view.time,
+                time,
+                active.is_some(),
                 view.mascot_mood,
                 pal,
-                theme.bg,
+                theme,
             );
-            buf.set_stringn(cx0, y, "┃ ", 2, rail_st);
             buf.set_stringn(
                 cx0 + 2,
                 y,
@@ -2660,15 +2859,7 @@ pub fn render_working(
                     .bg(theme.bg)
                     .add_modifier(Modifier::BOLD),
             );
-            render_gradient_progress_bar(
-                buf,
-                (cx0 + 7, y),
-                done_n,
-                view.todos.len(),
-                6,
-                view.time,
-                pal,
-            );
+            render_gradient_progress_bar(buf, (cx0 + 7, y), done_n, view.todos.len(), 6, time, pal);
             let suffix = format!(" {}/{} · ", done_n, view.todos.len());
             let sw = str_width(&suffix) as u16;
             buf.set_stringn(
@@ -2692,7 +2883,7 @@ pub fn render_working(
                         &tail,
                         avail,
                         mood_aurora(view.mascot_mood, pal),
-                        view.time,
+                        time,
                         false,
                     );
                 } else {
@@ -2712,15 +2903,18 @@ pub fn render_working(
         if view.steps.is_empty() && row < body_end_row {
             let y = area.y + row;
             let stops = mood_aurora(view.mascot_mood, pal);
-            let rail_st = vexo_fx::shaders::rail_style_on(
+            motion::paint_rail(
+                buf,
+                cx0,
+                y,
                 row - 1,
                 body_end_row.max(1),
-                view.time,
+                time,
+                true,
                 view.mascot_mood,
                 pal,
-                theme.bg,
+                theme,
             );
-            buf.set_stringn(cx0, y, "┃ ", 2, rail_st);
             let mut cx = cx0 + 2;
             buf.set_stringn(
                 cx,
@@ -2734,7 +2928,7 @@ pub fn render_working(
             );
             cx += 2;
             let wave_w = 8usize;
-            let head = ((view.time * 8.0) as usize) % (wave_w + 6);
+            let head = ((time * 8.0) as usize) % (wave_w + 6);
             for i in 0..wave_w {
                 if cx + i as u16 >= cx0 + left.width.saturating_sub(2) {
                     break;
@@ -2815,35 +3009,44 @@ pub fn render_working(
             .into_iter()
             .rev()
             .collect();
+        let focus_step = visible_steps
+            .iter()
+            .rev()
+            .find(|s| matches!(s.status, StepStatus::Running))
+            .map(|s| s.id);
         for step in &visible_steps {
             if row >= body_end_row {
                 break;
             }
             let y = area.y + row;
             let is_run = matches!(step.status, StepStatus::Running);
-            let mut rail_st = vexo_fx::shaders::rail_style_on(
+            let active = is_run && focus_step == Some(step.id);
+            let mut rail_st = motion::rail_style(
                 row - 1,
                 body_end_row.max(1),
-                view.time,
+                time,
+                active,
                 view.mascot_mood,
                 pal,
-                theme.bg,
+                theme,
             );
-            if let Some(age_ms) = step.completed_age_ms {
-                let ok = matches!(step.status, StepStatus::Done { ok: true, .. });
-                if let Some(rip) = completion_ripple(age_ms as f32 / 1000.0, ok, pal) {
-                    rail_st = Style::default()
-                        .fg(rip.to_color())
-                        .bg(theme.bg)
-                        .add_modifier(Modifier::BOLD);
-                }
-            }
-            buf.set_stringn(cx0, y, "┃ ", 2, rail_st);
-            let (mark, mark_col) = match &step.status {
+            let (mark, mut mark_col) = match &step.status {
                 StepStatus::Running => (spinner_frame(view.tick), theme.warning),
                 StepStatus::Done { ok: true, .. } => ("✓", theme.success),
                 StepStatus::Done { ok: false, .. } => ("✗", theme.error),
             };
+            if let Some(age_ms) = step.completed_age_ms {
+                let ok = matches!(step.status, StepStatus::Done { ok: true, .. });
+                if let Some(rip) = completion_ripple(age_ms as f32 / 1000.0, ok, pal) {
+                    let c = rip.to_color();
+                    rail_st = Style::default()
+                        .fg(c)
+                        .bg(theme.bg)
+                        .add_modifier(Modifier::BOLD);
+                    mark_col = c;
+                }
+            }
+            buf.set_stringn(cx0, y, motion::rail_glyph(active), 2, rail_st);
             buf.set_stringn(
                 cx0 + 2,
                 y,
@@ -2856,13 +3059,17 @@ pub fn render_working(
             );
             let pill = format!(" {:<4} ", step.tool.label());
             let pw = str_width(&pill) as u16;
-            buf.set_stringn(
-                cx0 + 4,
-                y,
-                &pill,
-                pw as usize,
-                theme.badge_pill_style(step.tool),
-            );
+            let mut badge_st = theme.badge_pill_style(step.tool);
+            if active {
+                badge_st = badge_st.bg(motion::selection_glow_bg(
+                    badge_st.bg.unwrap_or(theme.bg),
+                    theme.accent,
+                    time,
+                    0.0,
+                    theme,
+                ));
+            }
+            buf.set_stringn(cx0 + 4, y, &pill, pw as usize, badge_st);
             let intent_x = cx0 + 4 + pw + 1;
             let avail = lw.saturating_sub(4 + pw as usize + 1);
             if avail > 0 {
@@ -2879,7 +3086,7 @@ pub fn render_working(
                         &truncate_width(&step.intent, avail),
                         avail,
                         stops,
-                        view.time,
+                        time,
                         true,
                     );
                 } else {
@@ -2909,38 +3116,47 @@ pub fn render_working(
                         pw,
                         pop_h,
                         &view.composer_popup,
+                        time,
                         theme,
                     );
                 }
             }
             let sep_y = area.y + composer_row.saturating_sub(1);
             if sep_y > area.y {
-                for dx in 0..left.width {
-                    buf[(cx0 + dx, sep_y)]
-                        .set_symbol("─")
-                        .set_style(Style::default().fg(theme.border_dim).bg(theme.bg));
-                }
+                paint_hairline(buf, cx0, sep_y, left.width, time, theme);
             }
             let cy = area.y + composer_row;
             if left.width > 2 {
                 paint_row_bg(buf, cx0 + 2, cy, left.width - 2, theme.input_bg);
             }
-            let rail_st = vexo_fx::shaders::rail_style_on(
+            motion::paint_rail(
+                buf,
+                cx0,
+                cy,
                 composer_row - 1,
                 composer_row.max(1),
-                view.time,
+                time,
+                true,
                 view.mascot_mood,
                 pal,
-                theme.bg,
+                theme,
             );
-            buf.set_stringn(cx0, cy, "┃ ", 2, rail_st);
+            let chev = motion::pulse_color(
+                theme.accent,
+                Color::Rgb(255, 255, 255),
+                time,
+                3.0,
+                0.0,
+                0.55,
+                theme,
+            );
             buf.set_stringn(
                 cx0 + 2,
                 cy,
                 "› ",
                 2,
                 Style::default()
-                    .fg(theme.accent)
+                    .fg(chev)
                     .bg(theme.input_bg)
                     .add_modifier(Modifier::BOLD),
             );
@@ -2995,6 +3211,13 @@ pub fn render_working(
                         .add_modifier(Modifier::ITALIC),
                 );
             }
+            motion::apply_surface_wash(
+                buf,
+                Rect::new(cx0 + 2, cy, left.width.saturating_sub(2), 1),
+                time,
+                pal,
+                theme,
+            );
         }
     }
 
@@ -3040,6 +3263,7 @@ pub fn render_confirm(
     theme: Theme,
 ) -> u16 {
     let pal = theme.fx_palette();
+    let time = theme.clock(view.time);
     let max_h = area.height.max(1);
     let (left, right, tier) = stage_layout(area);
     let h = max_h.min(match tier {
@@ -3052,7 +3276,7 @@ pub fn render_confirm(
     let cw = left.width as usize;
 
     let stops = brand_stops(pal);
-    aurora_text(buf, (cx0, area.y), "◆ vexo", 6, stops, view.time, true);
+    aurora_text(buf, (cx0, area.y), "◆ vexo", 6, stops, time, true);
     buf.set_stringn(
         cx0 + 8,
         area.y,
@@ -3258,25 +3482,31 @@ pub fn session_summary_lines(
             ]));
             for dl in fc.diff_lines.iter().take(3) {
                 let t = dl.trim();
-                let dcol = if t.starts_with('+') {
-                    theme.success
+                let (dcol, dbg) = if t.starts_with('+') {
+                    (theme.success, theme.diff_add_bg)
                 } else if t.starts_with('-') {
-                    theme.error
+                    (theme.error, theme.diff_del_bg)
                 } else {
-                    theme.dim
+                    (theme.dim, theme.bg)
                 };
-                let prefix = if t.starts_with('+') || t.starts_with('-') {
-                    "  "
+                let clipped = truncate_width(t, w.saturating_sub(12));
+                if t.starts_with('+') || t.starts_with('-') {
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            "        ▎ ",
+                            Style::default()
+                                .fg(dcol)
+                                .bg(dbg)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(clipped, Style::default().fg(dcol).bg(dbg)),
+                    ]));
                 } else {
-                    ""
-                };
-                lines.push(Line::from(Span::styled(
-                    format!(
-                        "        {prefix}{}",
-                        truncate_width(t, w.saturating_sub(12))
-                    ),
-                    Style::default().fg(dcol).bg(Color::Reset),
-                )));
+                    lines.push(Line::from(Span::styled(
+                        format!("        {clipped}"),
+                        Style::default().fg(dcol).bg(Color::Reset),
+                    )));
+                }
             }
         }
     }
@@ -3452,6 +3682,29 @@ mod tests {
         out
     }
 
+    fn between_channel(c: u8, a: u8, b: u8) -> bool {
+        c >= a.min(b) && c <= a.max(b)
+    }
+
+    fn is_surface_or_tint(c: Color, token: Color, tint: Color) -> bool {
+        match (c, token, tint) {
+            (Color::Rgb(r, g, b), Color::Rgb(tr, tg, tb), Color::Rgb(xr, xg, xb)) => {
+                between_channel(r, tr, xr)
+                    && between_channel(g, tg, xg)
+                    && between_channel(b, tb, xb)
+            }
+            _ => false,
+        }
+    }
+
+    fn surface_allowed(bg: Color, theme: Theme, tokens: &[Color]) -> bool {
+        tokens.contains(&bg)
+            || is_surface_or_tint(bg, theme.input_bg, theme.accent)
+            || is_surface_or_tint(bg, theme.input_bg, theme.accent_alt)
+            || is_surface_or_tint(bg, theme.focus_bg, theme.accent)
+            || is_surface_or_tint(bg, theme.popup_selected_bg, theme.accent)
+    }
+
     fn sample_input(w: u16, h: u16) -> InputView {
         let _ = (w, h);
         InputView {
@@ -3549,7 +3802,7 @@ mod tests {
                 );
                 for x in 0..layout.left_w {
                     assert!(
-                        allowed_surface.contains(&buf[(x, y)].bg),
+                        surface_allowed(buf[(x, y)].bg, theme, &allowed_surface),
                         "size {w}x{h}: opaque slab at ({x},{y}): {:?}",
                         buf[(x, y)].bg
                     );
@@ -3806,6 +4059,117 @@ mod tests {
             );
             assert_eq!(flayout.cursor_x, flayout.content_x + 4);
         }
+    }
+
+    fn cell_sig(buf: &Buffer) -> Vec<(String, Color, Color, bool)> {
+        let mut out = Vec::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                let c = &buf[(x, y)];
+                let st = c.style();
+                out.push((
+                    c.symbol().to_string(),
+                    st.fg.unwrap_or(Color::Reset),
+                    st.bg.unwrap_or(Color::Reset),
+                    st.add_modifier.contains(Modifier::BOLD),
+                ));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn motion_off_renders_frozen_frames_and_full_animates() {
+        let mut view = sample_input(100, 24);
+        view.text = "check the service".to_string();
+        view.cursor = view.text.chars().count();
+        let layout = compute_input_layout(100, 24, &view.text, view.cursor);
+        let render = |theme: Theme, time: f32| {
+            let mut vex = VexEngine::new();
+            let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            let mut v = view.clone();
+            v.time = time;
+            term.draw(|f| {
+                let area = Rect::new(0, 0, 100, layout.height);
+                render_input(area, f.buffer_mut(), &v, &mut vex, theme);
+            })
+            .unwrap();
+            cell_sig(term.backend().buffer())
+        };
+        let full = Theme::dark();
+        assert_ne!(
+            render(full, 0.4),
+            render(full, 2.2),
+            "full motion should visibly animate the composer"
+        );
+        let off = Theme::dark().with_motion(vexo_core::config::MotionMode::Off);
+        assert_eq!(
+            render(off, 0.4),
+            render(off, 2.2),
+            "motion=off must freeze rendering"
+        );
+    }
+
+    #[test]
+    fn focus_rail_marks_active_input_row() {
+        let theme = Theme::dark();
+        let mut vex = VexEngine::new();
+        let view = sample_input(100, 24);
+        let layout = compute_input_layout(100, 24, "", 0);
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        term.draw(|f| {
+            let area = Rect::new(0, 0, 100, layout.height);
+            render_input(area, f.buffer_mut(), &view, &mut vex, theme);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let x = layout.content_x;
+        let y = layout.cursor_y;
+        assert_eq!(buf[(x, y)].symbol(), "┃", "rail body at focus row");
+        assert_eq!(buf[(x + 1, y)].symbol(), "▎", "active focus marker");
+    }
+
+    #[test]
+    fn confirm_diff_rows_have_tinted_surfaces_and_keep_buttons() {
+        let theme = Theme::dark();
+        let mut vex = VexEngine::new();
+        let mut working = WorkingView::new("fix nginx".to_string());
+        working.elapsed_ms = 1200;
+        working.time = 1.2;
+        working.pending_confirm = Some(ConfirmView::new(
+            "Remove stray semicolon in nginx.conf".to_string(),
+            "edit_file /etc/nginx/nginx.conf".to_string(),
+            RiskLevel::Mutating,
+            Some(
+                "- L14: server_name foo;;\n- L15: proxy_read_timeout 60s\n+ L14: server_name foo;\n+ L15: proxy_read_timeout 15s"
+                    .to_string(),
+            ),
+        ));
+        let wh = compute_working_height(100, 24, &working);
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        term.draw(|f| {
+            let area = Rect::new(0, 0, 100, wh);
+            render_working(area, f.buffer_mut(), &working, &mut vex, theme);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let mut has_add = false;
+        let mut has_del = false;
+        for y in 0..wh {
+            for x in 0..100 {
+                let bg = buf[(x, y)].bg;
+                if bg == theme.diff_add_bg {
+                    has_add = true;
+                }
+                if bg == theme.diff_del_bg {
+                    has_del = true;
+                }
+            }
+        }
+        assert!(has_add, "added diff line should have tinted surface");
+        assert!(has_del, "removed diff line should have tinted surface");
+        let text = buffer_text(buf);
+        assert!(text.contains("Yes") && text.contains("Guide") && text.contains("Cancel"));
     }
 
     #[test]

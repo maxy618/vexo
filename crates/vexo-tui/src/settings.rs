@@ -41,6 +41,7 @@ enum SettingsItem {
     Effort,
     SafetyMode,
     Theme,
+    Motion,
     Vision,
     WebSearch,
     MaxSteps,
@@ -55,6 +56,7 @@ impl SettingsItem {
         SettingsItem::Effort,
         SettingsItem::SafetyMode,
         SettingsItem::Theme,
+        SettingsItem::Motion,
         SettingsItem::Vision,
         SettingsItem::WebSearch,
         SettingsItem::MaxSteps,
@@ -69,6 +71,7 @@ impl SettingsItem {
             Self::Effort => "Reasoning Effort",
             Self::SafetyMode => "Safety Mode",
             Self::Theme => "Theme",
+            Self::Motion => "Motion",
             Self::Vision => "Vision",
             Self::WebSearch => "Web Search",
             Self::MaxSteps => "Max Steps",
@@ -140,7 +143,7 @@ impl SettingsState {
     }
 
     pub fn current_theme(&self) -> Theme {
-        Theme::by_name(&self.config.theme)
+        Theme::by_name(&self.config.theme).with_motion(self.config.motion)
     }
 
     pub fn sync_from(&mut self, other: &SettingsState) {
@@ -202,6 +205,7 @@ impl SettingsState {
             SettingsItem::Effort => self.config.effort.short_label().to_string(),
             SettingsItem::SafetyMode => self.config.confirm_mode.display_name().to_string(),
             SettingsItem::Theme => self.config.theme.clone(),
+            SettingsItem::Motion => self.config.motion.label().to_string(),
             SettingsItem::Vision => self.config.vision_mode.clone(),
             SettingsItem::WebSearch => self
                 .config
@@ -372,6 +376,11 @@ impl SettingsState {
                     selected: idx,
                     original: self.config.theme.clone(),
                 };
+            }
+            SettingsItem::Motion => {
+                self.config.motion = self.config.motion.next();
+                let label = self.config.motion.label();
+                self.save_with_notice(&format!("Saved · motion {label}"));
             }
             SettingsItem::Vision => {
                 self.config.vision_mode = match self.config.vision_mode.as_str() {
@@ -658,6 +667,9 @@ impl SettingsState {
         let cx0 = area.x + left.x;
         let lw = left.width as usize;
         let pal = theme.fx_palette();
+        let time = theme.clock(self.time);
+        let focus_bg =
+            crate::motion::selection_glow_bg(theme.focus_bg, theme.accent, time, 0.0, theme);
 
         // Header row with subtle pills on native transparent canvas.
         let stops = [pal.accent, pal.web, vexo_fx::Rgba::from_rgb(158, 228, 255)];
@@ -671,7 +683,7 @@ impl SettingsState {
                 .bg(theme.bg)
                 .add_modifier(Modifier::BOLD),
         );
-        vexo_fx::shaders::aurora_text(buf, (cx0 + 2, area.y), "vexo", 4, stops, self.time, true);
+        vexo_fx::shaders::aurora_text(buf, (cx0 + 2, area.y), "vexo", 4, stops, time, true);
         let mut hx = cx0 + 6;
         let right_model = if lw >= 34 {
             let m = short_model_name(&self.config.model);
@@ -707,7 +719,7 @@ impl SettingsState {
                 " settings ".to_string(),
                 Style::default()
                     .fg(theme.accent)
-                    .bg(theme.focus_bg)
+                    .bg(focus_bg)
                     .add_modifier(Modifier::BOLD),
             ),
         };
@@ -749,7 +761,10 @@ impl SettingsState {
                     let y = area.y + 1 + row;
                     let selected = vi == self.list_selected;
                     let row_st = if selected {
-                        theme.focus_row_style()
+                        Style::default()
+                            .fg(theme.text)
+                            .bg(focus_bg)
+                            .add_modifier(Modifier::BOLD)
                     } else {
                         Style::default().fg(theme.text).bg(theme.bg)
                     };
@@ -767,7 +782,7 @@ impl SettingsState {
                         if selected {
                             Style::default()
                                 .fg(theme.accent)
-                                .bg(theme.focus_bg)
+                                .bg(focus_bg)
                                 .add_modifier(Modifier::BOLD)
                         } else {
                             Style::default().fg(theme.rail_dim).bg(theme.bg)
@@ -785,7 +800,7 @@ impl SettingsState {
                     let val_st = if selected {
                         Style::default()
                             .fg(theme.key_fg)
-                            .bg(theme.focus_bg)
+                            .bg(focus_bg)
                             .add_modifier(Modifier::BOLD)
                     } else {
                         Style::default().fg(theme.muted).bg(theme.bg)
@@ -795,6 +810,7 @@ impl SettingsState {
                         SettingsItem::Effort
                             | SettingsItem::SafetyMode
                             | SettingsItem::Theme
+                            | SettingsItem::Motion
                             | SettingsItem::Vision
                             | SettingsItem::WebSearch
                             | SettingsItem::MaxSteps
@@ -881,7 +897,10 @@ impl SettingsState {
                     let y = area.y + 1 + row;
                     let active = vi == selected;
                     let row_st = if active {
-                        theme.focus_row_style()
+                        Style::default()
+                            .fg(theme.text)
+                            .bg(focus_bg)
+                            .add_modifier(Modifier::BOLD)
                     } else {
                         Style::default().fg(theme.text).bg(theme.bg)
                     };
@@ -899,7 +918,7 @@ impl SettingsState {
                         if active {
                             Style::default()
                                 .fg(theme.accent)
-                                .bg(theme.focus_bg)
+                                .bg(focus_bg)
                                 .add_modifier(Modifier::BOLD)
                         } else {
                             Style::default().fg(theme.rail_dim).bg(theme.bg)
@@ -926,7 +945,7 @@ impl SettingsState {
                     if meta_x + 8 < row_w {
                         let avail = row_w.saturating_sub(meta_x);
                         let meta_st = if active {
-                            Style::default().fg(theme.key_fg).bg(theme.focus_bg)
+                            Style::default().fg(theme.key_fg).bg(focus_bg)
                         } else {
                             Style::default().fg(theme.muted).bg(theme.bg)
                         };
@@ -971,7 +990,10 @@ impl SettingsState {
                     let y = area.y + 1 + row;
                     let active = vi == selected;
                     let row_st = if active {
-                        theme.focus_row_style()
+                        Style::default()
+                            .fg(theme.text)
+                            .bg(focus_bg)
+                            .add_modifier(Modifier::BOLD)
                     } else {
                         Style::default().fg(theme.text).bg(theme.bg)
                     };
@@ -999,7 +1021,7 @@ impl SettingsState {
                         if active {
                             Style::default()
                                 .fg(theme.accent)
-                                .bg(theme.focus_bg)
+                                .bg(focus_bg)
                                 .add_modifier(Modifier::BOLD)
                         } else {
                             Style::default().fg(theme.rail_dim).bg(theme.bg)
@@ -1040,7 +1062,7 @@ impl SettingsState {
                     let row_st = if active {
                         Style::default()
                             .fg(preview_theme.text)
-                            .bg(theme.focus_bg)
+                            .bg(focus_bg)
                             .add_modifier(Modifier::BOLD)
                     } else {
                         Style::default().fg(theme.text).bg(theme.bg)
@@ -1059,7 +1081,7 @@ impl SettingsState {
                         if active {
                             Style::default()
                                 .fg(theme.accent)
-                                .bg(theme.focus_bg)
+                                .bg(focus_bg)
                                 .add_modifier(Modifier::BOLD)
                         } else {
                             Style::default().fg(theme.rail_dim).bg(theme.bg)
@@ -1093,11 +1115,9 @@ impl SettingsState {
                             y,
                             glyph,
                             1,
-                            Style::default().fg(*col).bg(if active {
-                                theme.focus_bg
-                            } else {
-                                theme.bg
-                            }),
+                            Style::default()
+                                .fg(*col)
+                                .bg(if active { focus_bg } else { theme.bg }),
                         );
                     }
                 }
@@ -1113,10 +1133,18 @@ impl SettingsState {
                 buf.set_stringn(
                     cx0,
                     area.y + 1,
-                    "┃ ",
+                    crate::motion::rail_glyph(true),
                     2,
                     Style::default()
-                        .fg(theme.accent)
+                        .fg(crate::motion::pulse_color(
+                            theme.accent,
+                            ratatui::style::Color::Rgb(255, 255, 255),
+                            time,
+                            2.8,
+                            0.0,
+                            0.5,
+                            theme,
+                        ))
                         .bg(theme.bg)
                         .add_modifier(Modifier::BOLD),
                 );
@@ -1146,7 +1174,7 @@ impl SettingsState {
                 buf.set_stringn(
                     cx0,
                     iy,
-                    "┃ ",
+                    crate::motion::rail_glyph(true),
                     2,
                     Style::default()
                         .fg(theme.accent)
@@ -1159,7 +1187,15 @@ impl SettingsState {
                     "› ",
                     2,
                     Style::default()
-                        .fg(theme.accent)
+                        .fg(crate::motion::pulse_color(
+                            theme.accent,
+                            ratatui::style::Color::Rgb(255, 255, 255),
+                            time,
+                            3.0,
+                            0.0,
+                            0.5,
+                            theme,
+                        ))
                         .bg(theme.input_bg)
                         .add_modifier(Modifier::BOLD),
                 );
@@ -1182,6 +1218,13 @@ impl SettingsState {
                         .add_modifier(Modifier::BOLD),
                 );
                 let _ = cursor;
+                crate::motion::apply_surface_wash(
+                    buf,
+                    Rect::new(cx0 + 2, iy, left.width.saturating_sub(2), 1),
+                    time,
+                    pal,
+                    theme,
+                );
             }
         }
 
@@ -1314,6 +1357,28 @@ mod tests {
         KeyEvent::new(code, mods)
     }
 
+    fn between_channel(c: u8, a: u8, b: u8) -> bool {
+        c >= a.min(b) && c <= a.max(b)
+    }
+
+    fn is_surface_or_tint(c: Color, token: Color, tint: Color) -> bool {
+        match (c, token, tint) {
+            (Color::Rgb(r, g, b), Color::Rgb(tr, tg, tb), Color::Rgb(xr, xg, xb)) => {
+                between_channel(r, tr, xr)
+                    && between_channel(g, tg, xg)
+                    && between_channel(b, tb, xb)
+            }
+            _ => false,
+        }
+    }
+
+    fn surface_allowed(bg: Color, theme: Theme, tokens: &[Color]) -> bool {
+        tokens.contains(&bg)
+            || is_surface_or_tint(bg, theme.input_bg, theme.accent)
+            || is_surface_or_tint(bg, theme.focus_bg, theme.accent)
+            || is_surface_or_tint(bg, theme.popup_selected_bg, theme.accent)
+    }
+
     #[test]
     fn edit_api_key_persists_typed_and_pasted_characters() {
         let mut cfg = Config {
@@ -1380,6 +1445,25 @@ mod tests {
     }
 
     #[test]
+    fn motion_row_cycles_full_calm_off_and_updates_theme() {
+        let mut st = SettingsState::new_ephemeral(Config::default());
+        st.list_selected = 6; // Motion (after Theme)
+        assert_eq!(
+            st.current_theme().motion,
+            vexo_core::config::MotionMode::Full
+        );
+        for expected in [
+            vexo_core::config::MotionMode::Calm,
+            vexo_core::config::MotionMode::Off,
+            vexo_core::config::MotionMode::Full,
+        ] {
+            st.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+            assert_eq!(st.config.motion, expected);
+            assert_eq!(st.current_theme().motion, expected);
+        }
+    }
+
+    #[test]
     fn settings_render_is_transparent_and_showcases_vex_without_redundant_rows() {
         for &(w, h) in SIZES {
             let cfg = Config {
@@ -1412,7 +1496,7 @@ mod tests {
             for y in 0..ph {
                 for x in 0..left.width {
                     assert!(
-                        allowed_surface.contains(&buf[(x, y)].bg),
+                        surface_allowed(buf[(x, y)].bg, theme, &allowed_surface),
                         "size {w}x{h}: unexpected bg at ({x},{y}): {:?}",
                         buf[(x, y)].bg
                     );

@@ -29,7 +29,7 @@ export OPENROUTER_API_KEY="sk-or-v1-..."
 vexo
 ```
 
-Run `vexo settings` (or press `Ctrl+P` in the TUI) to switch providers, models, reasoning effort, safety mode, theme, vision, search provider, and step budget. On first launch `vexo` writes `~/.config/vexo/config.toml` with `0600` permissions.
+Run `vexo settings` (or press `Ctrl+P` in the TUI) to switch providers, models, reasoning effort, safety mode, theme, motion level, vision, search provider, and step budget. On first launch `vexo` writes `~/.config/vexo/config.toml` with `0600` permissions.
 
 `vexo` supports 16 providers out of the box: OpenRouter, Google Gemini, Anthropic, OpenAI, DeepSeek, Groq, xAI, Mistral, Together AI, Fireworks AI, DeepInfra, Cerebras, Ollama, LM Studio, vLLM, and custom OpenAI-compatible endpoints. Local endpoints skip API key entry.
 
@@ -45,6 +45,8 @@ vexo --provider ollama -m qwen3:8b
 `vexo` renders directly on your terminal background without a heavy enclosing box, using subtle pills for controls and status. While a run is active, `Ctrl+E` cycles reasoning effort live (`off`, `low`, `medium`, `high`, `max`) and `Ctrl+T` switches confirmation mode (`auto`, `safe`, `turbo`) with persistence to config. Terminal resize and accidental zoom are clamped so the inline view never overflows or corrupts scrollback.
 
 When a run finishes, `vexo` emits a structured summary card with changed files, diff preview stats, `vexo undo` session ID, and trace ID, then opens an in-place scrollable follow-up chat that keeps multi-turn context until you press `Esc` or `Ctrl+C` on an empty prompt. Press `Enter` once during a run to queue a message, or twice on an empty input to interrupt and steer. Press `Ctrl+O` for the bounded, scrollable X-Ray inspector.
+
+Motion is part of the theme system: focus rails breathe, composer wells carry a subtle aurora wash, separators flow, confirmation diffs get tinted `+`/`-` surfaces, and completed steps ripple into place. Set `Motion` in `vexo settings` (`Ctrl+P`) to `full`, `calm`, or `off`; `off` freezes every animated surface and Vex itself while keeping static focus accents readable.
 
 Confirmation cards render below the last chronological steps with `Left`/`Right` selection across `✓ Yes`, `◆ Guide`, and `✗ Cancel`. `Guide` opens an inline input for instructions before retrying. All 6 themes (`aurora`, `nord`, `tokyo-night`, `catppuccin`, `gruvbox`, `monochrome`) style the TUI and match Vex live.
 

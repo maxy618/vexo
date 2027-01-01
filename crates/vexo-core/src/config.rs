@@ -55,6 +55,58 @@ fn default_vision_mode() -> String {
     "auto".to_string()
 }
 
+fn default_motion() -> MotionMode {
+    MotionMode::Full
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionMode {
+    #[default]
+    Full,
+    Calm,
+    Off,
+}
+
+impl MotionMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "full" | "on" => Some(Self::Full),
+            "calm" | "subtle" | "reduced" => Some(Self::Calm),
+            "off" | "none" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Calm => "calm",
+            Self::Off => "off",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        self.as_str()
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Full => Self::Calm,
+            Self::Calm => Self::Off,
+            Self::Off => Self::Full,
+        }
+    }
+
+    pub const fn speed(self) -> f32 {
+        match self {
+            Self::Full => 1.0,
+            Self::Calm => 0.55,
+            Self::Off => 0.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -85,6 +137,8 @@ pub struct Config {
     pub escalation_model: Option<String>,
     #[serde(default = "default_vision_mode")]
     pub vision_mode: String,
+    #[serde(default = "default_motion")]
+    pub motion: MotionMode,
 }
 
 impl Default for Config {
@@ -106,6 +160,7 @@ impl Default for Config {
             searxng_url: None,
             escalation_model: None,
             vision_mode: "auto".to_string(),
+            motion: MotionMode::Full,
         }
     }
 }
@@ -340,7 +395,7 @@ impl Config {
 
     pub fn apply_kv(&mut self, pair: &str) -> Result<()> {
         let (key, value) = pair.split_once('=').context(
-            "expected key=value (provider, model, api_base, api_key, api_key_env, auto_update_check, max_steps, confirm_mode, effort, theme, search_provider, search_api_key, searxng_url)",
+            "expected key=value (provider, model, api_base, api_key, api_key_env, auto_update_check, max_steps, confirm_mode, effort, theme, motion, search_provider, search_api_key, searxng_url)",
         )?;
         let key = key.trim();
         let value = value.trim();
@@ -418,6 +473,10 @@ impl Config {
                     anyhow::bail!("vision_mode must be auto, on, or off");
                 }
                 self.vision_mode = norm;
+            }
+            "motion" => {
+                self.motion = MotionMode::parse(value)
+                    .with_context(|| "motion must be full, calm, or off")?;
             }
             _ => anyhow::bail!("unknown config key: {key}"),
         }
@@ -526,6 +585,26 @@ mod tests {
         cfg.apply_kv("escalation_model=openai/gpt-4o-mini").unwrap();
         assert_eq!(cfg.escalation_model.as_deref(), Some("openai/gpt-4o-mini"));
         assert!(cfg.apply_kv("vision_mode=bogus").is_err());
+    }
+
+    #[test]
+    fn motion_setting_defaults_parses_and_roundtrips() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.motion, MotionMode::Full);
+        cfg.apply_kv("motion=calm").unwrap();
+        assert_eq!(cfg.motion, MotionMode::Calm);
+        cfg.apply_kv("motion=off").unwrap();
+        assert_eq!(cfg.motion, MotionMode::Off);
+        assert!(cfg.apply_kv("motion=warp").is_err());
+        assert_eq!(MotionMode::parse(" Full "), Some(MotionMode::Full));
+        assert_eq!(MotionMode::Calm.as_str(), "calm");
+        assert_eq!(MotionMode::Off.label(), "off");
+
+        let legacy: Config = toml::from_str("theme = \"aurora\"\n").unwrap();
+        assert_eq!(legacy.motion, MotionMode::Full);
+        let rendered = toml::to_string(&cfg).unwrap();
+        let loaded: Config = toml::from_str(&rendered).unwrap();
+        assert_eq!(loaded.motion, MotionMode::Off);
     }
 
     #[test]
